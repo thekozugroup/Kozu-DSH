@@ -1,0 +1,6 @@
+/target
+/dist
+/plugin/bin
+/plugin/README.md
+node_modules
+.DS_Store

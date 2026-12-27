@@ -1,0 +1,1022 @@
+// @ts-nocheck: DSH loads this file as a classic script, with its own modules behind `require`.
+/**
+ * The page's half of dsh-remote.
+ *
+ * Projects and threads of other devices are already in DSH's own lists, see
+ * federation.js. What is left for this file is to say where each of them is, to
+ * offer the devices when a project is made, and a settings page to manage them.
+ */
+window.__ModuleLoader__.load({
+  id: '@kozu/dsh-remote',
+  factory: (require) => {
+    const { createElement: h, Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } = require('react')
+    const { createSnapshotStore } = require('@deepseek-ai/dsh-client-store')
+    const {
+      Button, ICON_SYMBOLS, IconCheckOutlineRegular, IconCopyOutlineRegular, IconEllipsisOutlineRegular, IconPlusOutlineRegular,
+      IconSearchOutlineRegular, IconWarningOutlineRegular, Input, Menu, Modal, StateDot, Switch, Toast, Tooltip,
+    } = require('@deepseek-ai/dsh-client-ui-primitives/client')
+
+    const NS = 'dshRemote'
+    const CHANNEL = '/dsh-remote'
+    const DEFAULT_ICON = 'dsw-icon-followsystem-outline-regular'
+    /** Shown first in the picker, with names that say what they look like. */
+    const SUGGESTED = new Map([
+      ['followsystem-outline', 'display'], ['remote-connection-outline', 'phone'], ['hub-outline', 'hub'],
+      ['database-outline', 'database'], ['layers-outline', 'layers'], ['terminal-outline', 'terminal'],
+      ['window-outline', 'window'], ['keyboard-outline', 'keyboard'], ['gauge-outline', 'gauge'], ['globe-outline', 'globe'],
+    ])
+    /** The Host half answers `workspace/create` for this with the project of that id. */
+    const THERE = 'dsh-remote:'
+    /** What DSH puts into a drag of a file that it shows itself. */
+    const FILE_DRAG = 'application/x-dsh-file'
+    const RETRY_MS = 2000
+    const START_MS = 2500
+    const ECHO_MS = 2000
+    const RECONNECTS = 2
+    const COPIED_MS = 1600
+    /** For one letter of a notice. */
+    const READING_MS = 60
+
+    const en = {
+      nav: 'Devices',
+      title: 'Devices',
+      intro: 'Run workspaces on your other Macs. Their sessions appear in the sidebar next to the ones on this Mac.',
+      add: 'Add device',
+      loading: 'Loading devices…',
+      runsOn: 'On {name}',
+      runsOnStarting: 'On {name}, where DeepSeek Harness is starting',
+      runsOnBroken: 'On {name}, where DeepSeek Harness does not run',
+      runsOnOffline: 'On {name}, which is offline',
+      online: 'Connected',
+      starting: 'Starting DeepSeek Harness…',
+      offline: 'Offline',
+      unknownReason: 'DeepSeek Harness does not run there',
+      isStarting: 'DeepSeek Harness is starting on {name}',
+      isBroken: 'DeepSeek Harness does not run on {name}',
+      isOffline: '{name} is offline',
+      elsewhere: 'This is on {name}. Open it there.',
+      loopback: 'This address only works on {name}. Ask for one that this Mac can open.',
+      noFolder: 'A folder of this Mac cannot be attached to a session on {name}.',
+      details: '{system} · workspaces in {folder}',
+      changeIcon: 'Change the icon of {name}',
+      actionsFor: 'Actions for {name}',
+      rename: 'Rename…',
+      icon: 'Change icon…',
+      reconnect: 'Connect again',
+      restart: 'Restart DeepSeek Harness',
+      restartFailed: 'Could not restart DeepSeek Harness on {name}',
+      remove: 'Remove…',
+      trust: 'Keep working while {computer} is offline',
+      trustOff: 'Requests to your AI providers go through {computer}. While it is offline, sessions on {name} wait, and continue once it is back.',
+      trustOn: '{name} has a copy of your provider keys and reaches the providers by itself.',
+      trustSoon: 'Your provider keys are copied to {name} as soon as it connects.',
+      trustLeft: 'Your provider keys are still on {name}. They are deleted when it connects again. If it is lost, revoke them at the providers.',
+      trustLocal: '{providers} runs on {computer}. While {computer} is offline, {name} needs its own copy of it at the same address.',
+      trustTitle: 'Copy your provider keys to {name}?',
+      trustBody: 'They are stored in a file that only your account on {name} can read. Anything that runs there as you can use them. Turn this off to delete them from {name}.',
+      trustConfirm: 'Copy keys',
+      updateThere: '{name} runs dsh-remote {there}, and this Mac {here}. To update it, run the command from “Add device” there.',
+      updateHere: '{name} runs dsh-remote {there}, and this Mac {here}. Update the plugin on this Mac.',
+      harness: '{name} runs DeepSeek Harness {there}, and this Mac {here}. If its sessions look wrong here, update the older one. An update on {name} takes effect once no session works there.',
+      shared: 'Your devices can use {providers}.',
+      kept: 'Only this Mac can use {providers}.',
+      noneShared: 'None of your AI providers can be shared yet. Add one with an API key under Models.',
+      removeTitle: 'Remove {name}?',
+      removeBody: 'Its workspaces and sessions leave this sidebar. Everything stays on {name}, but sessions that still work there stop.',
+      removeOffline: 'Its workspaces and sessions leave this sidebar. Everything stays on {name}. It is offline and does not hear of this, so you get a command to run there.',
+      removeConfirm: 'Remove',
+      untoldTitle: '{name} still trusts this Mac',
+      untoldBody: 'It did not hear that you removed it. Run this command there once it is on again.',
+      untoldKeys: 'Until then, your provider keys stay on it. If it is lost, revoke them at the providers.',
+      renameTitle: 'Rename {name}',
+      name: 'Name',
+      save: 'Save',
+      iconTitle: 'Icon of {name}',
+      iconHint: 'It is saved on {name}, so every Mac you connect it to shows the same one.',
+      searchIcons: 'Search icons',
+      noIcons: 'No icon matches',
+      addTitle: 'Add device',
+      addCommand: 'On the other Mac, open Terminal and run this command. It installs dsh-remote and connects it to {computer}. Both Macs have to be in the same network, or in the same tailnet.',
+      addPreparing: 'Preparing the command…',
+      addWaiting: 'Waiting for the other Mac. The command works once, until {time}, also after you close this.',
+      addFollowed: 'Setting up {name}. This can take a few minutes.',
+      addExpired: 'This command no longer works.',
+      addAgain: 'New command',
+      copy: 'Copy command',
+      copied: 'Copied',
+      copyFailed: 'Could not copy. Select the command and copy it yourself.',
+      addCode: 'dsh-remote is already installed there? Enter the code that “~/.local/bin/dsh-remote pair” shows.',
+      code: 'Pairing code',
+      connect: 'Connect',
+      addedTitle: '{name} is connected',
+      addedBody: 'Choose its icon. Workspaces that you add on it show it in the sidebar.',
+      done: 'Done',
+      newTitle: 'Add workspace',
+      where: 'Where the workspace runs',
+      here: 'This Mac',
+      hereHint: 'Choose a folder on {computer}',
+      thereHint: 'Gets its own folder in {folder}',
+      projectName: 'Workspace name',
+      chooseFolder: 'Choose folder…',
+      create: 'Create',
+      openExisting: 'Open existing',
+      takenByFile: 'A file has this name. Choose another one.',
+      cancel: 'Cancel',
+      close: 'Close',
+      deviceRow: 'Device',
+      icon_display: 'Display', icon_phone: 'Phone', icon_hub: 'Hub', icon_database: 'Database', icon_layers: 'Layers',
+      icon_terminal: 'Terminal', icon_window: 'Window', icon_keyboard: 'Keyboard', icon_gauge: 'Gauge', icon_globe: 'Globe',
+    }
+
+    // ---- Icons ----
+
+    /** The icon of a device, also when this version of DSH no longer has it. */
+    const symbolOf = icon => Object.hasOwn(ICON_SYMBOLS, icon?.name ?? '') ? icon.name : DEFAULT_ICON
+    const glyphOf = symbol => symbol.slice('dsw-icon-'.length, -'-regular'.length)
+
+    /** The same markup as DSH's own icons, so a theme can replace the artwork. */
+    function Glyph({ symbol, size }) {
+      return h('svg', { width: size, height: size, 'data-icon': symbol, 'aria-hidden': 'true' }, h('use', { href: `#${symbol}` }))
+    }
+
+    const DeviceGlyph = ({ device, size }) => h(Glyph, { symbol: symbolOf(device.icon), size })
+
+    function iconName(symbol, t) {
+      const glyph = glyphOf(symbol)
+      const known = SUGGESTED.get(glyph)
+      if (known !== undefined) return t(`icon_${known}`)
+      const words = glyph.replace(/-(outline|fill)$/, '').replaceAll('-', ' ')
+      return words[0].toUpperCase() + words.slice(1)
+    }
+
+    const PICKABLE = (() => {
+      const all = Object.keys(ICON_SYMBOLS).filter(id => id.endsWith('-regular'))
+      const first = [...SUGGESTED.keys()].map(glyph => `dsw-icon-${glyph}-regular`).filter(id => all.includes(id))
+      return [...first, ...all.filter(id => !first.includes(id)).sort()]
+    })()
+
+    /** Every icon of DSH as one grid. Arrow keys move, Enter or a click chooses. */
+    function IconPicker({ value, onChange, disabled, t }) {
+      const [query, setQuery] = useState('')
+      const [at, setAt] = useState(value)
+      const grid = useRef(null)
+      const words = query.trim().toLowerCase()
+      const shown = PICKABLE.filter(id => words === '' || iconName(id, t).toLowerCase().includes(words) || glyphOf(id).includes(words))
+      const current = shown.includes(at) ? at : shown[0]
+      const move = (event) => {
+        const columns = getComputedStyle(grid.current).gridTemplateColumns.split(' ').length
+        const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[event.key]
+        const next = step === undefined ? undefined : shown[shown.indexOf(current) + step]
+        if (step !== undefined) event.preventDefault()
+        if (next === undefined) return
+        setAt(next)
+        grid.current.querySelector(`[data-symbol="${next}"]`)?.focus()
+      }
+      return h('div', { className: 'kdr-picker' },
+        h(Input, {
+          className: 'kdr-wide', icon: h(IconSearchOutlineRegular, { size: 16 }), value: query, placeholder: t('searchIcons'),
+          'aria-label': t('searchIcons'), onChange: event => { setQuery(event.target.value) },
+        }),
+        shown.length === 0
+          ? h('p', { className: 'kdr-hint kdr-none', role: 'status' }, t('noIcons'))
+          : h('div', { ref: grid, className: 'kdr-grid', role: 'group', 'aria-label': t('icon'), onKeyDown: move },
+            shown.map(id => h(Tooltip, { key: id, label: iconName(id, t), side: 'top', delayMs: 400, portal: true },
+              h('button', {
+                type: 'button', className: 'kdr-cell', 'data-symbol': id, 'aria-label': iconName(id, t), 'aria-pressed': id === value,
+                tabIndex: id === current ? 0 : -1, disabled, onClick: () => { setAt(id); onChange(id) },
+              }, h(Glyph, { symbol: id, size: 18 }))))))
+    }
+
+    // ---- Where something is ----
+
+    const isStarting = device => device.linked && !device.online && device.host.state === 'starting'
+    /** Why nothing can happen on a device, as the end of a text's key. Empty while it works. */
+    const trouble = device => device.online ? '' : isStarting(device) ? 'Starting' : device.linked ? 'Broken' : 'Offline'
+    const placeOf = (device, t) => t(`runsOn${trouble(device)}`, { name: device.name })
+    const absence = (device, t) => t(`is${trouble(device)}`, { name: device.name })
+
+    /** After the time of a thread in the sidebar. */
+    function ThreadMark({ sessionId, useRemoteDevices, t }) {
+      const device = useRemoteDevices(state => state.bySession.get(sessionId))
+      if (device === undefined) return null
+      return h('span', { className: 'kdr-mark', role: 'img', 'aria-label': placeOf(device, t), 'data-away': device.online ? undefined : '' },
+        h(DeviceGlyph, { device, size: 13 }))
+    }
+
+    /** In the card that opens over a thread in the sidebar. */
+    function ThreadHover({ sessionId, useRemoteDevices, t }) {
+      const device = useRemoteDevices(state => state.bySession.get(sessionId))
+      if (device === undefined) return null
+      return h('div', { className: 'kdr-hover' }, h(DeviceGlyph, { device, size: 13 }),
+        h('span', null, placeOf(device, t)))
+    }
+
+    /** Beside the project's name before the first message, where a thread is about to run. */
+    function HeroPlace({ sessionId, useRemoteDevices, t }) {
+      const device = useRemoteDevices(state => state.bySession.get(sessionId))
+      if (device === undefined) return null
+      const label = placeOf(device, t)
+      return h(Tooltip, { label, side: 'top', portal: true },
+        h('span', { className: 'kdr-hero', role: 'img', 'aria-label': label }, h(DeviceGlyph, { device, size: 16 }), h('span', null, device.name)))
+    }
+
+    /** DSH's own notices would lie on top of this one, so they move below it. */
+    function makeRoom(text) {
+      if (text === null) document.body.style.removeProperty('--kdr-said')
+      else document.body.style.setProperty('--kdr-said', `${text.closest('[role="alert"]').offsetHeight}px`)
+    }
+
+    /** Says more than DSH's own notice, which only knows that something did not work. */
+    function Announcement({ useAnnouncement, dismiss }) {
+      const said = useAnnouncement(value => value)
+      if (said === null) return null
+      return h(Toast, {
+        key: said.id, text: h('span', { className: 'kdr-said', 'data-instead': said.instead ? '' : undefined, ref: makeRoom }, said.text), icon: h(IconWarningOutlineRegular),
+        holdMs: Math.max(3000, said.text.length * READING_MS), onDone: dismiss,
+      })
+    }
+
+    /** Among the facts about a thread, beside its folder. */
+    function EnvironmentRow({ sessionId, useRemoteDevices, t }) {
+      const device = useRemoteDevices(state => state.bySession.get(sessionId))
+      if (device === undefined) return null
+      return h('div', { 'data-session-panel-row': '' },
+        h('span', { 'data-row-part': 'body' },
+          h('span', { 'data-row-part': 'icon', 'aria-hidden': 'true' }, h(DeviceGlyph, { device, size: 16 })),
+          h('span', { 'data-row-part': 'content' },
+            h('span', { className: 'kdr-place' }, device.name, device.online ? null : h('span', null, stateText(device, t))))))
+    }
+
+    /**
+     * DSH offers no place for an icon in a project's row, but marks the row with
+     * the project's id. The device's icon takes the place of the folder, in the
+     * folder's own colour; DSH's rules for hovering keep working.
+     */
+    function projectStyles(devices) {
+      return devices.filter(device => device.workspaceIds.length > 0).map((device) => {
+        const rows = `:is(${device.workspaceIds.map(id => `[data-row-key="workspace:${CSS.escape(id)}"]`).join(',')})`
+        const image = `url("data:image/svg+xml,${encodeURIComponent(ICON_SYMBOLS[symbolOf(device.icon)])}")`
+        const label = JSON.stringify(device.name).replace(/[<>]/g, '')
+        return `${rows}>:first-child>svg{display:none}`
+          + `${rows}>:first-child::before{content:''/${label};width:16px;height:16px;background:currentColor;mask:${image} center/contain no-repeat;opacity:${device.online ? 1 : 0.45}}`
+      }).join('\n')
+    }
+
+    // ---- New project ----
+
+    /** Takes over when nothing can choose a folder here, so the owner does not wait forever. */
+    function NoBrowser({ onCancel }) {
+      useEffect(() => { onCancel() }, [onCancel])
+      return null
+    }
+
+    /**
+     * Stands where DSH asks for the folder of a new project, and asks for the
+     * computer first. Without devices nothing changes.
+     */
+    function NewProject({ open, busy, onPicked, onCancel, onError, renderFactorySlot, useRemoteDevices, request, t }) {
+      const devices = useRemoteDevices(state => state.devices)
+      const computer = useRemoteDevices(state => state.computer)
+      const [local, setLocal] = useState(false)
+      useEffect(() => { if (!open) setLocal(false) }, [open])
+      const here = local || devices.length === 0
+      return h(Fragment, null,
+        renderFactorySlot('directory.browser', { open: open && here, busy, onPicked, onCancel, onError },
+          { fallback: open && here ? h(NoBrowser, { onCancel }) : null }),
+        open && !here && h(PlaceDialog, { devices, computer, busy, request, onLocal: () => { setLocal(true) }, onCancel, t,
+          onMade: (workspaceId) => { onPicked(`${THERE}${workspaceId}`) } }))
+    }
+
+    /** Remembered while the page lives: whoever just made a project on a device often makes another one there. */
+    let lastPlace = ''
+
+    function PlaceDialog({ devices, computer, busy, request, onLocal, onMade, onCancel, t }) {
+      const [place, setPlace] = useState(() => devices.some(device => device.id === lastPlace && device.online) ? lastPlace : '')
+      const [name, setName] = useState('')
+      const [create, state, forget] = useRequest(request, 'createProject')
+      const field = useId()
+      const input = useRef(null)
+      const isOpen = useRef(false)
+      useEffect(() => {
+        isOpen.current = true
+        return () => { isOpen.current = false }
+      }, [])
+      const device = devices.find(({ id }) => id === place)
+      const working = state.busy || busy
+      const isTaken = state.error?.code === 'dshRemote/project-exists'
+      const exists = isTaken && state.error.details?.folder === true
+      const ready = !working && (device === undefined || (device.online && name.trim() !== ''))
+      const choose = (id) => { setPlace(id); forget() }
+      // With the mouse, the name is next. Arrow keys stay in the list.
+      const pick = (id) => {
+        choose(id)
+        if (id !== '') requestAnimationFrame(() => { input.current?.focus() })
+      }
+      const submit = async (event) => {
+        event?.preventDefault()
+        if (!ready) return
+        lastPlace = place
+        if (device === undefined) { onLocal(); return }
+        const made = await create({ device: device.id, name: name.trim(), reopen: exists })
+        // Closed in the meantime, it is only in the sidebar.
+        if (made !== undefined && isOpen.current) onMade(made.workspaceId)
+      }
+      const places = ['', ...devices.map(({ id }) => id)]
+      const move = (event) => {
+        const step = { ArrowUp: -1, ArrowDown: 1 }[event.key]
+        if (step === undefined) return
+        event.preventDefault()
+        const next = places.slice(places.indexOf(place) + step)[0]
+        if (next === undefined || places.indexOf(place) + step < 0) return
+        choose(next)
+        event.currentTarget.querySelector(`[data-place="${next}"]`)?.focus()
+      }
+      const option = (id, icon, label, hint, away) => h('button', {
+        key: id, type: 'button', role: 'radio', 'aria-checked': id === place, 'data-place': id, 'data-away': away ? '' : undefined,
+        tabIndex: id === place ? 0 : -1, className: 'kdr-option', disabled: working, onClick: () => { pick(id) },
+        ...(id === place ? { 'data-modal-autofocus': '' } : {}),
+      }, icon, h('span', { className: 'kdr-option-text' }, h('span', null, label), h('span', { className: 'kdr-hint' }, hint)),
+      id === place && h(IconCheckOutlineRegular, { size: 16 }))
+      return h(Modal, {
+        open: true, onClose: onCancel, title: t('newTitle'), closeLabel: t('close'),
+        footer: h(Fragment, null,
+          h(Button, { variant: 'outline', onClick: onCancel }, t('cancel')),
+          h(Button, { variant: 'primary', disabled: !ready, onClick: submit }, t(device === undefined ? 'chooseFolder' : exists ? 'openExisting' : 'create'))),
+      },
+      h('div', { className: 'kdr-options', role: 'radiogroup', 'aria-label': t('where'), onKeyDown: move },
+        option('', h(Glyph, { symbol: 'dsw-icon-folder-close-regular', size: 16 }), t('here'), t('hereHint', { computer }), false),
+        devices.map(item => option(item.id, h(DeviceGlyph, { device: item, size: 16 }), item.name,
+          item.online ? t('thereHint', { folder: item.folder }) : stateText(item, t), !item.online))),
+      device !== undefined && h('form', { className: 'kdr-field', onSubmit: submit },
+        h('label', { htmlFor: field }, t('projectName')),
+        h(Input, { ref: input, id: field, className: 'kdr-wide', value: name, autoComplete: 'off', spellCheck: false, disabled: working || !device.online, maxLength: 80,
+          onChange: (event) => { setName(event.target.value); forget() } }),
+        h(Problem, { error: isTaken && !exists ? { message: t('takenByFile') } : state.error })))
+    }
+
+    // ---- Settings page ----
+
+    /** One action of the Host half, with its progress and its failure. */
+    function useRequest(request, action) {
+      const [state, setState] = useState({ busy: false, error: undefined })
+      const run = useCallback(async (args) => {
+        setState({ busy: true, error: undefined })
+        try {
+          const value = await request(action, args)
+          setState({ busy: false, error: undefined })
+          return value
+        } catch (error) {
+          setState({ busy: false, error })
+          return undefined
+        }
+      }, [request, action])
+      const forget = useCallback(() => { setState({ busy: false, error: undefined }) }, [])
+      return [run, state, forget]
+    }
+
+    const Problem = ({ error }) => error === undefined ? null : h('p', { className: 'kdr-problem', role: 'alert' }, error.message)
+
+    const Notice = ({ children }) => h('div', { className: 'kdr-notice', role: 'status' },
+      h('span', { className: 'kdr-notice-icon' }, h(IconWarningOutlineRegular, { size: 16 })), h('p', null, children))
+
+    function stateText(device, t) {
+      if (device.online) return t('online')
+      if (isStarting(device)) return t('starting')
+      if (device.linked) return device.host.reason ?? t('unknownReason')
+      return device.problem?.message ?? t('offline')
+    }
+
+    const stateDot = device => device.online ? 'done' : isStarting(device) ? 'ongoing' : device.linked ? 'error' : 'idle'
+
+    const SYSTEMS = { macos: 'macOS', linux: 'Linux' }
+    const list = (names, locale) => new Intl.ListFormat(locale, { type: 'conjunction' }).format(names)
+
+    function DevicesPage({ useRemoteDevices, useLocale, request, copy, notify, t }) {
+      const state = useRemoteDevices(value => value)
+      const locale = useLocale(value => value.active)
+      const [adding, setAdding] = useState(false)
+      const [untold, setUntold] = useState()
+      const removed = useCallback((device, { told }) => { if (!told) setUntold(device) }, [])
+      const shared = state.providers.filter(provider => provider.shared).map(provider => provider.name)
+      const kept = state.providers.filter(provider => !provider.shared).map(provider => provider.name)
+      return h('section', { className: 'kdr-page' },
+        h('header', { className: 'kdr-head' }, h('h3', null, t('title')), h('p', { className: 'kdr-intro' }, t('intro'))),
+        state.problem !== undefined && h(Notice, null, state.problem),
+        !state.known && h('p', { className: 'kdr-hint', role: 'status' }, t('loading')),
+        state.devices.length > 0 && h('ul', { className: 'kdr-list' },
+          state.devices.map(device => h(DeviceCard, { key: device.id, device, state, locale, request, notify, onRemoved: removed, t }))),
+        state.known && state.problem === undefined && h('button', { type: 'button', className: 'kdr-add', onClick: () => { setAdding(true) } },
+          h(IconPlusOutlineRegular, { size: 14 }), t('add')),
+        state.known && state.problem === undefined && h('p', { className: 'kdr-hint' },
+          t(shared.length > 0 ? 'shared' : 'noneShared', { providers: list(shared, locale) }),
+          shared.length > 0 && kept.length > 0 && ` ${t('kept', { providers: list(kept, locale) })}`),
+        adding && h(AddDialog, { useRemoteDevices, locale, request, copy, onClose: () => { setAdding(false) }, t }),
+        untold !== undefined && h(UntoldDialog, { device: untold, mark: state.mark, copy, onClose: () => { setUntold(undefined) }, t }))
+    }
+
+    /** A device that was away when it was removed keeps what it has. */
+    function UntoldDialog({ device: { name, keys }, mark, copy, onClose, t }) {
+      const command = `~/.local/bin/dsh-remote unpair ${mark}`
+      return h(Modal, {
+        open: true, onClose, title: t('untoldTitle', { name }), closeLabel: t('close'), backdropBlur: false, className: 'kdr-dialog',
+        footer: h(Fragment, null, h(CopyButton, { text: command, copy, t }), h(Button, { variant: 'outline', onClick: onClose }, t('done'))),
+      }, h('div', { className: 'kdr-body' }, h('p', null, t('untoldBody')),
+        h('pre', { className: 'kdr-command', tabIndex: 0 }, h('code', null, command)),
+        keys !== undefined && h('p', null, t('untoldKeys'))))
+    }
+
+    /** Whether a version is older than another one. */
+    function isOlder(version, other) {
+      const [left, right] = [version, other].map(text => text.split(/[.-]/).slice(0, 3).map(Number))
+      const at = left.findIndex((part, index) => part !== right[index])
+      return at !== -1 && left[at] < right[at]
+    }
+
+    function trustText({ trusted, keys }) {
+      if (trusted) return keys === 'stored' ? 'trustOn' : 'trustSoon'
+      return keys === undefined ? 'trustOff' : 'trustLeft'
+    }
+
+    function DeviceCard({ device, state, locale, request, notify, onRemoved, t }) {
+      const [dialog, setDialog] = useState()
+      const [menu, setMenu] = useState(false)
+      const more = useRef(null)
+      const title = useId()
+      const note = useId()
+      const { name } = device
+      const { computer } = state
+      const [setTrust, trusting] = useRequest(request, 'trust')
+      const close = useCallback(() => { setDialog(undefined) }, [])
+      const act = (id) => {
+        setMenu(false)
+        if (id === 'restart') {
+          request('restartHost', { device: device.id }).catch((error) => { notify(`${t('restartFailed', { name })}: ${error.message}`, false) })
+        } else if (id === 'retry') {
+          request('retry', { device: device.id }).catch((error) => { notify(error.message, false) })
+        } else setDialog(id)
+      }
+      const localProviders = state.providers.filter(provider => provider.local).map(provider => provider.name)
+      return h('li', { className: 'kdr-card', 'aria-labelledby': title },
+        h('div', { className: 'kdr-row' },
+          h(Tooltip, { label: t('icon'), side: 'top', portal: true, disabled: !device.linked },
+            h('button', {
+              type: 'button', className: 'kdr-icon', disabled: !device.linked, 'aria-label': t('changeIcon', { name }), onClick: () => { setDialog('icon') },
+            }, h(DeviceGlyph, { device, size: 18 }))),
+          h('div', { className: 'kdr-text' },
+            h('div', { className: 'kdr-name' }, h('span', { id: title }, name),
+              h('span', { className: 'kdr-state' }, h(StateDot, { state: stateDot(device) }), h('span', null, stateText(device, t)))),
+            h('p', { className: 'kdr-hint' }, t('details', { system: SYSTEMS[device.platform] ?? device.platform, folder: device.folder }))),
+          h(Button, {
+            ref: more, size: 'sm', className: 'kdr-more', 'aria-label': t('actionsFor', { name }), 'aria-haspopup': 'menu', 'aria-expanded': menu,
+            icon: h(IconEllipsisOutlineRegular, { size: 16 }), onClick: () => { setMenu(!menu) },
+          }),
+          h(Menu, {
+            open: menu, anchor: null, anchorRef: more, portal: true, align: 'end', onClose: () => { setMenu(false) }, onSelect: act,
+            items: [
+              { id: 'rename', label: t('rename'), disabled: !device.linked },
+              { id: 'icon', label: t('icon'), disabled: !device.linked },
+              device.linked ? { id: 'restart', label: t('restart') } : { id: 'retry', label: t('reconnect') },
+              { type: 'separator', id: 'danger' },
+              { id: 'remove', label: t('remove'), danger: true },
+            ],
+          })),
+        device.version !== state.version
+          && h(Notice, null, t(isOlder(device.version, state.version) ? 'updateThere' : 'updateHere', { name, there: device.version, here: state.version })),
+        device.dshVersion !== undefined && device.dshVersion !== state.dshVersion
+          && h(Notice, null, t('harness', { name, there: device.dshVersion, here: state.dshVersion })),
+        h('div', { className: 'kdr-setting' },
+          h('div', { className: 'kdr-text' },
+            h('span', { className: 'kdr-label' }, t('trust', { computer })),
+            h('p', { id: note, className: 'kdr-hint' }, t(trustText(device), { name, computer }),
+              device.trusted && localProviders.length > 0 && ` ${t('trustLocal', { name, computer, providers: list(localProviders, locale) })}`),
+            h(Problem, { error: trusting.error })),
+          h(Switch, {
+            checked: device.trusted, label: t('trust', { computer }), describedBy: note, disabled: trusting.busy,
+            onChange: (next) => { if (next) setDialog('trust'); else void setTrust({ device: device.id, trusted: false }) },
+          })),
+        dialog === 'rename' && h(RenameDialog, { device, request, onClose: close, t }),
+        dialog === 'icon' && h(IconDialog, { device, request, onClose: close, t }),
+        dialog === 'remove' && h(Confirm, {
+          title: t('removeTitle', { name }), body: [t(device.linked ? 'removeBody' : 'removeOffline', { name })],
+          confirm: t('removeConfirm'), danger: true, request, action: 'forget', args: { device: device.id },
+          onDone: (value) => { onRemoved(device, value) }, onClose: close, t,
+        }),
+        dialog === 'trust' && h(Confirm, {
+          title: t('trustTitle', { name }), body: [t('trustBody', { name }),
+            localProviders.length > 0 ? t('trustLocal', { name, computer, providers: list(localProviders, locale) }) : ''],
+          confirm: t('trustConfirm'), request, action: 'trust', args: { device: device.id, trusted: true }, onClose: close, t,
+        }))
+    }
+
+    function Confirm({ title, body, confirm, danger = false, request, action, args, onDone, onClose, t }) {
+      const [run, state] = useRequest(request, action)
+      const go = async () => {
+        const value = await run(args)
+        if (value === undefined) return
+        onDone?.(value)
+        onClose()
+      }
+      return h(Modal, {
+        open: true, onClose, title, closeLabel: t('close'), backdropBlur: false,
+        footer: h(Fragment, null,
+          h(Button, { variant: 'outline', 'data-modal-autofocus': '', onClick: onClose }, t('cancel')),
+          h(Button, { variant: 'primary', className: danger ? 'kdr-danger' : undefined, disabled: state.busy, onClick: go }, confirm)),
+      }, h('div', { className: 'kdr-body' }, body.filter(text => text !== '').map(text => h('p', { key: text }, text)), h(Problem, { error: state.error })))
+    }
+
+    function RenameDialog({ device, request, onClose, t }) {
+      const [name, setName] = useState(device.name)
+      const [rename, state, forget] = useRequest(request, 'rename')
+      const field = useId()
+      const submit = async (event) => {
+        event.preventDefault()
+        if (await rename({ device: device.id, name }) !== undefined) onClose()
+      }
+      return h(Modal, {
+        open: true, onClose, title: t('renameTitle', { name: device.name }), closeLabel: t('close'), backdropBlur: false,
+        footer: h(Fragment, null,
+          h(Button, { variant: 'outline', onClick: onClose }, t('cancel')),
+          h(Button, { variant: 'primary', disabled: state.busy || name.trim() === '', onClick: submit }, t('save'))),
+      }, h('form', { className: 'kdr-field', onSubmit: submit },
+        h('label', { htmlFor: field }, t('name')),
+        h(Input, { id: field, className: 'kdr-wide', value: name, 'data-modal-autofocus': '', autoComplete: 'off', spellCheck: false, maxLength: 40,
+          onFocus: (event) => { event.target.select() },
+          onChange: (event) => { setName(event.target.value); forget() } }),
+        h(Problem, { error: state.error })))
+    }
+
+    /** Chooses at once: the icon changes everywhere while the picker is still open. */
+    function useIcon(device, request) {
+      const [save, state] = useRequest(request, 'setIcon')
+      const [wanted, setWanted] = useState()
+      const choose = async (icon) => {
+        setWanted(icon)
+        await save({ device: device.id, icon })
+        setWanted(undefined)
+      }
+      return { value: wanted ?? symbolOf(device?.icon), choose, error: state.error }
+    }
+
+    function IconDialog({ device, request, onClose, t }) {
+      const icon = useIcon(device, request)
+      return h(Modal, {
+        open: true, onClose, title: t('iconTitle', { name: device.name }), closeLabel: t('close'), backdropBlur: false,
+        footer: h(Button, { variant: 'primary', onClick: onClose }, t('done')),
+      }, h('p', { className: 'kdr-hint kdr-before' }, t('iconHint', { name: device.name })),
+      h(IconPicker, { value: icon.value, onChange: icon.choose, t }), h(Problem, { error: icon.error }))
+    }
+
+    /** Waits for the device that follows its command, or gets its code, and then asks for the device's icon. */
+    function AddDialog({ useRemoteDevices, locale, request, copy, onClose, t }) {
+      const devices = useRemoteDevices(state => state.devices)
+      const guests = useRemoteDevices(state => state.guests)
+      const computer = useRemoteDevices(state => state.computer)
+      const [invite, inviting] = useRequest(request, 'invite')
+      const [pair, pairing, forget] = useRequest(request, 'pair')
+      const [invitation, setInvitation] = useState()
+      const [ended, setEnded] = useState()
+      const [paired, setPaired] = useState()
+      const [code, setCode] = useState('')
+      const field = useId()
+      // Without `again`, a command that nobody used yet is shown once more.
+      const start = useCallback(async (again) => { setInvitation(await invite({ again })) }, [invite])
+      useEffect(() => { void start(false) }, [start])
+      const guest = invitation === undefined ? undefined : guests.find(({ invitation: id }) => id === invitation.invitation)
+      const followed = guest !== undefined
+      useEffect(() => {
+        if (invitation === undefined) return undefined
+        const end = () => { setEnded(invitation) }
+        // Once a device follows it, the command works until that device is done, or gave up.
+        if (followed) return end
+        const timer = setTimeout(end, Math.max(0, invitation.expiresAt * 1000 - Date.now()))
+        return () => { clearTimeout(timer) }
+      }, [invitation, followed])
+      const expired = invitation !== undefined && ended === invitation
+      const added = paired ?? guest?.device
+      const device = devices.find(({ id }) => id === added)
+      const icon = useIcon(device, request)
+      const connect = async (event) => {
+        event.preventDefault()
+        const made = await pair({ code })
+        if (made !== undefined) setPaired(made.device)
+      }
+      // One dialog for both steps, so it does not close and open in between.
+      const frame = { open: true, onClose, closeLabel: t('close'), backdropBlur: false, className: 'kdr-dialog' }
+      if (device !== undefined) {
+        return h(Modal, { ...frame, title: t('addedTitle', { name: device.name }), footer: h(Button, { variant: 'primary', onClick: onClose }, t('done')) },
+          h('div', { className: 'kdr-body' }, h('p', null, t('addedBody')),
+            h(IconPicker, { value: icon.value, onChange: icon.choose, t }), h(Problem, { error: icon.error })))
+      }
+      const until = invitation === undefined ? '' : new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(invitation.expiresAt * 1000)
+      return h(Modal, { ...frame, title: t('addTitle') },
+        h('div', { className: 'kdr-body' },
+          h('p', null, t('addCommand', { computer })),
+          h(Problem, { error: inviting.error }),
+          invitation === undefined && inviting.busy && h('p', { className: 'kdr-hint', role: 'status' }, t('addPreparing')),
+          invitation !== undefined && !expired && h(Fragment, null,
+            h('pre', { className: 'kdr-command', tabIndex: 0 }, h('code', null, invitation.command)),
+            h('div', { className: 'kdr-line' },
+              h('p', { className: 'kdr-hint kdr-state', role: 'status' }, h(StateDot, { state: 'ongoing' }),
+                h('span', null, followed ? t('addFollowed', { name: guest.name }) : t('addWaiting', { time: until }))),
+              h(CopyButton, { text: invitation.command, copy, t }))),
+          (expired || inviting.error !== undefined) && h('div', { className: 'kdr-line' },
+            h('p', { className: 'kdr-hint' }, expired ? t('addExpired') : ''),
+            h(Button, { size: 'sm', variant: 'outline', disabled: inviting.busy, onClick: () => { void start(true) } }, t('addAgain'))),
+          h('form', { className: 'kdr-field kdr-code', onSubmit: connect },
+            h('label', { htmlFor: field, className: 'kdr-hint' }, t('addCode')),
+            h('div', { className: 'kdr-line' },
+              h(Input, { id: field, className: 'kdr-wide', value: code, placeholder: t('code'), autoComplete: 'off', spellCheck: false,
+                onChange: (event) => { setCode(event.target.value); forget() } }),
+              h(Button, { type: 'submit', variant: 'outline', className: 'kdr-connect', disabled: pairing.busy || code.trim() === '' }, t('connect'))),
+            h(Problem, { error: pairing.error }))))
+    }
+
+    function CopyButton({ text, copy, t }) {
+      const [result, setResult] = useState()
+      useEffect(() => {
+        if (result !== 'copied') return undefined
+        const timer = setTimeout(() => { setResult(undefined) }, COPIED_MS)
+        return () => { clearTimeout(timer) }
+      }, [result])
+      const run = () => { copy(text).then(() => { setResult('copied') }, () => { setResult('copyFailed') }) }
+      return h(Tooltip, { label: t('copyFailed'), disabled: result !== 'copyFailed', portal: true, side: 'top' },
+        h(Button, {
+          size: 'sm', variant: 'primary', className: 'kdr-copy', onClick: run,
+          icon: h(result === 'copied' ? IconCheckOutlineRegular : IconCopyOutlineRegular, { size: 14 }),
+        }, t(result === 'copied' ? 'copied' : 'copy')))
+    }
+
+    // ---- Wiring ----
+
+    /** What the Host half says, with the lookups the sidebar needs for every row. */
+    function indexed(state) {
+      const devices = state.devices.map((device) => {
+        const inHome = device.projectsRoot === device.home || device.projectsRoot.startsWith(`${device.home}/`)
+        return { ...device, folder: inHome ? `~${device.projectsRoot.slice(device.home.length)}` : device.projectsRoot }
+      })
+      const by = ids => new Map(devices.flatMap(device => device[ids].map(id => [id, device])))
+      return { ...state, known: true, devices, bySession: by('sessionIds'), byWorkspace: by('workspaceIds') }
+    }
+
+    const UNKNOWN = { known: false, computer: '', mark: '', version: '', dshVersion: '', problem: undefined, providers: [], guests: [], devices: [], bySession: new Map(), byWorkspace: new Map() }
+
+    // ---- Around DSH's own page ----
+
+    function isLoopback(address) {
+      const { hostname, protocol } = new URL(address)
+      return /^https?:$/.test(protocol) && (/^(.+\.)?localhost$|^127(\.\d+){3}$/.test(hostname) || hostname === '[::1]' || hostname === '0.0.0.0')
+    }
+
+    /**
+     * DSH's desktop app attaches a file as its path on this Mac, which means
+     * nothing to a session on a device. A copy of the file has no path, so DSH
+     * uploads it, as it does in a browser.
+     */
+    function attachCopies(deviceAt, refuse) {
+      const paths = window.__DSH_HOST_PATHS__
+      if (paths === undefined) return undefined
+      const ours = new WeakSet()
+      const hasPath = files => [...files].some(file => paths.pathFor(file) !== '')
+      const copied = (files) => {
+        const transfer = new DataTransfer()
+        for (const file of files) transfer.items.add(new File([file], file.name, { type: file.type, lastModified: file.lastModified }))
+        return transfer
+      }
+      const hasFolder = transfer => [...transfer.items].some(item => item.kind === 'file' && item.webkitGetAsEntry()?.isDirectory === true)
+      const send = (target, event) => {
+        ours.add(event)
+        target.dispatchEvent(event)
+      }
+      const cards = () => [...document.querySelectorAll('[data-composer-card]')]
+      let lastCard
+      const focus = ({ target }) => { if (target instanceof Element) lastCard = target.closest('[data-composer-card]') ?? lastCard }
+
+      const choose = ({ target }) => {
+        if (!(target instanceof HTMLInputElement) || target.type !== 'file' || target.closest('[data-composer-card]') === null) return
+        if (deviceAt(target) !== undefined && hasPath(target.files)) target.files = copied(target.files).files
+      }
+      // Reached by what nothing inside the page has taken, right before DSH's own listener.
+      const drop = (event) => {
+        const { dataTransfer, clientX, clientY } = event
+        if (dataTransfer === null || !dataTransfer.types.includes('Files') || dataTransfer.types.includes(FILE_DRAG)) return
+        if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return
+        // DSH hands the file to every open session. The one it was dropped on decides how.
+        const over = event.target instanceof Element && event.target.closest('[data-conversation-session]') !== null
+        const device = over ? deviceAt(event.target) : cards().map(deviceAt).find(found => found !== undefined)
+        if (device === undefined || !hasPath(dataTransfer.files)) return
+        event.preventDefault()
+        event.stopPropagation()
+        const init = { bubbles: true, cancelable: true, clientX, clientY }
+        if (hasFolder(dataTransfer)) {
+          refuse('noFolder', device)
+          send(window, new DragEvent('dragend', init))
+        } else send(document, new DragEvent('drop', { ...init, dataTransfer: copied(dataTransfer.files) }))
+      }
+      const paste = (event) => {
+        const { clipboardData, target } = event
+        if (ours.has(event) || clipboardData === null || !(target instanceof Element) || !hasPath(clipboardData.files)) return
+        const card = target.closest('[data-composer-card]')
+        // Any other field keeps what is pasted into it.
+        if (card === null && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') !== null) return
+        // Outside of every field, DSH pastes into the session that was written in last.
+        const device = deviceAt(card ?? (lastCard?.isConnected ? lastCard : cards()[0]))
+        if (device === undefined) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        if (hasFolder(clipboardData)) { refuse('noFolder', device); return }
+        const transfer = copied(clipboardData.files)
+        for (const type of clipboardData.types) if (type !== 'Files') transfer.setData(type, clipboardData.getData(type))
+        send(target, new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: transfer }))
+      }
+      const page = document.documentElement
+      window.addEventListener('change', choose, true)
+      window.addEventListener('focusin', focus, true)
+      window.addEventListener('paste', paste, true)
+      page.addEventListener('drop', drop)
+      return () => {
+        window.removeEventListener('change', choose, true)
+        window.removeEventListener('focusin', focus, true)
+        window.removeEventListener('paste', paste, true)
+        page.removeEventListener('drop', drop)
+      }
+    }
+
+    /**
+     * DSH starts with a new session in the workspace used last. While that one
+     * is on a device that is away, DSH would only show an empty window.
+     */
+    function startHere({ layout, sessions, uiWorkspace, workspaces }, store) {
+      let timer
+      const settle = () => {
+        const { phase, items } = workspaces.list.getSnapshot()
+        const known = sessions.list.getSnapshot()
+        const { known: ready, byWorkspace } = store.getSnapshot()
+        if (timer !== undefined || !ready || phase !== 'ready' || known.phase !== 'ready') return
+        timer = setTimeout(() => {
+          if (layout.panelInfo.getSnapshot().activePanelId !== null || document.querySelector('[data-conversation-session]') !== null) return
+          const lastUse = item => Math.max(...item.sessionIds.map(id => known.byId[id]?.updatedAt ?? 0), Date.parse(item.createdAt) || 0)
+          const [last, ...others] = [...items].sort((left, right) => lastUse(right) - lastUse(left))
+          const here = others.find(item => !byWorkspace.has(item.workspaceId))
+          if (here === undefined || byWorkspace.get(last.workspaceId)?.online !== false) return
+          uiWorkspace.openWorkspace(here.workspaceId).catch(() => {})
+        }, START_MS)
+      }
+      const stops = [workspaces.list, sessions.list, store].map(source => source.subscribe(settle))
+      settle()
+      return () => {
+        clearTimeout(timer)
+        for (const stop of stops) stop()
+      }
+    }
+
+    // ---- Wiring of the page ----
+
+    function apply(ctx) {
+      ctx.effect(() => ctx.locale.register(NS, 'en', en), 'dsh-remote: texts')
+      const t = ctx.locale.bind(NS)
+      const store = createSnapshotStore(UNKNOWN)
+      const announcement = createSnapshotStore(null)
+      let said = 0
+      /** `instead`: DSH reports the same thing with less in it. */
+      const announce = (text, instead = false) => { announcement.set({ text, instead, id: ++said }) }
+      /** The device that has the session around an element, if any. */
+      const deviceAt = element => store.getSnapshot().bySession.get(element?.closest('[data-conversation-session]')?.dataset.conversationSession)
+
+      const request = async (action, args, signal) => {
+        const result = await ctx.connection.rpc.call(CHANNEL, action, args, signal)
+        if (result.ok) return result.value
+        throw Object.assign(new Error(result.error.message), { code: result.error.code, details: result.error.details })
+      }
+
+      ctx.effect(() => {
+        const life = new AbortController()
+        let news = 0
+        const accept = (state) => { news++; store.set(indexed(state)) }
+        const ask = async () => {
+          while (!life.signal.aborted) {
+            const asked = news
+            try {
+              const state = await request('state', {}, life.signal)
+              // An event that came in between is newer than this answer.
+              if (news === asked && !life.signal.aborted) accept(state)
+              return
+            } catch {
+              await new Promise((resolve) => { setTimeout(resolve, RETRY_MS) })
+            }
+          }
+        }
+        const stops = [
+          ctx.remote.$on('dshRemote/state', accept),
+          ctx.remote.$on('dshRemote/elsewhere', ({ device }) => {
+            const name = store.getSnapshot().devices.find(({ id }) => id === device)?.name
+            if (name !== undefined) announce(t('elsewhere', { name }), true)
+          }),
+          ctx.remote.$on('dshRemote/notice', ({ text }) => { announce(text) }),
+          ctx.on('connection/reset', () => { void ask() }),
+        ]
+        void ask()
+        return () => {
+          life.abort()
+          for (const stop of stops) stop()
+        }
+      }, 'dsh-remote: devices')
+
+      // Streams this window opened before the Host half was there know nothing of
+      // devices, for example when the plugin was just enabled. New ones do.
+      ctx.effect(() => {
+        const { generation } = ctx.connection
+        const life = new AbortController()
+        let heard = 0
+        let reconnects = 0
+        const check = async () => {
+          const current = generation.getSnapshot()
+          const same = () => !life.signal.aborted && generation.getSnapshot() === current
+          while (current !== undefined && same() && reconnects < RECONNECTS) {
+            const before = heard
+            let asked = true
+            try {
+              await request('echo', {}, life.signal)
+            } catch ({ code }) {
+              // This version of DSH is not supported, or devices are not for this window.
+              if (code === 'dshRemote/unknown-action' || code === 'dshRemote/forbidden') return
+              asked = false
+            }
+            await new Promise((resolve) => { setTimeout(resolve, ECHO_MS) })
+            if (heard !== before) return
+            if (asked && same()) {
+              reconnects++
+              ctx.connection.reconnect()
+            }
+          }
+        }
+        const stops = [
+          ctx.remote.$on('dshRemote/echo', () => { heard++ }),
+          generation.subscribe(() => { void check() }),
+        ]
+        void check()
+        return () => {
+          life.abort()
+          for (const stop of stops) stop()
+        }
+      }, 'dsh-remote: streams of this window')
+
+      ctx.effect(() => {
+        const style = document.createElement('style')
+        style.dataset.plugin = '@kozu/dsh-remote'
+        style.dataset.path = 'projects'
+        document.head.append(style)
+        const paint = () => {
+          const text = projectStyles(store.getSnapshot().devices)
+          if (style.textContent !== text) style.textContent = text
+        }
+        const stop = store.subscribe(paint)
+        paint()
+        return () => { stop(); style.remove() }
+      }, 'dsh-remote: icons of projects')
+
+      // Writing to a thread that cannot hear it would only fail after pressing Enter.
+      ctx.inject(['conversation'], (inner) => {
+        const { blocks } = inner.conversation
+        inner.effect(() => {
+          const blocked = new Set()
+          const update = () => {
+            const { bySession } = store.getSnapshot()
+            for (const id of new Set([...blocked, ...bySession.keys()])) {
+              const device = bySession.get(id)
+              if (device !== undefined && !device.online) {
+                blocks.set(id, { reason: absence(device, t) })
+                blocked.add(id)
+              } else if (blocked.delete(id)) blocks.set(id, undefined)
+            }
+          }
+          const stop = store.subscribe(update)
+          update()
+          return () => {
+            stop()
+            for (const id of blocked) blocks.set(id, undefined)
+          }
+        }, 'dsh-remote: threads that are away')
+      })
+
+      ctx.effect(() => attachCopies(deviceAt, (key, device) => { announce(t(key, { name: device.name })) }), 'dsh-remote: attached files')
+
+      // An address of a device's own is one of this Mac here, or nothing.
+      ctx.effect(() => {
+        const click = (event) => {
+          const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+          const device = link !== null && isLoopback(link.href) ? deviceAt(link) : undefined
+          if (device === undefined || event.button === 2) return
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          announce(t('loopback', { name: device.name }))
+        }
+        for (const type of ['click', 'auxclick']) window.addEventListener(type, click, true)
+        return () => { for (const type of ['click', 'auxclick']) window.removeEventListener(type, click, true) }
+      }, 'dsh-remote: addresses of devices')
+
+      ctx.inject(['layout', 'uiWorkspace', 'workspaces'], (inner) => {
+        inner.effect(() => startHere(inner, store), 'dsh-remote: start without a device')
+      })
+
+      const hooks = { remoteDevices: store }
+      const copy = text => navigator.clipboard.writeText(text)
+      const notify = (text, success) => { ctx.contextMenus.notify(text, success) }
+      const add = (name, options, component) => {
+        ctx.slots.inject(name, () => ctx.slots.register({ name, locale: NS, inject: () => ({ hooks }), ...options }, component))
+      }
+      add('shell.overlay', { id: 'dsh-remote.announcement', inject: () => ({ hooks: { announcement }, dismiss: () => { announcement.set(null) } }) }, Announcement)
+      add('sidebar.session.row.trailing', { id: 'dsh-remote.device', order: 5 }, ThreadMark)
+      add('sidebar.session.row.hover', { id: 'dsh-remote.device', order: 5 }, ThreadHover)
+      add('conversation.hero.options', { id: 'dsh-remote.device', order: -10 }, HeroPlace)
+      add('conversation.session.panel.environment.row', { id: 'dsh-remote.device', order: 5 }, EnvironmentRow)
+      for (const hole of ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow']) {
+        add(hole, { priority: -10, inject: () => ({ hooks, request }) }, NewProject)
+      }
+      add('settings.section', {
+        id: 'dsh-remote', order: 25, label: () => t('nav'), inject: () => ({ hooks: { ...hooks, locale: ctx.locale }, request, copy, notify }),
+      }, DevicesPage)
+      add('settings.section.icon', { id: 'dsh-remote' }, () => h(Glyph, { symbol: 'dsw-icon-followsystem-outline-medium', size: 16 }))
+      ctx.effect(() => ctx.contextMenus.register({
+        id: 'dsh-remote.device', target: 'workspace', order: 50,
+        observe: () => [store, ctx.locale],
+        resolve: ({ workspaceId }) => {
+          const device = store.getSnapshot().byWorkspace.get(workspaceId)
+          return device === undefined ? [] : [{
+            id: 'dsh-remote.place', label: placeOf(device, t), disabled: true,
+            icon: { key: 'dsh-remote.device', src: symbolOf(device.icon) },
+          }]
+        },
+      }), 'dsh-remote: place of a project')
+      add('contextMenu.icon', { key: 'dsh-remote.device' }, ({ icon }) => h(Glyph, { symbol: symbolOf({ name: icon.src }), size: 16 }))
+    }
+
+    return { name: 'dsh-remote-client', inject: ['connection', 'contextMenus', 'locale', 'remote', 'sessions', 'slots'], apply }
+  },
+  meta: () => ({ stylesheets: { 'client.css': { text: () => `
+.kdr-mark { display: inline-flex; flex: none; align-items: center; height: 20px; color: var(--dsw-alias-label-tertiary); }
+.kdr-mark[data-away] { opacity: .45; }
+.kdr-hover { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--dsw-alias-hovercard-label-secondary); }
+.kdr-hover svg { flex: none; }
+.kdr-hero { box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; max-width: 200px; height: 28px; padding: 0 8px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
+.kdr-hero svg { flex: none; }
+.kdr-hero > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kdr-place { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kdr-place > span { color: var(--dsw-alias-label-tertiary); }
+.kdr-place > span::before { padding: 0 4px; content: '·' / ''; }
+
+body:has(.kdr-said) > [role="alert"]:not(:has(.kdr-said)) { margin-top: calc(var(--kdr-said, 0px) + 12px); }
+body:has(.kdr-said[data-instead]) > [role="alert"]:not(:has(.kdr-said)) { display: none; }
+
+.kdr-page { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 720px; min-width: 0; color: var(--dsw-alias-label-primary); }
+.kdr-page p, .kdr-page h3, .kdr-body p, .kdr-field p, .kdr-before { margin: 0; }
+.kdr-head { display: flex; flex-direction: column; gap: 6px; }
+.kdr-head h3 { font-size: 16px; line-height: 24px; font-weight: 500; }
+.kdr-intro { font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
+.kdr-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+.kdr-before { margin-bottom: 12px; }
+.kdr-list { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.kdr-card { box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 14px 16px; border: 0.5px solid var(--dsw-alias-settings-card-stroke); border-radius: var(--dsw-radius-xl); background: var(--dsw-alias-settings-card-fill); }
+.kdr-add { box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 44px; padding: 0 14px; border: 1px dashed var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-xl); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 22px; cursor: pointer; }
+.kdr-row, .kdr-setting { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.kdr-setting { padding-top: 14px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.kdr-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.kdr-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; font-size: 14px; line-height: 22px; font-weight: 500; overflow-wrap: anywhere; }
+.kdr-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--dsw-alias-label-tertiary); }
+.kdr-label { font-size: 13px; line-height: 20px; }
+.kdr-icon { box-sizing: border-box; display: inline-flex; flex: none; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.kdr-icon:disabled { cursor: default; opacity: .6; }
+.kdr-more { flex: none; width: 28px; padding: 0; color: var(--dsw-alias-label-secondary); }
+.kdr-notice { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-state-warn-tertiary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.kdr-notice-icon { display: inline-flex; flex: none; margin-top: 1px; color: var(--dsw-alias-state-warn-primary); }
+.kdr-problem { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-error-primary); overflow-wrap: anywhere; }
+.kdr-danger { background: var(--dsw-alias-state-error-primary); }
+.kdr-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 88%, black); }
+
+.kdr-body { display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
+.kdr-dialog { width: min(480px, 100%); }
+.kdr-field { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.kdr-field > label:not(.kdr-hint) { font-size: 13px; line-height: 20px; }
+.kdr-options + .kdr-field { margin-top: 16px; }
+.kdr-code { margin-top: 4px; padding-top: 16px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.kdr-wide { box-sizing: border-box; width: 100%; }
+.kdr-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.kdr-copy, .kdr-connect { flex: none; }
+.kdr-connect { height: 32px; }
+.kdr-command { box-sizing: border-box; max-height: 96px; margin: 0; padding: 10px 12px; overflow: auto; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); font-family: var(--dsw-font-family-code, ui-monospace, Menlo, monospace); font-size: 11px; line-height: 17px; white-space: pre-wrap; word-break: break-all; user-select: all; }
+.kdr-options { display: flex; flex-direction: column; gap: 2px; max-height: min(320px, 40vh); margin: 0 -8px; padding: 1px; overflow-y: auto; }
+.kdr-option { display: flex; flex: none; align-items: center; gap: 10px; width: 100%; padding: 8px; border: none; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 20px; text-align: left; cursor: pointer; }
+.kdr-option > svg { flex: none; color: var(--dsw-alias-label-secondary); }
+.kdr-option[aria-checked="true"] { background: var(--dsw-alias-interactive-bg-active); }
+.kdr-option[data-away] > svg, .kdr-option[data-away] .kdr-option-text > :first-child { opacity: .5; }
+.kdr-option-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.kdr-picker { display: flex; flex-direction: column; gap: 10px; }
+.kdr-grid { display: grid; grid-template-columns: repeat(auto-fill, 36px); justify-content: space-between; gap: 4px; max-height: 244px; margin: 0 -6px; padding: 2px 6px; overflow-y: auto; }
+.kdr-cell { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: none; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.kdr-cell[aria-pressed="true"] { background: var(--dsw-alias-interactive-bg-active); color: var(--dsw-alias-state-business-primary); }
+.kdr-none { padding: 24px 0; text-align: center; }
+.kdr-add:focus-visible, .kdr-icon:focus-visible, .kdr-option:focus-visible, .kdr-cell:focus-visible, .kdr-command:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: -1px; }
+@media (hover: hover) {
+  .kdr-add:hover, .kdr-icon:hover:not(:disabled), .kdr-option:hover:not(:disabled):not([aria-checked="true"]), .kdr-cell:hover:not([aria-pressed="true"]) { background: var(--dsw-alias-interactive-bg-hover); }
+}
+` } } }),
+})
