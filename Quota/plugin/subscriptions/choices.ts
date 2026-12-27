@@ -1,4 +1,4 @@
-// What the user picked for a chat beside its model: the account, while pooling is off, and Fast.
+// What a chat goes on with beside its model: Fast, and the account the user picked or, while pooled, the one it is on.
 import type { SubscriptionProvider } from '../client/types'
 import type { Choice, Store } from './io'
 
@@ -27,8 +27,9 @@ export class Choices {
   }
 
   private put(choice: Choice): void {
-    this.store.update('choices', all => [
-      ...all.filter(({ provider, chat }) => provider !== choice.provider || chat !== choice.chat).slice(-KEPT), choice,
-    ])
+    this.store.update('choices', (all) => {
+      const others = all.filter(({ provider, chat }) => provider !== choice.provider || chat !== choice.chat)
+      return [...others.filter(({ chat }) => chat === null), ...others.filter(({ chat }) => chat !== null).slice(-KEPT), choice]
+    })
   }
 }

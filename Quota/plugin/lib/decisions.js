@@ -8,8 +8,12 @@
  */
 import { billingOf, configured } from './apis.js'
 import { quotaError } from './failure.js'
+import { GOOGLE } from './google-decisions.js'
 import { sourceOf } from './limits.js'
 import { priceOf } from './prices.js'
+
+/** @param {string | null | undefined} address */
+const bare = address => address?.replace(/\/$/, '')
 
 /**
  * @param {any} ctx - with `settings`, `credentials` and `llm`.
@@ -19,9 +23,10 @@ export function decisions(ctx, { limits, record }) {
   const find = async () => {
     const { builtinModels } = await import('@earendil-works/pi-ai/providers/all')
     const catalogue = builtinModels()
-    const models = catalogue.getModelsOfType('classifier')
+    const shipped = catalogue.getModelsOfType('classifier')
+    const models = shipped.some((/** @type {any} */ { provider }) => provider === 'google') ? shipped : [...shipped, ...GOOGLE]
     const offers = await Promise.all(configured(ctx).map(async (provider) => {
-      const at = models.filter((/** @type {any} */ model) => model.baseUrl === provider.baseUrl?.replace(/\/$/, ''))
+      const at = models.filter((/** @type {any} */ model) => bare(model.baseUrl) === bare(provider.baseUrl))
       const ref = at.length > 0 && provider.profile.apiKeyEnv
       const key = ref && (await ctx.credentials.resolve(ref).catch(() => undefined))?.value
       return key ? at.map((/** @type {any} */ model) => ({ provider, key, model })) : []
@@ -48,11 +53,11 @@ export function decisions(ctx, { limits, record }) {
       const refusal = limits.has(id) ? await limits.refusal(id, () => name, signal) : undefined
       if (refusal !== undefined) throw Object.assign(new Error(refusal), { code: 'QUOTA_LIMIT_REACHED' })
       signal?.throwIfAborted()
-      const { answers, usage, stopReason, errorMessage } = await catalogue.classify(model, { state, images, questions }, { apiKey: key, signal })
+      const { answers, usage, stopReason, errorMessage } = await (model.classify ? model : catalogue).classify(model, { state, images, questions }, { apiKey: key, signal })
       const failed = stopReason === 'error' || stopReason === 'aborted'
       const input = usage && usage.input + usage.cacheRead + usage.cacheWrite
-      // One that failed without any usage cost nothing.
-      if (usage || !failed) {
+      // One that failed without any usage cost nothing. What a stopped one cost is unknown.
+      if (usage || stopReason !== 'error') {
         record(async () => ({
           source: sourceOf(id), name, kind: billingOf({ id, baseUrl }), model: wanted, account: null,
           tokens: usage ? { input, output: usage.output, cached: usage.cacheRead, cacheWrite: usage.cacheWrite, total: usage.totalTokens } : null,

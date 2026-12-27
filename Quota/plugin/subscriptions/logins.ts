@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import type { ErrorCode } from '../client/types'
 import { quotaError } from '../lib/failure.js'
 import type { Account, CredentialRecord, Credentials, Io } from './io'
-import { expiry, type Grant, identify, type Identity, refresh, tokenUrl } from './providers'
+import { expiry, type Grant, identify, type Identity, NAMES, refresh, tokenUrl } from './providers'
 
 export interface Followed extends Identity {
   access: string
@@ -71,16 +71,16 @@ export class Logins {
     const known = (access: string) => ({ access, upstream: null, plan: null, ...identify(provider, access) })
     const own = await this.own(id)
     if (own === null) {
-      if (account.from === null) throw quotaError('needs_login', `Quota no longer has the login of ${account.name}. Sign in again.`)
+      if (account.from === null) throw quotaError('needs_login', `Quota no longer has the login of a ${NAMES[account.provider]} account. Sign in again.`)
       const login = this.followed()
       if (login?.id !== id || login.expires - this.io.now() < MARGIN) {
-        throw quotaError('needs_login', `The login of ${account.name} no longer works and only the Codex app may renew it. Use it there once, or sign in here.`)
+        throw quotaError('needs_login', `The login of a ${NAMES[account.provider]} account no longer works and only the Codex app may renew it. Use it there once, or sign in here.`)
       }
       return { access: login.access, upstream: login.upstream, plan: login.plan }
     }
     const refused = this.isRefused(own.access)
     if (own.refresh === '' || (refused && this.io.now() - own.renewedAt < REFUSED_FOR)) {
-      throw quotaError('needs_login', `The login of ${account.name} has ended. Sign in again.`)
+      throw quotaError('needs_login', `The login of a ${NAMES[account.provider]} account has ended. Sign in again.`)
     }
     if (!refused && own.expires - this.io.now() > RENEW_EARLY) return known(own.access)
     try {
@@ -115,10 +115,10 @@ export class Logins {
       const next = await this.attempt(account, own, url)
       this.unsaved.set(id, { sent: own.refresh, own: next })
       return asRecord(next)
-    }).catch(() => { throw quotaError('internal', `The renewed login of ${account.name} could not be saved.`) })
+    }).catch(() => { throw quotaError('internal', `The renewed login of a ${NAMES[account.provider]} account could not be saved.`) })
     this.unsaved.delete(id)
     const own = asOwn(record)
-    if (own === null || own.refresh === '') throw quotaError('needs_login', `The login of ${account.name} has ended. Sign in again.`)
+    if (own === null || own.refresh === '') throw quotaError('needs_login', `The login of a ${NAMES[account.provider]} account has ended. Sign in again.`)
     if (own.access === seen.access && own.failed) throw quotaError(own.failed.code, own.failed.message)
     return own
   }

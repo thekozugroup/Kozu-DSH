@@ -32,10 +32,10 @@ async function load() {
 /** Another version of DSH may ship another catalogue, or none. */
 const known = () => (catalogue ??= load()).catch(() => /** @type {Map<string, any[]>} */ (new Map()))
 
-/** Whether the catalogue has models at this address. @param {string | null} baseUrl */
+/** Whether the catalogue has models with a price at this address. @param {string | null} baseUrl */
 export async function pricesAt(baseUrl) {
   const host = URL.parse(baseUrl ?? '')?.host
-  return host !== undefined && [...(await known()).keys()].some(key => key.startsWith(`at ${host} `))
+  return host !== undefined && [...await known()].some(([key, models]) => key.startsWith(`at ${host} `) && models.some(({ cost }) => cost?.input > 0 || cost?.output > 0))
 }
 
 /**

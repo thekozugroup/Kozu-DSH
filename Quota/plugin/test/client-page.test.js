@@ -109,8 +109,13 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
     const fast = h.named('[role=switch]', 'Fast mode', entries)
     const row = fast.parentElement.getBoundingClientRect()
     const wholeRow = document.elementFromPoint(row.left + 20, row.top + 10) === fast
+    const answer = h.host['chat.fast']
+    h.host['chat.fast'] = async params => { await h.wait(100); return answer(params) }
+    fast.focus()
     fast.click()
-    await h.wait(100)
+    await h.wait(50)
+    const kept = document.activeElement === fast && !fast.disabled
+    await h.wait(150)
     let left = 0
     const pane = await h.menu('pane', { dismiss: () => { left++ } })
     const marks = () => [...pane.querySelectorAll('[role=menuitemradio]')].map(row => [row.innerText.trim(), row.getAttribute('aria-checked')])
@@ -119,9 +124,9 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
     await h.wait(100)
     h.selection.current = { provider: 'openai', model: 'gpt' }
     const other = await h.menu('options', {})
-    return [words, opened, wholeRow, fast.getAttribute('aria-checked'), before, focused, marks(), left, h.sent('chat.account'), other.innerHTML]
+    return [words, opened, wholeRow, kept, fast.getAttribute('aria-checked'), before, focused, marks(), left, h.sent('chat.account'), other.innerHTML]
   }, [
-    'Account Personal Fast mode 2x speed, increased usage', [{ key: 'quota-account', title: 'Account' }], true, 'true',
+    'Account Personal Fast mode 2x speed, increased usage', [{ key: 'quota-account', title: 'Account' }], true, true, 'true',
     [['Personal', 'true'], ['Work', 'false']], 'Personal', [['Personal', 'false'], ['Work', 'true']], 1,
     [{ provider: 'codex', model: 'gpt-6.3-astra', chat: 's1', id: 'a2' }], '',
   ])

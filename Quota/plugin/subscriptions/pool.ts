@@ -31,7 +31,6 @@ export class Pool implements Engine {
   private readonly troubles = new Map<string, any>()
   private readonly cooldowns = new Map<string, number>() // by "account model"
   private readonly failing = new Map<string, number>()
-  private readonly sessions = new Map<string, string>()
   /** When each account last got a new conversation, counted from 1. */
   private readonly turns = new Map<string, number>()
   private turn = 0
@@ -43,6 +42,8 @@ export class Pool implements Engine {
     private readonly accounts: () => Account[],
     private readonly rule: (provider: SubscriptionProvider) => PoolRule,
     private readonly choices: Choices,
+    /** The chat a subagent works for, whose picks it follows. Any other session is its own. */
+    private readonly chatOf: (session: string) => string,
     /** Told every list of resets, with the time it was asked for. */
     private readonly credits: (id: string, credits: Quota['credits'], askedAt: number) => void,
   ) {}
@@ -97,10 +98,10 @@ export class Pool implements Engine {
   }
 
   /** Windows that still say something: not reset since, and not from too long ago. */
-  private live(id: string): Window[] {
+  private live(id: string, oldest = TOO_OLD): Window[] {
     const snapshot = this.snapshots.get(id)
     const now = this.io.now()
-    if (snapshot === undefined || snapshot.at + TOO_OLD < now) return []
+    if (snapshot === undefined || snapshot.at + oldest < now) return []
     return snapshot.windows.filter(({ resetsAt }) => resetsAt === null || resetsAt > now)
   }
 
@@ -113,7 +114,9 @@ export class Pool implements Engine {
   limitedUntil(id: string, model?: string): number {
     const now = this.io.now()
     let until = 0
-    for (const { usedPercent, resetsAt } of this.live(id)) if (usedPercent >= 100 && !this.paysOn(id)) until = Math.max(until, resetsAt ?? now + FRESH)
+    // An old answer is no reason to try an account, if that could spend credits the user did not allow.
+    const windows = this.live(id, this.snapshots.get(id)?.hasCredits === true ? Infinity : TOO_OLD)
+    for (const { usedPercent, resetsAt } of windows) if (usedPercent >= 100 && !this.paysOn(id)) until = Math.max(until, resetsAt ?? now + FRESH)
     for (const [key, end] of this.cooldowns) {
       if (end > now && (model === undefined ? key.startsWith(`${id} `) : key === `${id} ${model}`)) until = Math.max(until, end)
     }
@@ -155,11 +158,11 @@ export class Pool implements Engine {
     }
   }
 
-  /** The account a chat uses while pooling is off: the one picked for it, or the first. */
+  /** The account a chat uses while pooling is off: the one picked for it, or the first that is signed in. */
   picked(provider: SubscriptionProvider, chat?: string): Account | undefined {
     const active = this.accounts().filter(account => account.provider === provider && !account.paused)
     const { account } = this.choices.of(provider, chat)
-    return active.find(({ id }) => id === account) ?? active[0]
+    return active.find(({ id }) => id === account) ?? active.find(({ id }) => this.troubles.get(id)?.code !== 'needs_login') ?? active[0]
   }
 
   async lease(provider: SubscriptionProvider, { model, session, exclude = [], signal }: Parameters<Engine['lease']>[1]): Promise<Lease> {
@@ -167,15 +170,16 @@ export class Pool implements Engine {
     const all = this.accounts().filter(account => account.provider === provider)
     if (all.length === 0) throw new LeaseError('no_account', `No ${name} account is connected in Quota.`)
     const pooled = this.rule(provider) !== 'off'
-    const active = all.filter(account => !account.paused && (pooled || account.id === this.picked(provider, session)?.id))
+    const chat = session && this.chatOf(session)
+    const active = all.filter(account => !account.paused && (pooled || account.id === this.picked(provider, chat)?.id))
     if (active.length === 0) throw new LeaseError('all_paused', `Every ${name} account is paused in Quota.`)
-    const { account: noted, fast } = this.choices.of(provider, session)
-    if (session !== undefined) this.choices.keep(provider, session, { account: pooled ? noted : active[0]!.id, fast })
+    const { account: noted, fast } = this.choices.of(provider, chat)
+    const own = this.choices.of(provider, session)
+    const preferred = own.chat === null ? null : own.account
     const open = active.filter(({ id }) => !exclude.includes(id))
-    const sticky = session === undefined ? undefined : `${provider} ${session}`
-    const preferred = sticky && this.sessions.get(sticky)
-    // In the background: a request does not wait for quota it can do without.
     const polls = open.map(account => this.poll(account))
+    // A request waits only for quota that is unknown: the wrong account could be used, or credits the user did not allow.
+    await Promise.all(polls.filter((_, index) => this.live(open[index]!.id).length === 0))
     let problem: any
     for (const last of [false, true]) {
       const usable = open.filter(({ id }) => this.limitedUntil(id, model) === 0)
@@ -185,7 +189,9 @@ export class Pool implements Engine {
           // Not stopped by `signal`: a login being renewed must be saved whatever happens to this request.
           const login = await this.logins.access(account)
           signal?.throwIfAborted()
-          if (sticky !== undefined) this.remember(sticky, account.id)
+          // What it goes on with: while pooled the account it is on, else the user's pick, also when that is switched off for now.
+          const keeper = pooled ? session : chat
+          if (keeper !== undefined) this.choices.keep(provider, keeper, { account: pooled ? account.id : noted ?? account.id, fast })
           if (account.id !== preferred) this.turns.set(account.id, ++this.turn)
           return this.leased(account, login.access, login.upstream, fast)
         } catch (error: any) {
@@ -208,7 +214,7 @@ export class Pool implements Engine {
    * account that waited longest for its turn, or the one that resets first, so that nothing is left on it when it does.
    * Accounts that would cost credits come after those with plan left, and failing ones last.
    */
-  private order(provider: SubscriptionProvider, accounts: Account[], preferred: string | undefined): Account[] {
+  private order(provider: SubscriptionProvider, accounts: Account[], preferred: string | null): Account[] {
     const now = this.io.now()
     const turns = this.rule(provider) === 'turns'
     const rank = ({ id }: Account): [number, number] => {
@@ -223,12 +229,6 @@ export class Pool implements Engine {
     return accounts.map(account => ({ account, rank: rank(account) }))
       .sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1])
       .map(({ account }) => account)
-  }
-
-  private remember(session: string, id: string) {
-    this.sessions.delete(session)
-    this.sessions.set(session, id)
-    if (this.sessions.size > 1000) this.sessions.delete(this.sessions.keys().next().value!)
   }
 
   private leased({ id }: Account, accessToken: string, upstreamAccountId: string | null, fast: boolean): Lease {

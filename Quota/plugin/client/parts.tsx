@@ -128,7 +128,8 @@ export function SwitchRow({ t, title, hint, label, checked, onChange }: {
   const { busy, failure, run } = useAction(t)
   return (
     <Row title={title} hint={hint} below={<ErrorText text={failure} />}>
-      <Switch label={label} checked={busy ? !checked : checked} disabled={busy} onChange={next => { void run(() => onChange(next)) }} />
+      {/* Not disabled while busy, which would drop the keyboard focus. A second click does nothing. */}
+      <Switch label={label} checked={busy ? !checked : checked} onChange={next => { void run(() => onChange(next)) }} />
     </Row>
   )
 }

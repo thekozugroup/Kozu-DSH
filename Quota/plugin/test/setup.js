@@ -33,7 +33,7 @@ globalThis.quotaTest = {
 const modules = {
   '@deepseek-ai/dsh-home-paths': `export const dshPath = () => ${JSON.stringify(home)}`,
   '@earendil-works/pi-ai/providers/all': `export const builtinProviders = () => Object.entries(Object.groupBy(quotaTest.catalogue, model => model.provider)).map(([id, models]) => ({ id, getModels: () => models }))
-    const deciders = [{ type: 'classifier', id: 'decider', name: 'DECIDER', baseUrl: 'https://api.openai.com/v1', input: ['text', 'image'], cost: { input: 0.1, output: 0, cacheRead: 0.1, cacheWrite: 0 } }]
+    const deciders = [{ type: 'classifier', id: 'decider', name: 'DECIDER', baseUrl: 'https://api.openai.com/v1/', input: ['text', 'image'], cost: { input: 0.1, output: 0, cacheRead: 0.1, cacheWrite: 0 } }]
     export const builtinModels = () => ({ getModelsOfType: type => type === 'classifier' ? deciders : [], classify: async (...args) => quotaTest.classify(...args) })`,
   './subscriptions.js': 'export const applySubscriptions = (...args) => quotaTest.applySubscriptions(...args)',
   './media.js': 'export const applyMedia = (...args) => quotaTest.applyMedia(...args)',

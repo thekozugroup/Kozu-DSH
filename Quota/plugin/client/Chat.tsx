@@ -1,5 +1,5 @@
 /** Fast mode and the account of a chat, as entries of DSH's own model menu. */
-import { useEffect, useId, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { IconCheckOutlineRegular, IconChevronRightOutlineRegular, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Translate } from './locales.ts'
 import { failureText } from './parts.tsx'
@@ -23,7 +23,8 @@ function useChatOptions({ sessionId, t, call, directory, reportFailure }: Props)
   const provider = /^quota-(codex|grok)$/.exec(current?.provider ?? '')?.[1] as SubscriptionProvider | undefined
   const model = current?.model
   const [options, setOptions] = useState<ChatOptions | null>(null)
-  const [busy, setBusy] = useState(false)
+  // Nothing is disabled meanwhile: DSH closes its menu when the focus is lost.
+  const busy = useRef(false)
   useEffect(() => {
     setOptions(null)
     if (provider === undefined || model === undefined) return
@@ -38,27 +39,27 @@ function useChatOptions({ sessionId, t, call, directory, reportFailure }: Props)
 
   /** @returns whether it was saved. */
   const change = async (ask: (chat: ChatModel) => Promise<Result<ChatOptions>>): Promise<boolean> => {
-    if (provider === undefined || model === undefined) return false
-    setBusy(true)
+    if (busy.current || provider === undefined || model === undefined) return false
+    busy.current = true
     const answer = await settle(() => ask({ provider, model, chat: sessionId }))
-    setBusy(false)
+    busy.current = false
     if (answer.ok) setOptions(answer.value)
     else reportFailure(failureText(t, answer.error))
     return answer.ok
   }
-  return { options, busy, change }
+  return { options, change }
 }
 
 export function ChatEntries(props: Props & { openPane: (pane: { key: string; title: string }) => void }) {
   const { t, call, locked, openPane } = props
-  const { options, busy, change } = useChatOptions(props)
+  const { options, change } = useChatOptions(props)
   const hint = useId()
   if (options === null) return null
   const { fast, account } = options
   return (
     <>
       {account !== null && (
-        <button type="button" role="menuitem" className="kq-entry" data-model-menu-pane={PANE} disabled={locked || busy}
+        <button type="button" role="menuitem" className="kq-entry" data-model-menu-pane={PANE} disabled={locked}
           onClick={() => { openPane({ key: PANE, title: t('account') }) }}>
           <span>{t('account')}</span>
           <span className="kq-entry-value">{account.choices.find(({ id }) => id === account.id)?.name}</span>
@@ -71,7 +72,7 @@ export function ChatEntries(props: Props & { openPane: (pane: { key: string; tit
             {t('fast')}
             {fast.description !== null && <small id={hint}>{fast.description}</small>}
           </span>
-          <Switch checked={fast.on} label={t('fast')} describedBy={fast.description === null ? undefined : hint} disabled={locked || busy}
+          <Switch checked={fast.on} label={t('fast')} describedBy={fast.description === null ? undefined : hint} disabled={locked}
             onChange={(on) => { void change(chat => call('chat.fast', { ...chat, on })) }} />
         </div>
       )}
@@ -81,11 +82,11 @@ export function ChatEntries(props: Props & { openPane: (pane: { key: string; tit
 
 export function AccountPane(props: Props & { dismiss: () => void }) {
   const { call, locked, dismiss } = props
-  const { options, busy, change } = useChatOptions(props)
+  const { options, change } = useChatOptions(props)
   return options?.account?.choices.map(({ id, name }) => {
     const chosen = id === options.account?.id
     return (
-      <button key={id} type="button" role="menuitemradio" aria-checked={chosen} className="kq-entry" autoFocus={chosen} disabled={locked || busy}
+      <button key={id} type="button" role="menuitemradio" aria-checked={chosen} className="kq-entry" autoFocus={chosen} disabled={locked}
         onClick={() => { void change(chat => call('chat.account', { ...chat, id })).then((saved) => { if (saved) dismiss() }) }}>
         <span className="kq-entry-name">{name}</span>
         {chosen && <IconCheckOutlineRegular size={14} />}

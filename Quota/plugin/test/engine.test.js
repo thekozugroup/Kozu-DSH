@@ -72,7 +72,7 @@ test('a followed login is never renewed: it is read again, and asks for its owne
 
   on.time += 5 * MINUTE
   assert.equal(on.account(await on.call('subscriptions', { refresh: true }), 'ann').state, 'needsLogin')
-  await assert.rejects(on.engine.lease('codex', { model: 'm' }), error => leaseCode('needs_login')(error) && /only the Codex app may renew it/.test(error.message))
+  await assert.rejects(on.engine.lease('codex', { model: 'm' }), error => leaseCode('needs_login')(error) && /only the Codex app may renew it/.test(error.message) && !error.message.includes('ann'))
 
   const renewed = on.codexApp('ann', { lasts: HOUR })
   const lease = await on.engine.lease('codex', { model: 'm' })
@@ -444,6 +444,8 @@ test('accounts take turns when asked to, one conversation at a time, also after 
   const [first, , second] = names
   assert.deepEqual(new Set([first, second]), new Set(['ann', 'bob']))
   assert.deepEqual(names, [first, first, second, first, second, first])
+  await on.start()
+  assert.equal((await on.used({ session: '2' })).name, second, 'a conversation stays where it is')
   await on.call('pool.rule', { provider: 'codex', rule: 'soonest' })
   assert.equal((await on.used({ session: '5' })).name, 'bob')
 })
@@ -467,7 +469,43 @@ test('with pooling off each chat uses the account picked for it, and keeps it wh
   await assert.rejects(used('2'), error => leaseCode('limited')(error) && /picked for this chat/.test(error.message))
   await on.call('account.pause', { id: on.ids.bob, paused: true })
   assert.equal(await used('2'), 'ann', 'the picked one is switched off')
+  await on.call('account.pause', { id: on.ids.bob, paused: false })
+  await assert.rejects(used('2'), leaseCode('limited'), 'and is back')
   for (const wrong of [{ provider: 'x' }, { chat: '' }, { model: 1 }]) await assert.rejects(on.call('chat.options', { ...chat('1'), ...wrong }), code('invalid'))
+})
+
+test('a subagent uses the account and speed of its chat, not the latest pick', async () => {
+  const on = await pooled({ ann: [[WEEK, 40, DAY]], bob: [[WEEK, 60, 2 * DAY]] })
+  const chat = (name, more) => ({ provider: 'codex', model: 'quick', chat: name, ...more })
+  await on.call('pool.rule', { provider: 'codex', rule: 'off' })
+  await on.call('chat.account', chat('1', { id: on.ids.ann }))
+  await on.call('chat.account', chat('2', { id: on.ids.bob }))
+  await on.call('chat.fast', chat('2', { on: true }))
+  on.sessions = { child: { header: { origin: 'subagent', parentSession: '1' } }, grandchild: { header: { origin: 'subagent', parentSession: 'child' } }, fork: { header: { parentSession: '1' } } }
+  const used = async session => { const { name, lease } = await on.used({ session }); return [name, lease.fast] }
+  assert.deepEqual([await used('child'), await used('grandchild'), await used('fork')], [['ann', false], ['ann', false], ['bob', true]])
+  await on.call('chat.fast', chat('1', { on: true }))
+  assert.deepEqual(await used('child'), ['ann', true])
+})
+
+test('a chat stays on its account when pooling is switched off, and a new one takes an account that is signed in', async () => {
+  const on = await pooled({ ann: [[WEEK, 40, 2 * DAY]], bob: [[WEEK, 60, DAY]] })
+  const used = async session => (await on.used({ session })).name
+  assert.equal(await used('1'), 'bob')
+  await on.call('pool.rule', { provider: 'codex', rule: 'off' })
+  const { lease, name } = await on.used({ session: 'new' })
+  assert.deepEqual([await used('1'), name], ['bob', 'ann'])
+  on.upstream.live.clear()
+  lease.done({ kind: 'unauthorized' })
+  assert.equal(on.account(await on.call('subscriptions', { refresh: true }), 'ann').state, 'needsLogin')
+  assert.equal(await used('newer'), 'bob')
+})
+
+test('the latest pick outlives a thousand chats', async () => {
+  const on = await pooled({ ann: [[WEEK, 40, DAY]] })
+  await on.call('chat.fast', { provider: 'codex', model: 'quick', chat: 'first', on: true })
+  for (let chat = 0; chat < 1002; chat++) await on.used({ session: `${chat}` })
+  assert.equal((await on.used({ session: 'new' })).lease.fast, true)
 })
 
 test('fast mode is kept per chat, and new chats start with the latest pick', async () => {
@@ -487,6 +525,14 @@ test('paid credits are used only when allowed, and only when no plan has anythin
   const used = async options => (await on.used(options)).name
   assert.deepEqual(on.account(await on.call('subscriptions'), 'ann').credits, { on: false, available: true })
   await assert.rejects(used({ exclude: [on.ids.bob] }), leaseCode('limited'))
+  await on.start()
+  await assert.rejects(used({ exclude: [on.ids.bob] }), leaseCode('limited'), 'also in the first request, before any quota is known')
+  on.time += 61 * MINUTE
+  on.upstream.override = ({ url }) => /usage/.test(url) ? new Response('', { status: 503 }) : undefined
+  await assert.rejects(used({ exclude: [on.ids.bob] }), leaseCode('limited'), 'also when all Quota has is an old answer')
+  on.upstream.override = () => undefined
+  on.time += HOUR
+  await on.call('subscriptions', { refresh: true })
   await assert.rejects(on.call('account.credits', { id: on.ids.ann, on: 'yes' }), code('invalid'))
   await on.call('account.credits', { id: on.ids.ann, on: true })
   assert.equal(await used({ session: 's', exclude: [on.ids.bob] }), 'ann')

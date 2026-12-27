@@ -61,8 +61,8 @@ test('a provider added in DSH itself is listed, counted and limited at once', as
 })
 
 test('only an API whose prices are known can get a limit, and any can lose one', async () => {
-  const { value, refused } = dsh()
-  for (const id of ['gateway', 'example', 'deepseek-account']) {
+  const { value, refused } = dsh({ providers: { ...providers(), free: { baseURL: 'https://free.test/v1' } } })
+  for (const id of ['gateway', 'example', 'deepseek-account', 'free']) {
     await refused('invalid', /prices/, 'api.limit', { id, monthlyUsd: 5 })
     await value('api.limit', { id, monthlyUsd: null })
   }
@@ -89,9 +89,58 @@ test('other plugins get the decision models of the APIs that have a key, counted
   quotaTest.classify = () => ({ stopReason: 'error', errorMessage: 'bad key stored' })
   await assert.rejects(service.decide(ask), error => error.code === 'upstream_failed' && !error.message.includes('stored'))
   await assert.rejects(service.decide({ ...ask, model: 'gpt' }), { code: 'invalid' })
+  assert.equal(sent('record').length, 1, 'a failed one cost nothing')
+  quotaTest.classify = () => ({ stopReason: 'aborted' })
+  await assert.rejects(service.decide(ask), { code: 'upstream_failed' })
+  await until(() => { assert.equal(sent('record')[1]?.tokens, null, 'what a stopped one cost is unknown') })
   await value('api.limit', { id: 'openai', monthlyUsd: 0 })
   quotaTest.classify = () => assert.fail('nothing may be sent')
   await assert.rejects(service.decide(ask), { code: 'QUOTA_LIMIT_REACHED' })
+})
+
+test('a Google key offers the decision models of Google', async (t) => {
+  const { ctx } = dsh({ providers: { google: { baseURL: 'https://generativelanguage.googleapis.com/v1beta', apiKeyEnv: 'EXAMPLE_API_KEY' } } })
+  const service = ctx.get('quotaDecisions')
+  assert.deepEqual((await service.list()).map(({ provider, model, images }) => [provider, model, images]), [['google', 'gemini-decision-2', true], ['google', 'gemini-decision-1', true]])
+
+  let answer
+  const fetched = t.mock.method(globalThis, 'fetch', async () => answer)
+  const ask = {
+    provider: 'google', model: 'gemini-decision-2', state: { button: 'Save' }, images: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }],
+    questions: {
+      done: { type: 'bool', instructions: 'Saved?', criteria: { true: 'It is', false: 'It is not' } },
+      next: { type: 'choice', instructions: 'Which?', criteria: { save: 'Save', cancel: 'Cancel' } },
+      risk: { type: 'score', instructions: 'Risk?', criteria: ['none', 'high'] },
+    },
+  }
+  const answers = {
+    done: { type: 'noul', noul: 0.9, confidence: 0.9 },
+    next: { type: 'choice', choice: 'save', probabilities: { save: 0.8, cancel: 0.2 }, confidence: 0.8 },
+    risk: { type: 'score', score: 0.1, legend: { 0: 'none', 1: 'high' }, probabilities: { 0: 0.9, 1: 0.1 }, confidence: 0.9 },
+  }
+  const usage = { total_input_tokens: 100, total_output_tokens: 0, total_tokens: 100 }
+  answer = Response.json({ answers, usage })
+  assert.deepEqual(await service.decide(ask), {
+    done: { type: 'bool', probability: 0.9 },
+    next: { type: 'choice', choice: 'save', probabilities: { save: 0.8, cancel: 0.2 }, confidence: 0.8 },
+    risk: { type: 'score', score: 0.1, confidence: 0.9 },
+  })
+  const [address, { headers, body, redirect }] = fetched.mock.calls[0].arguments
+  assert.deepEqual([address, headers['x-goog-api-key'], redirect], ['https://generativelanguage.googleapis.com/v1beta/decisions', 'stored', 'error'])
+  assert.deepEqual(JSON.parse(body), {
+    model: 'gemini-decision-2',
+    input: [{ type: 'text', text: '{"button":"Save"}' }, { type: 'image', data: 'AAAA', mime_type: 'image/png' }],
+    questions: { ...ask.questions, done: { type: 'noul', instructions: 'Saved?', criteria: { true_description: 'It is', false_description: 'It is not' } } },
+  })
+
+  answer = Response.json({ answers: { ...answers, done: {} }, usage })
+  await assert.rejects(service.decide(ask), { code: 'upstream_failed' })
+  await until(() => { assert.equal(sent('record').length, 2, 'one with broken answers was billed too') })
+  assert.deepEqual([sent('record')[0].tokens.input, sent('record')[0].price.input], [100, 0.1])
+
+  answer = Response.json({ error: { message: 'API key stored not valid' } }, { status: 400 })
+  await assert.rejects(service.decide(ask), error => error.code === 'upstream_failed' && /400/.test(error.message) && !error.message.includes('stored'))
+  assert.equal(sent('record').length, 2)
 })
 
 test('every request is recorded once, by whoever makes it', async () => {

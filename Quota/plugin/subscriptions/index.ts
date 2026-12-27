@@ -15,6 +15,7 @@ interface Context {
   credentials: Credentials
   logger: { warn(text: string): void }
   effect(run: () => () => void, label?: string): unknown
+  get(service: 'sessions'): { get(id: string): { header: { origin?: string; parentSession?: string } } | undefined } | undefined
 }
 interface Options {
   record: (record: UsageRecord) => unknown
@@ -34,7 +35,11 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
   const resets: Resets = new Resets(io, store, logins, () => pool)
   const choices = new Choices(store)
   const ruleOf = (provider: SubscriptionProvider): PoolRule => store.read('rules').find(entry => entry.provider === provider)?.rule ?? 'soonest'
-  const pool = new Pool(io, logins, accounts, ruleOf, choices, (id, credits, askedAt) => resets.settle(id, credits, askedAt))
+  const chatOf = (session: string): string => {
+    const { origin, parentSession } = ctx.get('sessions')?.get(session)?.header ?? {}
+    return origin === 'subagent' && parentSession !== undefined ? chatOf(parentSession) : session
+  }
+  const pool = new Pool(io, logins, accounts, ruleOf, choices, chatOf, (id, credits, askedAt) => resets.settle(id, credits, askedAt))
 
   /** Changes only what is named: another process may be changing the rest. `added` is for an account that is not there. */
   const change = (id: string, named: Partial<Account>, added?: Account) => {

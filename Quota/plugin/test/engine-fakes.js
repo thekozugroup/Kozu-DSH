@@ -183,6 +183,8 @@ export class Mac {
   time = Date.now()
   logs = []
   answers = []
+  /** Sessions of DSH by id, with their header. */
+  sessions = {}
 
   constructor(engineFile) {
     this.engineFile = engineFile
@@ -216,6 +218,7 @@ export class Mac {
     this.credentials = await this.store()
     const context = {
       credentials: this.credentials, logger: { warn: text => this.logs.push(text) },
+      get: name => name === 'sessions' ? { get: id => this.sessions[id] } : undefined,
       effect: (run) => { const stop = run(); this.stop = () => { this.stop = undefined; stop() } },
     }
     const quota = applySubscriptions(context, { record: () => {}, dataDir: this.dataDir, io: { ...this.io, home: this.home } })

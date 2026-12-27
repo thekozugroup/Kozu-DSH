@@ -30,7 +30,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (params.model === 'unanswered') return
     // `refusing` holds the code the core refuses a record with.
     if (existsSync(file('refusing'))) return answer({ id, ok: false, error: { code: readFileSync(file('refusing'), 'utf8'), message: 'not stored' } })
-    if (params.price) {
+    if (params.price && params.tokens) {
       state.spent[params.source] = (state.spent[params.source] ?? 0) + params.tokens.input * params.price.input / 1e6
       save(state)
     }
