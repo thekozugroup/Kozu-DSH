@@ -45,13 +45,19 @@ const refuse = (code, message) => ({ ok: false, error: { code, message, details:
 const { subscriptions, apis, usage } = state
 const accountOf = id => subscriptions.pools.flatMap(pool => pool.accounts).find(account => account.id === id)
 const without = (list, id) => list.filter(item => item.id !== id)
+const chat = { fast: { on: false, description: '2x speed, increased usage' }, account: { id: 'a1', choices: [{ id: 'a1', name: 'Personal' }, { id: 'a2', name: 'Work' }] } }
+const selection = { current: { provider: 'quota-codex', model: 'gpt-6.3-astra' } }
 const host = {
   usage: ({ range }) => ok({ ...usage, range, days: range === 'today' ? usage.days.slice(-1) : usage.days }),
   subscriptions: () => ok(subscriptions),
   'account.pause': ({ id, paused }) => { accountOf(id).paused = paused; return ok(subscriptions) },
   'account.import': ({ id }) => { subscriptions.importable = without(subscriptions.importable, id); return ok(subscriptions) },
   'account.remove': ({ id }) => { for (const pool of subscriptions.pools) pool.accounts = without(pool.accounts, id); return ok(subscriptions) },
-  'account.move': () => refuse('owner_running', 'opencodex is running'),
+  'account.credits': ({ id, on }) => { accountOf(id).credits.on = on; return ok(subscriptions) },
+  'pool.rule': ({ provider, rule }) => { subscriptions.pools.find(pool => pool.provider === provider).rule = rule; return ok(subscriptions) },
+  'chat.options': () => ok(chat),
+  'chat.fast': ({ on }) => { chat.fast.on = on; return ok(chat) },
+  'chat.account': ({ id }) => { chat.account.id = id; return ok(chat) },
   'login.start': () => ok({ flowId: 'f1', url: 'https://auth.example.com/start', state: 'waiting', message: null }),
   'login.status': () => ok({ flowId: 'f1', url: 'https://auth.example.com/start', state: 'done', message: null }),
   'login.cancel': () => ok(null),
@@ -62,11 +68,6 @@ const host = {
     return ok({ result: 'reset', subscriptions })
   },
   apis: () => ok(apis),
-  'api.import': ({ id }) => {
-    if (id === 'k2') return refuse('dsh_rejected', 'It already has a provider with this name.')
-    apis.importable = without(apis.importable, id)
-    return ok(apis)
-  },
   'api.limit': ({ id, monthlyUsd }) => { apis.apis.find(api => api.id === id).monthlyLimitUsd = monthlyUsd; return ok(apis) },
 }
 window.open = url => { calls.push(['window.open', url]); return null }
@@ -82,17 +83,17 @@ const VARIANTS = {
     Object.assign(usage, { sources: [], models: [], days: usage.days.map(({ date }) => ({ date, sources: [] })), billed: { usd: 0, partial: false }, planValue: { usd: 0, partial: false } })
     for (const pool of subscriptions.pools) Object.assign(pool, { accounts: [], combined: [] })
     subscriptions.importable = []
-    Object.assign(apis, { apis: [], importable: [] })
+    Object.assign(apis, { apis: [] })
   },
   /** What can go wrong with accounts and limits, and a month with five sources. */
   trouble() {
-    subscriptions.warning = 'opencodex is running again and still has a login that was moved to Quota. Quit opencodex, or the account may be signed out.'
+
     const [codex, grok] = subscriptions.pools
     Object.assign(codex.accounts[0], { state: 'needsLogin', windows: [] })
     codex.accounts[1].state = 'limited'
     codex.accounts[1].windows[0].usedPercent = 100
     codex.combined = []
-    Object.assign(grok.accounts[0], { paused: true, move: { blocked: null } })
+    Object.assign(grok.accounts[0], { paused: true })
     apis.apis[0].spentThisMonth.usd = 48.6
     Object.assign(apis.apis[2], { spentThisMonth: null, monthlyLimitUsd: 100, blocked: 'unchecked' })
     apis.apis[3].monthlyLimitUsd = 25
@@ -121,6 +122,8 @@ const ctx = {
     bind: ns => (key, params = {}) => words[ns][key].replace(/\{(\w+)\}/g, (whole, name) => String(params[name] ?? whole)),
   },
   slots: { inject: (_slot, register) => register(), register: (entry, component) => { slots[entry.name] = { entry, component }; return () => {} } },
+  inject: (_services, apply) => { apply(ctx) },
+  modelDirectories: { directoryFor: () => ({ store: { subscribe: () => () => {}, getSnapshot: () => selection } }) },
   logger: { error: error => { calls.push(['logged', String(error)]) } },
   effect: run => { run() },
   on: (event, listener) => { listeners[event] = listener; return () => {} },
@@ -152,7 +155,20 @@ const fill = async (label, value) => {
   field.dispatchEvent(new Event(field instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
   await wait(50)
 }
+/** One of the two parts Quota adds to DSH's model menu. */
+const menu = async (slot, owner) => {
+  const { entry, component } = slots[`conversation.input.model.${slot}`]
+  const React = require('react')
+  const place = document.createElement('div')
+  place.style.width = '240px'
+  document.body.prepend(place)
+  require('react-dom/client').createRoot(place)
+    .render(React.createElement(component, { t: ctx.locale.bind(entry.locale), sessionId: 's1', locked: false, ...entry.inject('s1'), ...owner }))
+  await wait(200)
+  return place
+}
 window.harness = {
+  menu, selection,
   calls, host, state, slots, listeners, ok, refuse, wait, text, labelOf, named, press, key, fill,
   card: name => named('.kq-card', name),
   dialog: () => document.querySelector('[role=dialog]'),

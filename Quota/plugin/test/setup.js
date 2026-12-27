@@ -32,7 +32,9 @@ globalThis.quotaTest = {
 // What DSH and build.mjs supply, and a teammate's tools.
 const modules = {
   '@deepseek-ai/dsh-home-paths': `export const dshPath = () => ${JSON.stringify(home)}`,
-  '@earendil-works/pi-ai/providers/all': `export const builtinProviders = () => Object.entries(Object.groupBy(quotaTest.catalogue, model => model.provider)).map(([id, models]) => ({ id, getModels: () => models }))`,
+  '@earendil-works/pi-ai/providers/all': `export const builtinProviders = () => Object.entries(Object.groupBy(quotaTest.catalogue, model => model.provider)).map(([id, models]) => ({ id, getModels: () => models }))
+    const deciders = [{ type: 'classifier', id: 'decider', name: 'DECIDER', baseUrl: 'https://api.openai.com/v1', input: ['text', 'image'], cost: { input: 0.1, output: 0, cacheRead: 0.1, cacheWrite: 0 } }]
+    export const builtinModels = () => ({ getModelsOfType: type => type === 'classifier' ? deciders : [], classify: async (...args) => quotaTest.classify(...args) })`,
   './subscriptions.js': 'export const applySubscriptions = (...args) => quotaTest.applySubscriptions(...args)',
   './media.js': 'export const applyMedia = (...args) => quotaTest.applyMedia(...args)',
 }
@@ -40,7 +42,6 @@ registerHooks({
   resolve: (name, from, next) => Object.hasOwn(modules, name) ? { url: `data:text/javascript,${encodeURIComponent(modules[name])}`, shortCircuit: true } : next(name, from),
 })
 process.env.QUOTA_CORE_PROGRAM = fileURLToPath(new URL('./fake-core.js', import.meta.url))
-process.env.OPENCODEX_HOME = home
 const { apply } = await import('../lib/index.js')
 
 let running = []
@@ -93,7 +94,7 @@ afterEach(async () => {
   await Promise.all(running.map(ctx => ctx.dispose()))
   running = []
   globalThis.quotaTest.reset()
-  for (const name of ['journal', 'state.json', 'damaged', 'refusing', 'known-limits.json', 'config.json']) rmSync(join(home, name), { force: true })
+  for (const name of ['journal', 'state.json', 'damaged', 'refusing', 'known-limits.json']) rmSync(join(home, name), { force: true })
 })
 
 export const write = (name, value) => { writeFileSync(join(home, name), typeof value === 'string' ? value : JSON.stringify(value)) }

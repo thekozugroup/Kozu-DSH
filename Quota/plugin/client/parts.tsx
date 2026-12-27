@@ -122,12 +122,12 @@ export function useActionButton(t: Translate) {
 }
 
 /** Shows the asked-for state while the change runs, and the true one again if it fails. */
-export function SwitchRow({ t, title, label, checked, onChange }: {
-  t: Translate; title: string; label: string; checked: boolean; onChange: (next: boolean) => Promise<Failure | null>
+export function SwitchRow({ t, title, hint, label, checked, onChange }: {
+  t: Translate; title: string; hint?: string; label: string; checked: boolean; onChange: (next: boolean) => Promise<Failure | null>
 }) {
   const { busy, failure, run } = useAction(t)
   return (
-    <Row title={title} below={<ErrorText text={failure} />}>
+    <Row title={title} hint={hint} below={<ErrorText text={failure} />}>
       <Switch label={label} checked={busy ? !checked : checked} disabled={busy} onChange={next => { void run(() => onChange(next)) }} />
     </Row>
   )

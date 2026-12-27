@@ -39,7 +39,6 @@ function LimitsNow({ t, sources }: { t: Translate; sources: Sources }) {
   const time = old?.at == null ? '' : ` ${t('old', { time: moment(old.at) })}`
   return (
     <>
-      {subscriptions.value?.warning != null && <Notice text={subscriptions.value.warning} />}
       {old?.error != null && <Notice alert text={failureText(t, old.error) + time} />}
       {pools.length + near.length > 0 && (
         <Group title={t('limitsNow')}>

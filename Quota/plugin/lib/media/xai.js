@@ -6,8 +6,8 @@
  * that says nothing was made; after anything else it stops, because the first
  * request may have used quota. Asking how a video is doing can be repeated.
  *
- * Endpoints, headers and bodies follow V1ki/dsh-plugin-subscriptions (MIT,
- * (c) 2026 V1ki) and opencodex's xAI clients (MIT).
+ * Endpoints, headers and bodies follow the projects named in
+ * THIRD_PARTY_NOTICES.md.
  */
 import { setTimeout as sleep } from 'node:timers/promises'
 

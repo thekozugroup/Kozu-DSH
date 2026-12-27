@@ -1,12 +1,14 @@
 /** The Codex and Grok pools: what is left altogether, and each account. */
-import { useEffect, useState } from 'react'
-import { Button, IconPlusOutlineRegular, Modal, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useEffect, useId, useState } from 'react'
+import {
+  Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconPlusOutlineRegular, Modal, SegmentedControl, Tag,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { isHttpUrl, moment } from './format.ts'
 import type { Key, Translate } from './locales.ts'
-import { Dialog, failureText, Group, Loaded, Notice, Row, SwitchRow, useActionButton, WindowRow } from './parts.tsx'
+import { Dialog, ErrorText, failureText, Group, Loaded, Notice, Row, SwitchRow, useAction, useActionButton, WindowRow } from './parts.tsx'
 import { followLogin, settle, type Call, type Failure, type Sources } from './state.ts'
 import type {
-  ImportCandidate, LoginFlow, Pool, ResetCredit, ResetTicket, SubscriptionAccount,
+  ImportCandidate, LoginFlow, Pool, PoolRule, ResetCredit, ResetTicket, SubscriptionAccount,
 } from './types.ts'
 
 type Props = { t: Translate; call: Call; source: Sources['subscriptions'] }
@@ -17,7 +19,6 @@ export function Subscriptions(props: Props) {
     <Loaded t={t} source={source}>
       {value => (
         <>
-          {value.warning !== null && <Notice text={value.warning} />}
           {value.importable.length > 0 && (
             <Group title={t('found')}>
               <div className="kq-card">{value.importable.map(found => <ImportRow key={found.id} {...props} found={found} pools={value.pools} />)}</div>
@@ -34,7 +35,7 @@ function ImportRow({ t, call, source, found, pools }: Props & { found: ImportCan
   const { error, button } = useActionButton(t)
   const pool = pools.find(({ provider }) => provider === found.provider)
   return (
-    <Row title={found.name} hint={[pool?.name, t(found.from === 'opencodex' ? 'fromOpencodex' : 'fromCodexCli')].filter(Boolean).join(' · ')} below={error}>
+    <Row title={found.name} hint={[pool?.name, t('fromCodexCli')].filter(Boolean).join(' · ')} below={error}>
       {button(t('import'), () => source.change(() => call('account.import', { id: found.id })))}
     </Row>
   )
@@ -46,25 +47,53 @@ function PoolGroup({ pool, ...props }: Props & { pool: Pool }) {
   const { accounts, combined, name } = pool
   const several = accounts.length > 1
   const included = accounts.filter(account => !account.paused)
+  const signedOut = accounts.filter(account => account.state === 'needsLogin').length
+  const [chosen, setChosen] = useState<boolean | null>(null)
+  // An account that needs the user is not left folded away.
+  const open = chosen ?? signedOut > 0
+  const id = useId()
   return (
     <Group title={name} {...pool.provider === 'grok' && accounts.length > 0 ? { note: t('grokMedia') } : {}} action={
       <Button variant="outline" size="sm" icon={<IconPlusOutlineRegular size={13} />} onClick={() => { setLogin('new') }}>{t('addAccount')}</Button>
     }>
       {accounts.length === 0 && <p className="kq-empty">{t('noAccounts', { name })}</p>}
       {accounts.length > 0 && included.length === 0 && <Notice text={t('noneIncluded', { name })} />}
-      {several && included.length === 1 && <Notice text={t('onlyOne', { name: included[0]!.name })} />}
-      {several && included.length > 0 && (
+      {accounts.length > 0 && (
         <div className="kq-card">
+          <Row title={<strong>{t('all')}</strong>}
+            tags={<><Tag tone="neutral">{t(several ? 'accounts' : 'oneAccount', { count: accounts.length })}</Tag>{signedOut > 0 && <Tag tone="danger">{t('needsLogin')}</Tag>}</>}>
+            <Button variant="ghost" size="sm" className="kq-expand" aria-label={t(open ? 'hideAccounts' : 'showAccounts', { name })} aria-expanded={open} aria-controls={id}
+              icon={open ? <IconChevronUpOutlineRegular size={16} /> : <IconChevronDownOutlineRegular size={16} />} onClick={() => { setChosen(!open) }} />
+          </Row>
           {combined.length === 0
-            ? <Row title={t('together')} hint={t('togetherUnknown')}><span className="kq-value">{t('unknown')}</span></Row>
-            : combined.map(window => <WindowRow key={window.id} t={t} window={window} owner={t('together')} prefix={t('together')} />)}
+            ? <Row title={t('usage')} hint={t('togetherUnknown')}><span className="kq-value">{t('unknown')}</span></Row>
+            : combined.map(window => <WindowRow key={window.id} t={t} window={window} owner={`${name}, ${t('all')}`} />)}
+          {several && <RuleRow {...props} pool={pool} />}
         </div>
       )}
-      {accounts.map(account => (
-        <AccountCard key={account.id} {...props} account={account} choice={several || account.paused} onSignIn={() => { setLogin(account) }} />
-      ))}
+      {accounts.length > 0 && (
+        <div id={id} className="kq-accounts" hidden={!open}>
+          {accounts.map(account => (
+            <AccountCard key={account.id} {...props} account={account} choice={several || account.paused} onSignIn={() => { setLogin(account) }} />
+          ))}
+        </div>
+      )}
       {login !== null && <LoginDialog {...props} pool={pool} account={login === 'new' ? null : login} onClose={() => { setLogin(null) }} />}
     </Group>
+  )
+}
+
+const RULES: readonly PoolRule[] = ['off', 'soonest', 'turns']
+
+/** How accounts are pooled, if they are. */
+function RuleRow({ t, call, source, pool: { provider, rule } }: Props & { pool: Pool }) {
+  const id = useId()
+  const { failure, run } = useAction(t)
+  return (
+    <Row title={t('rule')} hint={<span id={`${id}-${rule}-panel`} role="tabpanel">{t(`${rule}Hint`)}</span>} below={<ErrorText text={failure} />}>
+      <SegmentedControl id={id} label={t('rule')} value={rule} options={RULES.map(value => ({ value, label: t(value) }))}
+        onChange={next => { void run(() => source.change(() => call('pool.rule', { provider, rule: next }))) }} />
+    </Row>
   )
 }
 
@@ -75,7 +104,7 @@ const STATES = {
   unavailable: { word: 'unavailable', tone: 'warning' },
 } as const satisfies Record<SubscriptionAccount['state'], { word: Key; tone: string }>
 
-type Open = 'remove' | 'move' | { credit: ResetCredit; ticket: ResetTicket }
+type Open = 'remove' | { credit: ResetCredit; ticket: ResetTicket }
 
 function AccountCard({ t, call, source, account, choice, onSignIn }: Props & {
   account: SubscriptionAccount
@@ -86,7 +115,7 @@ function AccountCard({ t, call, source, account, choice, onSignIn }: Props & {
   const [open, setOpen] = useState<Open | null>(null)
   /** Resets whose outcome is unknown. The page does not offer them again. */
   const [unsure, setUnsure] = useState<readonly string[]>([])
-  const { id, name, plan, login, followedFrom, move, state, paused, windows, resets } = account
+  const { id, name, plan, login, state, paused, windows, resets, credits } = account
   const followed = login === 'followed'
   const expired = state === 'needsLogin'
   const close = () => { setOpen(null) }
@@ -101,20 +130,22 @@ function AccountCard({ t, call, source, account, choice, onSignIn }: Props & {
       {windows.length === 0
         ? <Row title={t('usage')} hint={t('usageUnknown')}><span className="kq-value">{t('unknown')}</span></Row>
         : windows.map(window => <WindowRow key={window.id} t={t} window={window} owner={name} />)}
+      {choice && (
+        <SwitchRow t={t} title={t('include')} label={t('includeName', { name })} checked={!paused}
+          onChange={next => source.change(() => call('account.pause', { id, paused: !next }))} />
+      )}
+      <SwitchRow t={t} title={t('credits')} label={t('creditsName', { name })} checked={credits.on}
+        hint={t(credits.available === null ? 'creditsUnknown' : credits.available ? 'creditsHint' : 'noCredits')}
+        onChange={next => source.change(() => call('account.credits', { id, on: next }))} />
       {resets === null || resets.length === 0
         ? <Row title={t('resets')}><span className="kq-value">{t(resets === null ? 'resetsUnknown' : 'noResets')}</span></Row>
         : resets.map(credit => (
             <ResetRow key={credit.id} t={t} call={call} accountId={id} credit={credit} unsure={unsure.includes(credit.id)}
               onTicket={ticket => { setOpen({ credit, ticket }) }} />
           ))}
-      {choice && (
-        <SwitchRow t={t} title={t('include')} label={t('includeName', { name })} checked={!paused}
-          onChange={next => source.change(() => call('account.pause', { id, paused: !next }))} />
-      )}
-      <Row title={t(!followed ? 'signedInHere' : followedFrom === 'codex-cli' ? 'followedCodexCli' : 'followedOpencodex')} hint={move?.blocked ?? undefined}>
+      <Row title={t(followed ? 'followedCodexCli' : 'signedInHere')}>
         <span className="kq-tools">
           <Button size="sm" onClick={() => { setOpen('remove') }}>{t('remove')}</Button>
-          {move !== null && <Button variant="outline" size="sm" disabled={move.blocked !== null} onClick={() => { setOpen('move') }}>{t('move')}</Button>}
           {followed && !expired && <Button variant="outline" size="sm" onClick={onSignIn}>{t('signInHere')}</Button>}
         </span>
       </Row>
@@ -122,14 +153,6 @@ function AccountCard({ t, call, source, account, choice, onSignIn }: Props & {
         <Dialog t={t} warning title={t('removeTitle', { name })} confirm={t('removeAccount')} onClose={close}
           work={() => source.change(() => call('account.remove', { id }))}>
           <p>{t('removeText')}</p>
-        </Dialog>
-      )}
-      {open === 'move' && (
-        <Dialog t={t} warning title={t('moveTitle', { name })} confirm={t('move')} onClose={close}
-          work={() => source.change(() => call('account.move', { id }))}>
-          <p>{t('moveText')}</p>
-          <p>{t('moveKeepStopped')}</p>
-          <p>{t('moveUndo')}</p>
         </Dialog>
       )}
       {typeof open === 'object' && open !== null && (

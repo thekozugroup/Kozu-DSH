@@ -28,6 +28,7 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
   }, ['Subscriptions', true, true])
 
   check('a reset names what it costs, starts on Cancel and is sent once', { tab: 'subscriptions' }, async h => {
+    await h.press('Show Codex accounts')
     await h.press('Use reset', h.card('Personal'))
     const words = h.text(h.dialog())
     const first = h.labelOf(document.activeElement)
@@ -40,6 +41,7 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
   }, [true, 'Cancel', 0, 1, true])
 
   check('Escape leaves a reset unused and gives the focus back', { tab: 'subscriptions' }, async h => {
+    await h.press('Show Codex accounts')
     await h.press('Use reset', h.card('Personal'))
     await h.key('Escape')
     for (let i = 0; i < 40 && (h.dialog() !== null || h.labelOf(document.activeElement) !== 'Use reset'); i++) await h.wait(100)
@@ -48,6 +50,7 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
 
   check('an unconfirmed reset is not offered again, and the numbers are read again', { tab: 'subscriptions' }, async h => {
     h.host['reset.use'] = () => h.refuse('reset_uncertain', 'No answer')
+    await h.press('Show Codex accounts')
     await h.press('Use reset', h.card('Personal'))
     const reads = h.sent('subscriptions').length
     await h.press('Use reset', h.dialog())
@@ -58,17 +61,74 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
     return [words.includes('The outcome is unknown'), h.named('button', 'Use reset', h.card('Personal')).disabled, h.sent('subscriptions').length > reads, h.sent('reset.use').length]
   }, [true, true, true, 1])
 
-  check('moving a login warns first and says when opencodex still runs', { tab: 'subscriptions', variant: 'trouble' }, async h => {
-    await h.press('Move to Quota', h.card('Grok'))
-    const first = h.labelOf(document.activeElement)
-    const asked = h.sent('account.move').length
-    await h.press('Move to Quota', h.dialog())
+  check('accounts fold out of the card of their pool, and one that is signed out is shown at once', { tab: 'subscriptions' }, async h => {
+    const cards = () => [...document.querySelectorAll('.kq-accounts:not([hidden]) > .kq-card')].map(card => card.getAttribute('aria-label'))
+    const folded = cards()
+    await h.press('Show Codex accounts')
+    const shown = cards()
+    const expanded = h.named('button', 'Hide Codex accounts').getAttribute('aria-expanded')
+    await h.press('Hide Codex accounts')
+    h.state.subscriptions.pools[1].accounts[0].state = 'needsLogin'
+    await h.press('Refresh')
     await h.wait(200)
-    return [first, asked, h.dialog().querySelector('[role=alert]') !== null, /opencodex is still running/i.test(h.text(h.dialog()))]
-  }, ['Cancel', 0, true, true])
+    return [folded, shown, expanded, cards()]
+  }, [[], ['Personal', 'Work'], 'true', ['Grok']])
+
+  check('at most three accounts are side by side, fewer when there is less room', { tab: 'subscriptions' }, async h => {
+    const [pool] = h.state.subscriptions.pools
+    pool.accounts = ['A', 'B', 'C', 'D'].map(id => ({ ...pool.accounts[0], id, name: id }))
+    await h.press('Refresh')
+    await h.press('Show Codex accounts')
+    const root = document.getElementById('root')
+    const columns = []
+    for (const width of [1400, 1056, 720, 400]) {
+      root.style.width = `${width}px`
+      await h.wait(100)
+      const tops = [...document.querySelectorAll('.kq-accounts:not([hidden]) > .kq-card')].map(card => card.getBoundingClientRect().top)
+      columns.push(tops.filter(top => top === tops[0]).length)
+    }
+    return columns
+  }, [3, 3, 2, 1])
+
+  check('the rule is there for two accounts or more, and credits are off until switched on', { tab: 'subscriptions' }, async h => {
+    const rules = document.querySelectorAll('[role=tablist][aria-label="Pooling"]').length
+    h.named('[role=tab]', 'Round robin').click()
+    await h.press('Show Codex accounts')
+    const credits = () => h.named('[role=switch]', 'Let Work use credits')
+    const before = credits().getAttribute('aria-checked')
+    credits().click()
+    await h.wait(300)
+    return [rules, h.sent('pool.rule'), h.text(document.body).includes('New chats take turns'), before, h.sent('account.credits'), credits().getAttribute('aria-checked')]
+  }, [1, [{ provider: 'codex', rule: 'turns' }], true, 'false', [{ id: 'a2', on: true }], 'true'])
+
+  check('the model menu has a fast switch and the accounts of the chat, only for a model of Quota', {}, async h => {
+    const opened = []
+    const entries = await h.menu('options', { openPane: pane => { opened.push(pane) } })
+    const words = h.text(entries)
+    h.named('[role=menuitem]', 'Account\nPersonal', entries).click()
+    const fast = h.named('[role=switch]', 'Fast mode', entries)
+    const row = fast.parentElement.getBoundingClientRect()
+    const wholeRow = document.elementFromPoint(row.left + 20, row.top + 10) === fast
+    fast.click()
+    await h.wait(100)
+    let left = 0
+    const pane = await h.menu('pane', { dismiss: () => { left++ } })
+    const marks = () => [...pane.querySelectorAll('[role=menuitemradio]')].map(row => [row.innerText.trim(), row.getAttribute('aria-checked')])
+    const [before, focused] = [marks(), document.activeElement.innerText.trim()]
+    pane.querySelectorAll('button')[1].click()
+    await h.wait(100)
+    h.selection.current = { provider: 'openai', model: 'gpt' }
+    const other = await h.menu('options', {})
+    return [words, opened, wholeRow, fast.getAttribute('aria-checked'), before, focused, marks(), left, h.sent('chat.account'), other.innerHTML]
+  }, [
+    'Account Personal Fast mode 2x speed, increased usage', [{ key: 'quota-account', title: 'Account' }], true, 'true',
+    [['Personal', 'true'], ['Work', 'false']], 'Personal', [['Personal', 'false'], ['Work', 'true']], 1,
+    [{ provider: 'codex', model: 'gpt-6.3-astra', chat: 's1', id: 'a2' }], '',
+  ])
 
   check('a switch that fails goes back and says why', { tab: 'subscriptions' }, async h => {
     h.host['account.pause'] = () => h.refuse('internal', 'Disk full.')
+    await h.press('Show Codex accounts')
     const toggle = h.card('Work').querySelector('[role=switch]')
     const before = toggle.getAttribute('aria-checked')
     toggle.click()
@@ -116,12 +176,10 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
     }, [true, true, false, false, true, 1])
   }
 
-  check('Import all adds what it can and names what failed', { tab: 'apis' }, async h => {
-    await h.press('Import all')
-    await h.wait(300)
-    const words = h.text(document.body)
-    return [h.sent('api.import').length, /Could not import \S.*already has a provider with this name/.test(words)]
-  }, [2, true])
+  check('an API without known prices has no spend and no limit', { tab: 'apis' }, async h => {
+    const row = name => [...document.querySelectorAll('.kq-row')].find(element => element.innerText.startsWith(name))
+    return ['Claude', 'Example'].map(name => [h.text(row(name)).includes('Set limit'), /this month|Unknown|unknown/.test(h.text(row(name)))])
+  }, [[true, true], [false, false]])
 
   check('an API added in DSH shows up while the tab is open', { tab: 'apis' }, async h => {
     h.state.apis.apis.push({ ...h.state.apis.apis[2], id: 'new', name: 'Added in Settings' })

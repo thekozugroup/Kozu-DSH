@@ -4,7 +4,7 @@ import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { SubscriptionProvider } from '../client/types'
+import type { PoolRule, SubscriptionProvider } from '../client/types'
 
 export interface Io {
   fetch: typeof fetch
@@ -45,12 +45,18 @@ export interface Account {
   id: string
   provider: SubscriptionProvider
   name: string
-  from: 'opencodex' | 'codex-cli' | null
+  /** codex-cli: the Codex app renews this login and Quota only reads it. null: it is Quota's own. */
+  from: 'codex-cli' | null
   paused: boolean
+  /** Whether it may go on with paid credits once its plan is used up. */
+  credits?: boolean
 }
 /** A reset that was sent. `sent`: outcome unknown. `open`: it was not used after all. */
 export interface Attempt { accountId: string; creditId: string; requestId: string; at: number; state: 'sent' | 'used' | 'open' }
-interface State { accounts: Account[]; attempts: Attempt[] }
+/** Without a `chat` it is the latest pick, which new chats start with. An `account` of null: none was picked. */
+export interface Choice { provider: SubscriptionProvider; chat: string | null; account: string | null; fast: boolean }
+/** `rules` holds the providers that do not have the usual one, `soonest`. */
+interface State { accounts: Account[]; attempts: Attempt[]; rules: { provider: SubscriptionProvider; rule: PoolRule }[]; choices: Choice[] }
 
 /** SQLite because several DSH processes share dataDir, and an attempted reset must be on disk before it is sent. */
 export class Store {

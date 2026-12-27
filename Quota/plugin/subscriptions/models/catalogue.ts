@@ -36,9 +36,14 @@ export class Catalogue {
     return this.models
   }
 
+  /** Without asking the service. */
+  known(id: string): Model | undefined {
+    return this.models?.find(model => model.id === id)
+  }
+
   /** shortcut: a caller that gives up still waits for the first list ever, 20 seconds at most. */
   async find(id: string): Promise<Model | undefined> {
-    return this.models?.find(model => model.id === id) ?? (await this.renew()).find(model => model.id === id)
+    return this.known(id) ?? (await this.renew()).find(model => model.id === id)
   }
 
   private renew(): Promise<Model[]> {

@@ -7,7 +7,6 @@
 export type ErrorCode =
   | 'invalid'          // bad parameters
   | 'needs_login'      // the account has to sign in again
-  | 'owner_running'    // opencodex is still running, so its login cannot be moved
   | 'upstream_failed'  // OpenAI, xAI or a custom API refused or did not answer
   | 'reset_uncertain'  // a reset was sent and its outcome is unknown; never sent again by itself
   | 'core_unavailable' // the Rust helper is not running
@@ -71,11 +70,8 @@ export interface SubscriptionAccount {
   provider: SubscriptionProvider
   name: string // email, else a plain label
   plan: string | null
-  /** followed: another app renews this login and Quota only reads it. own: signed in through Quota. */
+  /** followed: the Codex app renews this login and Quota only reads it. own: signed in through Quota. */
   login: 'followed' | 'own'
-  followedFrom: 'opencodex' | 'codex-cli' | null
-  /** Only for logins followed from opencodex. blocked: why it cannot be moved right now, or null when it can. */
-  move: { blocked: string | null } | null
   state: 'ready' | 'limited' | 'needsLogin' | 'unavailable'
   /** Left out of the pool by the user. */
   paused: boolean
@@ -83,12 +79,25 @@ export interface SubscriptionAccount {
   windows: QuotaWindow[]
   /** null: could not be read. */
   resets: ResetCredit[] | null
+  /** Paid credits: whether Quota may use them once the plan is used up, and whether there are any (null: unknown). */
+  credits: { on: boolean; available: boolean | null }
 }
+/** A chat of DSH and the model it is set to. */
+export interface ChatModel { provider: SubscriptionProvider; model: string; chat: string }
+/** What the model picker offers beside the model. */
+export interface ChatOptions {
+  /** Null for a model with one speed. */
+  fast: { on: boolean; description: string | null } | null
+  /** Null while accounts are pooled, or when there is only one. */
+  account: { id: string; choices: { id: string; name: string }[] } | null
+}
+/** Which account a new conversation gets. soonest: the one that resets first. turns: each in turn. off: the one the user picked. */
+export type PoolRule = 'soonest' | 'turns' | 'off'
 
-/** Requests are spread by what is left on each account and how soon it resets. */
 export interface Pool {
   provider: SubscriptionProvider
   name: string // "Codex", "Grok"
+  rule: PoolRule
   accounts: SubscriptionAccount[]
   /** All accounts in the pool together. Only windows every pooled account reports. */
   combined: QuotaWindow[]
@@ -97,14 +106,11 @@ export interface ImportCandidate {
   id: string
   provider: SubscriptionProvider
   name: string
-  from: 'opencodex' | 'codex-cli'
 }
 export interface Subscriptions {
   pools: Pool[] // Codex, then Grok
-  /** Logins found on this Mac that are not in Quota yet. */
+  /** The Codex app's login on this Mac, when it is not in Quota yet. */
   importable: ImportCandidate[]
-  /** Something that could sign an account out, such as opencodex running again with a login moved to Quota. */
-  warning: string | null
 }
 /** What the user confirms before a reset is spent. The ticket works once and expires quickly. */
 export interface ResetTicket {
@@ -130,19 +136,17 @@ export interface Api {
   baseUrl: string | null
   models: { id: string; name: string }[]
   hasKey: boolean
+  /** DSH knows this provider's prices, so its spend can be counted and limited. False for servers and gateways of the user's own. */
+  priced: boolean
   /** null: no price is known for what it was used for. Never show that as $0. */
   spentThisMonth: Money | null
   monthlyLimitUsd: number | null
   /** Why Quota is refusing DSH requests to it, or null. limit: it is used up. unchecked: Quota cannot read its spend right now. */
   blocked: 'limit' | 'unchecked' | null
 }
-/** masked is null for a server that needs no key. */
-export interface ApiImport { id: string; name: string; masked: string | null; baseUrl: string; kind: ApiKind; from: 'opencodex' }
 export interface Apis {
   apis: Api[]
   monthStartsAt: number // epoch ms, local time
-  /** API keys and servers found in opencodex that are not in DSH yet. */
-  importable: ApiImport[]
 }
 
 export interface Methods {
@@ -152,8 +156,11 @@ export interface Methods {
   subscriptions: { params: { refresh?: boolean }; value: Subscriptions }
   'account.import': { params: { id: string }; value: Subscriptions }
   'account.pause': { params: { id: string; paused: boolean }; value: Subscriptions }
-  /** Makes Quota the only app that renews a login followed from opencodex. Only while opencodex is stopped, only when the user asks. */
-  'account.move': { params: { id: string }; value: Subscriptions }
+  'account.credits': { params: { id: string; on: boolean }; value: Subscriptions }
+  'chat.options': { params: ChatModel; value: ChatOptions }
+  'chat.fast': { params: ChatModel & { on: boolean }; value: ChatOptions }
+  'chat.account': { params: ChatModel & { id: string }; value: ChatOptions }
+  'pool.rule': { params: { provider: SubscriptionProvider; rule: PoolRule }; value: Subscriptions }
   /** Forgets the account in Quota only. It never signs another app out. */
   'account.remove': { params: { id: string }; value: Subscriptions }
   'login.start': { params: { provider: SubscriptionProvider }; value: LoginFlow }
@@ -163,7 +170,6 @@ export interface Methods {
   'reset.use': { params: { ticket: string }; value: { result: 'reset' | 'nothing_to_reset'; subscriptions: Subscriptions } }
   // Answered by the DSH host half, which adds spend and limits from the core
   apis: { params: Record<string, never>; value: Apis }
-  'api.import': { params: { id: string }; value: Apis }
   'api.limit': { params: { id: string; monthlyUsd: number | null }; value: Apis }
 }
 

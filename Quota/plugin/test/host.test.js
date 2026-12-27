@@ -5,8 +5,8 @@ import { read, sent, start, until } from './setup.js'
 
 const SECRETS = ['Bearer hidden-1', 'hidden-2', 'hidden-3', 'EXAMPLE_API_KEY', 'stored']
 const providers = () => ({
-  opencodex: {
-    displayName: 'OpenCodex', api: 'openai-responses', baseURL: 'http://127.0.0.1:10100/v1',
+  gateway: {
+    displayName: 'Gateway', api: 'openai-responses', baseURL: 'http://127.0.0.1:10100/v1',
     headers: { Authorization: 'Bearer hidden-1' }, models: [{ id: 'gpt-x', name: 'GPT X', compat: {} }],
   },
   example: { api: 'openai-completions', baseURL: 'https://me:hidden-2@api.example.com/v1?key=hidden-3', apiKeyEnv: 'EXAMPLE_API_KEY', models: [{ id: 'chat' }] },
@@ -27,10 +27,10 @@ test('only the owner is answered', async () => {
 test('the page reaches the listed methods and no other', async () => {
   const { value, refused } = dsh()
   assert.equal((await value('usage', { range: '30d' })).range, '30d')
-  for (const method of ['subscriptions', 'account.import', 'account.pause', 'account.move', 'account.remove', 'login.start', 'login.status', 'login.cancel', 'reset.prepare', 'reset.use']) {
+  for (const method of ['subscriptions', 'account.import', 'account.pause', 'account.credits', 'account.remove', 'pool.rule', 'chat.options', 'chat.fast', 'chat.account', 'login.start', 'login.status', 'login.cancel', 'reset.prepare', 'reset.use']) {
     assert.deepEqual(await value(method, { id: 'a' }), { method, params: { id: 'a' } })
   }
-  for (const method of ['record', 'spend', 'limit.set', 'api.add', 'api.models', 'account.update', 'pool.update', 'crash', 'constructor', '__proto__', '']) await refused('invalid', /no method/, method, {})
+  for (const method of ['record', 'spend', 'limit.set', 'api.add', 'api.models', 'account.update', 'pool.update', 'account.move', 'api.import', 'crash', 'constructor', '__proto__', '']) await refused('invalid', /no method/, method, {})
   assert.deepEqual([...sent('record'), ...sent('limit.set')], [])
 })
 
@@ -42,12 +42,10 @@ test('the list of APIs is what DSH has, without its secrets', async () => {
   const byId = (one, other) => one.id.localeCompare(other.id)
   assert.equal(answer.value.monthStartsAt, 5)
   assert.deepEqual(answer.value.apis.sort(byId), [
-    { id: 'opencodex', name: 'OpenCodex', kind: 'openai-responses', baseUrl: 'http://127.0.0.1:10100/v1', models: [{ id: 'gpt-x', name: 'GPT X' }], hasKey: true, ...rest },
-    { id: 'example', name: 'example', kind: 'openai-completions', baseUrl: 'https://api.example.com/v1', models: [{ id: 'chat', name: 'chat' }], hasKey: true, ...rest },
-    { id: 'openai', name: 'OpenAI', kind: null, baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt', name: 'GPT' }], hasKey: false, ...rest },
-    { id: 'deepseek-account', name: 'DeepSeek Account', kind: null, baseUrl: null, models: [], hasKey: false, ...rest },
-    { id: 'deepseek-official', name: 'DeepSeek API', kind: null, baseUrl: 'https://api.deepseek.com', models: [], hasKey: false, ...rest },
-  ].sort(byId), 'and not Quota\'s own')
+    { id: 'gateway', name: 'Gateway', kind: 'openai-responses', baseUrl: 'http://127.0.0.1:10100/v1', models: [{ id: 'gpt-x', name: 'GPT X' }], hasKey: true, priced: false, ...rest },
+    { id: 'example', name: 'example', kind: 'openai-completions', baseUrl: 'https://api.example.com/v1', models: [{ id: 'chat', name: 'chat' }], hasKey: true, priced: false, ...rest },
+    { id: 'openai', name: 'OpenAI', kind: null, baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt', name: 'GPT' }], hasKey: false, priced: true, ...rest },
+  ].sort(byId), 'and not Quota\'s own, or DeepSeek\'s before anyone uses them')
 })
 
 test('a provider added in DSH itself is listed, counted and limited at once', async () => {
@@ -62,6 +60,40 @@ test('a provider added in DSH itself is listed, counted and limited at once', as
   assert.equal((await stream('later', { model: 'gpt' })).sent, 0)
 })
 
+test('only an API whose prices are known can get a limit, and any can lose one', async () => {
+  const { value, refused } = dsh()
+  for (const id of ['gateway', 'example', 'deepseek-account']) {
+    await refused('invalid', /prices/, 'api.limit', { id, monthlyUsd: 5 })
+    await value('api.limit', { id, monthlyUsd: null })
+  }
+  assert.equal((await value('api.limit', { id: 'openai', monthlyUsd: 5 })).apis.find(api => api.id === 'openai').monthlyLimitUsd, 5)
+})
+
+test('other plugins get the decision models of the APIs that have a key, counted and limited like the rest', async () => {
+  const { ctx, credentials, value } = dsh()
+  const service = ctx.get('quotaDecisions')
+  assert.deepEqual(await service.list(), [], 'without a key')
+  await credentials.set('OPENAI_API_KEY', 'stored')
+  assert.deepEqual(await service.list(), [{ provider: 'openai', providerName: 'OpenAI', model: 'decider', name: 'DECIDER', images: true }])
+
+  const ask = { provider: 'openai', model: 'decider', state: { button: 'Save' }, questions: { done: { type: 'bool', instructions: 'Is it saved?' } } }
+  quotaTest.classify = (model, context, options) => ({ stopReason: 'stop', answers: { done: { type: 'bool', probability: 0.9 } }, usage: { input: 90, cacheRead: 10, cacheWrite: 0, output: 0, totalTokens: 100 }, asked: quotaTest.asked = [model.id, context, options.apiKey] })
+  assert.deepEqual(await service.decide(ask), { done: { type: 'bool', probability: 0.9 } })
+  assert.deepEqual(quotaTest.asked, ['decider', { state: ask.state, images: undefined, questions: ask.questions }, 'stored'])
+  await until(() => { assert.equal(sent('record').length, 1) })
+  assert.deepEqual(sent('record')[0], {
+    source: 'api:openai', name: 'OpenAI', kind: 'api', model: 'decider', account: null,
+    tokens: { input: 100, output: 0, cached: 10, cacheWrite: 0, total: 100 }, price: { input: 0.1, output: 0, cachedInput: 0.1, cacheWrite: null },
+  })
+
+  quotaTest.classify = () => ({ stopReason: 'error', errorMessage: 'bad key stored' })
+  await assert.rejects(service.decide(ask), error => error.code === 'upstream_failed' && !error.message.includes('stored'))
+  await assert.rejects(service.decide({ ...ask, model: 'gpt' }), { code: 'invalid' })
+  await value('api.limit', { id: 'openai', monthlyUsd: 0 })
+  quotaTest.classify = () => assert.fail('nothing may be sent')
+  await assert.rejects(service.decide(ask), { code: 'QUOTA_LIMIT_REACHED' })
+})
+
 test('every request is recorded once, by whoever makes it', async () => {
   // The engine's models record for themselves, through the function they were given.
   let record
@@ -73,7 +105,7 @@ test('every request is recorded once, by whoever makes it', async () => {
   record(own)
   for (const provider of ['quota-codex', 'quota-grok']) assert.equal((await stream(provider)).sent, 1)
   await stream('openai', { model: 'gpt', usage: { inputTokens: 100, outputTokens: 5, cacheReadTokens: 80, cacheWriteTokens: 20 } })
-  await stream('opencodex', { model: 'gpt' })
+  await stream('gateway', { model: 'gpt' })
   await stream('deepseek-account', { usage: null })
   await until(() => { assert.equal(sent('record').length, 4) })
   assert.deepEqual(sent('record'), [
@@ -82,7 +114,7 @@ test('every request is recorded once, by whoever makes it', async () => {
       source: 'api:openai', name: 'OpenAI', kind: 'api', model: 'gpt', account: null, tokens: { input: 200, output: 5, cached: 80, cacheWrite: 20, total: 205 },
       price: { input: 2, output: 8, cachedInput: 0.5, cacheWrite: null },
     },
-    { source: 'api:opencodex', name: 'OpenCodex', kind: 'other', model: 'gpt', account: null, tokens: { input: 1, output: 2, cached: 0, cacheWrite: 0, total: 3 }, price: null },
+    { source: 'api:gateway', name: 'Gateway', kind: 'other', model: 'gpt', account: null, tokens: { input: 1, output: 2, cached: 0, cacheWrite: 0, total: 3 }, price: null },
     { source: 'api:deepseek-account', name: 'DeepSeek Account', kind: 'other', model: 'm', account: null, tokens: null, price: null },
   ])
 })
@@ -136,7 +168,7 @@ test('the rest works when subscriptions or media cannot start', async () => {
   await broken.ctx.started
   assert.equal(broken.ctx.failures[0].message, 'no engine')
   await broken.refused('internal', /could not start: no engine/, 'subscriptions', {})
-  assert.equal((await broken.value('apis')).apis.length, 5)
+  assert.equal((await broken.value('apis')).apis.length, 3)
 
   globalThis.quotaTest.reset()
   let given

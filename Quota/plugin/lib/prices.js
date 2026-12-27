@@ -29,27 +29,33 @@ async function load() {
   return models
 }
 
+/** Another version of DSH may ship another catalogue, or none. */
+const known = () => (catalogue ??= load()).catch(() => /** @type {Map<string, any[]>} */ (new Map()))
+
+/** Whether the catalogue has models at this address. @param {string | null} baseUrl */
+export async function pricesAt(baseUrl) {
+  const host = URL.parse(baseUrl ?? '')?.host
+  return host !== undefined && [...(await known()).keys()].some(key => key.startsWith(`at ${host} `))
+}
+
 /**
  * The catalogue's entry for a model, or undefined.
  * @param {Wanted} wanted
  */
-export async function knownModel({ model, baseUrl, provider }) {
-  catalogue ??= load()
-  // Another version of DSH may ship another catalogue, or none.
-  const models = await catalogue.catch(() => new Map())
-  const found = models.get(baseUrl ? `at ${URL.parse(baseUrl)?.host} ${model}` : `of ${provider} ${model}`) ?? []
+async function knownModel({ model, baseUrl, provider }) {
+  const found = (await known()).get(baseUrl ? `at ${URL.parse(baseUrl)?.host} ${model}` : `of ${provider} ${model}`) ?? []
   // One address can sell a model under two plans.
   return new Set(found.map((/** @type {any} */ entry) => JSON.stringify(entry.cost))).size === 1 ? found[0] : undefined
 }
 
 /**
  * List price in dollars per million tokens, or null when none is known.
- * @param {Wanted & { inputTokens?: number, longCache?: boolean }} wanted - `inputTokens` includes the cached ones; long
+ * @param {Wanted & { cost?: any, inputTokens?: number, longCache?: boolean }} wanted - `cost`: the entry's, when the caller has it. `inputTokens` includes the cached ones; long
  *   requests can cost more. `longCache`: the provider was asked to keep its cache for an hour.
  * @returns {Promise<import('../client/types.ts').Price | null>}
  */
-export async function priceOf({ inputTokens = 0, longCache = false, ...wanted }) {
-  const cost = (await knownModel(wanted))?.cost
+export async function priceOf({ cost, inputTokens = 0, longCache = false, ...wanted }) {
+  cost ??= (await knownModel(wanted))?.cost
   // The catalogue writes 0 where it knows no price.
   if (!cost || (!cost.input && !cost.output)) return null
   const tier = (cost.tiers ?? [])

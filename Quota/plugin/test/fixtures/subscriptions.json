@@ -10,7 +10,6 @@
           "name": "Personal",
           "plan": "Pro",
           "login": "followed",
-          "followedFrom": "codex-cli",
           "state": "ready",
           "paused": false,
           "windows": [
@@ -30,7 +29,10 @@
               "blocked": null
             }
           ],
-          "move": null
+          "credits": {
+            "on": false,
+            "available": false
+          }
         },
         {
           "id": "a2",
@@ -38,7 +40,6 @@
           "name": "Work",
           "plan": "Pro",
           "login": "own",
-          "followedFrom": null,
           "state": "ready",
           "paused": false,
           "windows": [
@@ -58,7 +59,10 @@
               "blocked": "Only 12% of this limit is used."
             }
           ],
-          "move": null
+          "credits": {
+            "on": false,
+            "available": true
+          }
         }
       ],
       "combined": [
@@ -69,7 +73,8 @@
           "resetsAt": 1798473600000,
           "stale": false
         }
-      ]
+      ],
+      "rule": "soonest"
     },
     {
       "provider": "grok",
@@ -80,8 +85,7 @@
           "provider": "grok",
           "name": "Grok",
           "plan": null,
-          "login": "followed",
-          "followedFrom": "opencodex",
+          "login": "own",
           "state": "ready",
           "paused": false,
           "windows": [
@@ -94,8 +98,9 @@
             }
           ],
           "resets": null,
-          "move": {
-            "blocked": "Stop opencodex first."
+          "credits": {
+            "on": false,
+            "available": false
           }
         }
       ],
@@ -107,16 +112,15 @@
           "resetsAt": null,
           "stale": true
         }
-      ]
+      ],
+      "rule": "soonest"
     }
   ],
   "importable": [
     {
       "id": "i1",
       "provider": "codex",
-      "name": "spare@example.com",
-      "from": "opencodex"
+      "name": "spare@example.com"
     }
-  ],
-  "warning": null
+  ]
 }

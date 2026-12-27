@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { dshPath } from '@deepseek-ai/dsh-home-paths'
 import { apis, billingOf, configured, OWN } from './apis.js'
 import { Core } from './core.js'
+import { decisions } from './decisions.js'
 import { failed, quotaError } from './failure.js'
 import { guarded, Limits, sourceOf } from './limits.js'
 import { metered, tokensOf } from './meter.js'
@@ -19,7 +20,7 @@ const CHANNEL = '/quota'
 const PROGRAM = fileURLToPath(new URL('../bin/dsh-quota', import.meta.url))
 /** What the page may ask of the subscription engine. */
 const SUBSCRIPTION_METHODS = [
-  'subscriptions', 'account.import', 'account.pause', 'account.move', 'account.remove',
+  'subscriptions', 'account.import', 'account.pause', 'account.credits', 'account.remove', 'pool.rule', 'chat.options', 'chat.fast', 'chat.account',
   'login.start', 'login.status', 'login.cancel', 'reset.prepare', 'reset.use',
 ]
 
@@ -94,6 +95,10 @@ export function apply(ctx) {
     const { call } = await subscriptions.catch((error) => { throw quotaError('internal', `Subscriptions could not start: ${error.message}`) })
     return call(method, params, signal)
   }
+
+  ctx.inject(['credentials', 'llm', 'settings'], (/** @type {any} */ scope) => {
+    scope.provide('quotaDecisions', decisions(scope, { limits, record }))
+  })
 
   // Some DSH have no page to answer.
   ctx.inject(['connection', 'credentials', 'llm', 'settings'], (/** @type {any} */ scope) => {

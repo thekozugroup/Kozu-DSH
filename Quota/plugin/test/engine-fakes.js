@@ -29,7 +29,7 @@ export function bundle() {
       entrypoints: [${JSON.stringify(fileURLToPath(new URL('../subscriptions/index.ts', import.meta.url)))}], target: 'node', format: 'esm',
       plugins: [{ name: 'no models', setup(build) {
         build.onResolve({ filter: /models\\/index$/ }, () => ({ path: 'models', namespace: 'none' }))
-        build.onLoad({ filter: /.*/, namespace: 'none' }, () => ({ contents: 'export const applyModels = () => { throw new Error("no models here") }', loader: 'js' }))
+        build.onLoad({ filter: /.*/, namespace: 'none' }, () => ({ contents: 'export const applyModels = () => (provider, model) => model === "quick" ? { id: "priority", description: "2x speed" } : undefined', loader: 'js' }))
       } }],
     })
     await Bun.write(${JSON.stringify(out)}, built.outputs[0])
@@ -178,12 +178,11 @@ export class FakeCredentials {
 }
 
 let homes = 0
-/** A Mac with its own home, clock, providers and Quota. opencodex is stopped unless `owner` says otherwise. */
+/** A Mac with its own home, clock, providers and Quota. */
 export class Mac {
   time = Date.now()
   logs = []
   answers = []
-  owner = { ps: '  1 /sbin/launchd\n', launchctl: 113, health: 'refused' }
 
   constructor(engineFile) {
     this.engineFile = engineFile
@@ -204,18 +203,7 @@ export class Mac {
     // Any free port, so that two test runs do not meet.
     ports: { codex: [0], grok: [0] },
     env: {}, now: () => this.time,
-    exec: async (program) => {
-      this.checks = (this.checks ?? 0) + 1
-      this.onCheck?.(this.checks)
-      return program === '/bin/ps' ? { code: this.owner.ps === null ? 1 : 0, stdout: this.owner.ps ?? '' } : { code: this.owner.launchctl, stdout: '' }
-    },
-    fetch: async (url, init) => {
-      if (!String(url).startsWith('http://127.0.0.1:')) return this.upstream.fetch(url, init)
-      if (new Headers(init.headers).has('authorization')) throw new Error('a health check needs no login')
-      if (this.owner.health === 'refused') throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
-      if (this.owner.health === 'silent') throw new DOMException('timed out', 'TimeoutError')
-      return Response.json(this.owner.health)
-    },
+    fetch: (url, init) => this.upstream.fetch(url, init),
   }
 
   store() { return new FakeCredentials(join(this.home, 'credentials.json')) }
@@ -247,20 +235,20 @@ export class Mac {
 
   account(view, name) { return view.pools.flatMap(pool => pool.accounts).find(account => account.name.startsWith(name)) }
 
-  /** A Codex login kept by opencodex. */
-  opencodexCodex(user, { account = `acct-${user}`, lasts = 10 * DAY, more = {} } = {}) {
-    const mint = () => codexToken(account, user, this.time + lasts)
-    const login = { accessToken: mint(), refreshToken: this.upstream.login(mint), expiresAt: this.time + lasts, chatgptAccountId: account, ...more }
-    this.codexAccounts = { ...this.codexAccounts, [user]: { credential: login, generation: 1 } }
-    this.write('.opencodex/codex-accounts.json', this.codexAccounts)
-    return login
+  /** The login the Codex app keeps. */
+  codexApp(user, { account = `acct-${user}`, lasts = 10 * DAY } = {}) {
+    const access = codexToken(account, user, this.time + lasts)
+    this.write('.codex/auth.json', { auth_mode: 'chatgpt', tokens: { access_token: access, refresh_token: 'codex-refresh-SECRET', account_id: account } })
+    return access
   }
-  opencodexGrok(subject, lasts = 6 * HOUR) {
-    const mint = () => grokToken(subject, this.time + lasts)
-    const login = { access: mint(), refresh: this.upstream.login(mint), expires: this.time + lasts - 2 * MINUTE, email: `${subject}@example.com`, accountId: subject, source: 'oauth' }
-    this.write('.opencodex/auth.json', { xai: { activeAccountId: 'a', accounts: [{ id: 'a', credential: login }] } })
-    return login
+  /** Quota's own login of an account, saved by an earlier Quota. */
+  own(provider, user, mint, lasts) {
+    const login = { access: mint(), refresh: this.upstream.login(mint), expires: this.time + lasts, renewedAt: this.time }
+    this.records = { ...this.records, [`dsh-quota/${provider}-${Buffer.from(user).toString('hex')}`]: { kind: 'grant', payload: login } }
+    this.write('credentials.json', this.records)
   }
+  ownCodex(user, { lasts = 10 * DAY } = {}) { this.own('codex', user, () => codexToken(`acct-${user}`, user, this.time + lasts), lasts) }
+  ownGrok(user, lasts = 6 * HOUR) { this.own('grok', user, () => grokToken(user, this.time + lasts), lasts) }
 }
 
 /** Codex's answer about usage. Each window: [seconds, used, ms until reset]. */

@@ -1,7 +1,7 @@
 // Using a reset. Two steps, both from the owner's page: prepare gives a ticket, use spends that one credit.
 // A reset cannot be taken back, so an attempt is on disk before it is sent, and an unclear one is never sent again
 // until the provider's own list shows what became of it.
-// Adapted from dsh-plugin-subscriptions (c) 2026 V1ki and opencodex (c) 2026 opencodex contributors, both MIT.
+// Adapted from the projects named in THIRD_PARTY_NOTICES.md.
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { ResetCredit, ResetTicket } from '../client/types'
 import { quotaError } from '../lib/failure.js'

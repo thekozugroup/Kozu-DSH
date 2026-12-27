@@ -17,6 +17,8 @@ export interface Lease {
   accessToken: string
   /** ChatGPT account id header for Codex; null for Grok. */
   upstreamAccountId: string | null
+  /** The user wants this conversation answered at the higher speed, where the model has one. */
+  fast: boolean
   /** Call exactly once, when the request has ended. Later calls are ignored. */
   done(outcome: Outcome): void
 }
@@ -31,7 +33,8 @@ export class LeaseError extends Error {
 
 export interface Engine {
   /**
-   * Picks an account and returns a usable token. `session` keeps a conversation on one account while it can.
+   * Picks an account and returns a usable token. `session` keeps a conversation on one account while it can, or on
+   * the one the user picked for it when pooling is off.
    * `exclude` lists accounts already tried for this request.
    */
   lease(provider: SubscriptionProvider, options: { model: string; session?: string; exclude?: string[]; signal?: AbortSignal }): Promise<Lease>

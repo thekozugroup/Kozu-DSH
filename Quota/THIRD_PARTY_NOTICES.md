@@ -15,7 +15,10 @@ Copyright (c) 2026 V1ki. <https://github.com/V1ki/dsh-plugin-subscriptions>
 
 Copyright (c) 2026 opencodex contributors. <https://github.com/lidge-jun/opencodex>
 
-- `plugin/subscriptions/`: reading and moving its logins, resets, and tool schemas. Each file that holds adapted code says so at its top.
+- `plugin/subscriptions/logins.ts`, `providers.ts` and `resets.ts`: logins, quota and resets.
+- `plugin/subscriptions/models/tools.ts`: tool schemas, from `src/adapters/responses-tool-schema.ts` and `src/adapters/xai-tool-schema.ts`.
+- `plugin/subscriptions/models/answer.ts`: the repeated text of the Grok proxy, from `src/server/grok-upstream-envelope-echo.ts`.
+- `plugin/subscriptions/models/services.ts`: the headers of the Grok proxy, from `src/providers/xai-transport.ts`.
 - `plugin/lib/media/xai.js`: the requests for Grok images and videos.
 
 ## DeepSeek Harness

@@ -17,7 +17,8 @@
         "partial": false
       },
       "monthlyLimitUsd": 50,
-      "blocked": null
+      "blocked": null,
+      "priced": true
     },
     {
       "id": "openai-second",
@@ -36,7 +37,8 @@
         "partial": true
       },
       "monthlyLimitUsd": 20,
-      "blocked": "limit"
+      "blocked": "limit",
+      "priced": true
     },
     {
       "id": "claude",
@@ -55,7 +57,8 @@
         "partial": false
       },
       "monthlyLimitUsd": null,
-      "blocked": null
+      "blocked": null,
+      "priced": true
     },
     {
       "id": "example",
@@ -71,26 +74,9 @@
       "hasKey": true,
       "spentThisMonth": null,
       "monthlyLimitUsd": null,
-      "blocked": null
+      "blocked": null,
+      "priced": false
     }
   ],
-  "monthStartsAt": 1796112000000,
-  "importable": [
-    {
-      "id": "k1",
-      "name": "OpenAI spare",
-      "masked": "sk-e****0009",
-      "kind": "openai-responses",
-      "from": "opencodex",
-      "baseUrl": "https://api.openai.com/v1"
-    },
-    {
-      "id": "k2",
-      "name": "workstation",
-      "masked": null,
-      "baseUrl": "http://workstation:8080/v1",
-      "kind": "openai-completions",
-      "from": "opencodex"
-    }
-  ]
+  "monthStartsAt": 1796112000000
 }

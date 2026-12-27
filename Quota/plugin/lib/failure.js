@@ -2,7 +2,7 @@
 /** Failures in the shape of `Result` in client/types.ts. */
 
 const CODES = new Set([
-  'invalid', 'needs_login', 'owner_running', 'upstream_failed', 'reset_uncertain', 'core_unavailable', 'dsh_rejected', 'internal',
+  'invalid', 'needs_login', 'upstream_failed', 'reset_uncertain', 'core_unavailable', 'dsh_rejected', 'internal',
 ])
 
 /**

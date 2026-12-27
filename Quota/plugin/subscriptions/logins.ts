@@ -1,36 +1,26 @@
-// Where access tokens come from: another app's file (followed) or Quota's own login (own).
+// Where access tokens come from: the Codex app's file (followed) or Quota's own login (own).
 //
 // Refresh tokens work once. If two apps renew the same login, the provider can sign the user out of both. So a
 // followed login is only ever read, and its refresh token never leaves the file: `Followed` has no place for it.
 // Own logins live in DSH's credential store, whose lock lets one DSH process renew at a time.
-// Adapted from dsh-plugin-subscriptions (c) 2026 V1ki and opencodex (c) 2026 opencodex contributors, both MIT.
+// Adapted from the projects named in THIRD_PARTY_NOTICES.md.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ErrorCode, SubscriptionProvider } from '../client/types'
+import type { ErrorCode } from '../client/types'
 import { quotaError } from '../lib/failure.js'
 import type { Account, CredentialRecord, Credentials, Io } from './io'
-import { opencodexRunning } from './opencodex'
-import { expiry, type Grant, hash, identify, type Identity, refresh, tokenUrl } from './providers'
+import { expiry, type Grant, identify, type Identity, refresh, tokenUrl } from './providers'
 
 export interface Followed extends Identity {
-  provider: SubscriptionProvider
-  from: 'opencodex' | 'codex-cli'
   access: string
   expires: number
-  /** opencodex itself reads this one from another app. */
-  borrowed: boolean
-  at: { file: string; path: string[] }
 }
 export interface Own extends Grant {
   renewedAt: number
-  /** Hash of the access token opencodex had when this login was moved from it; null when signed in through Quota. */
-  moved: string | null
   /** The last renewal did not work. Kept here so that no process sends the refresh token again before `until`. */
   failed?: { until: number; code: ErrorCode; message: string }
 }
 
-export const APPS = { opencodex: 'opencodex', 'codex-cli': 'the Codex app' } as const
-export const opencodexHome = (io: Io) => io.env.OPENCODEX_HOME?.trim() || join(io.home, '.opencodex')
 export const recordKey = (id: string) => `dsh-quota/${id}`
 export const asRecord = (own: Own): CredentialRecord => ({ kind: 'grant', payload: own })
 export function asOwn(record: CredentialRecord | undefined): Own | null {
@@ -52,58 +42,23 @@ export class Logins {
   private readonly refused = new Map<string, number>()
   /** What came of a renewal, until it is written, with the refresh token that was sent. */
   private readonly unsaved = new Map<string, { sent: string; own: Own }>()
-  private readonly files = new Map<string, any>()
-  /** Of the files `followed` looked at last. */
-  private readonly unreadable = new Set<string>()
+  /** What the Codex app's file said last. */
+  private file: any
 
   constructor(private readonly io: Io, private readonly credentials: Credentials) {}
 
-  /**
-   * Logins other apps on this Mac keep, by account id. Of several for one account, the one that lasts longest, and
-   * none the provider has just refused. `only` opencodex: all it could renew, refused or not.
-   */
-  followed(only?: 'opencodex'): Map<string, Followed> {
-    this.unreadable.clear()
-    const found = new Map<string, Followed>()
-    const add = (provider: SubscriptionProvider, from: Followed['from'], at: Followed['at'], login: { access: unknown; expires?: unknown; email?: unknown; account?: unknown; borrowed?: boolean }) => {
-      if (typeof login.access !== 'string' || (only === undefined && this.isRefused(login.access))) return
-      const identity = identify(provider, login.access, login)
-      if (identity === null) return
-      const expires = expiry(login.access) ?? (typeof login.expires === 'number' ? login.expires : 0)
-      if (expires > (found.get(identity.id)?.expires ?? -1)) {
-        found.set(identity.id, { ...identity, provider, from, access: login.access, expires, borrowed: login.borrowed === true, at })
-      }
-    }
-    const codexAccounts = join(opencodexHome(this.io), 'codex-accounts.json')
-    for (const [key, entry] of Object.entries<any>(this.json(codexAccounts) ?? {})) {
-      const login = entry?.credential
-      if (login) add('codex', 'opencodex', { file: codexAccounts, path: [key, 'credential'] }, { access: login.accessToken, expires: login.expiresAt, account: login.chatgptAccountId, borrowed: login.sourceAuthPath !== undefined })
-    }
-    const auth = join(opencodexHome(this.io), 'auth.json')
-    for (const [name, provider] of [['chatgpt', 'codex'], ['xai', 'grok']] as const) {
-      const accounts = this.json(auth)?.[name]?.accounts
-      for (const [index, entry] of (Array.isArray(accounts) ? accounts : []).entries()) {
-        const login = entry?.credential
-        if (login) add(provider, 'opencodex', { file: auth, path: [name, 'accounts', String(index), 'credential'] }, { access: login.access, expires: login.expires, email: login.email, account: login.accountId, borrowed: login.source === 'local-cli' })
-      }
-    }
-    if (only === undefined) {
-      const file = join(this.io.env.CODEX_HOME?.trim() || join(this.io.home, '.codex'), 'auth.json')
-      const login = this.json(file)?.tokens
-      if (login) add('codex', 'codex-cli', { file, path: ['tokens'] }, { access: login.access_token, account: login.account_id })
-    }
-    return found
-  }
-
-  /** The owner may be writing the file right now: then what it said before still holds. */
-  private json(file: string): any {
+  /** The login the Codex app keeps on this Mac, unless the provider has just refused it. */
+  followed(): Followed | null {
     try {
-      this.files.set(file, JSON.parse(readFileSync(file, 'utf8')))
+      this.file = JSON.parse(readFileSync(join(this.io.env.CODEX_HOME?.trim() || join(this.io.home, '.codex'), 'auth.json'), 'utf8'))
     } catch (error: any) {
-      if (error?.code === 'ENOENT') this.files.delete(file)
-      else this.unreadable.add(file)
+      // The app may be writing the file right now: then what it said before still holds.
+      if (error?.code === 'ENOENT') this.file = undefined
     }
-    return this.files.get(file)
+    const { access_token: access, account_id: account } = this.file?.tokens ?? {}
+    if (typeof access !== 'string' || this.isRefused(access)) return null
+    const identity = identify('codex', access, { account })
+    return identity && { ...identity, access, expires: expiry(access) ?? 0 }
   }
 
   async own(id: string): Promise<Own | null> {
@@ -117,9 +72,9 @@ export class Logins {
     const own = await this.own(id)
     if (own === null) {
       if (account.from === null) throw quotaError('needs_login', `Quota no longer has the login of ${account.name}. Sign in again.`)
-      const login = this.followed().get(id)
-      if (login === undefined || login.expires - this.io.now() < MARGIN) {
-        throw quotaError('needs_login', `The login of ${account.name} no longer works and only ${APPS[account.from]} may renew it. Use it there once, or sign in here.`)
+      const login = this.followed()
+      if (login?.id !== id || login.expires - this.io.now() < MARGIN) {
+        throw quotaError('needs_login', `The login of ${account.name} no longer works and only the Codex app may renew it. Use it there once, or sign in here.`)
       }
       return { access: login.access, upstream: login.upstream, plan: login.plan }
     }
@@ -171,30 +126,11 @@ export class Logins {
   /** Never fails: whatever happened has to be written down. */
   private async attempt(account: Account, own: Own, url: string): Promise<Own> {
     const failed = ({ code, message }: { code: ErrorCode; message: string }) => ({ ...own, failed: { until: this.io.now() + RETRY_AFTER, code, message } })
-    const blocked = own.moved === null ? null : await this.mayNotRenewMoved(account, own)
-    if (blocked !== null) return failed(blocked)
     try {
       const { access, refresh: next, expires } = await refresh(this.io, account.provider, url, own.refresh)
-      return { access, refresh: next, expires, renewedAt: this.io.now(), moved: own.moved }
+      return { access, refresh: next, expires, renewedAt: this.io.now() }
     } catch (error: any) {
       return error.code === 'needs_login' ? { ...own, refresh: '' } : failed(error)
     }
-  }
-
-  private async mayNotRenewMoved({ id, name }: Account, own: Own): Promise<{ code: ErrorCode; message: string } | null> {
-    const held = this.followed('opencodex').get(id)
-    if (held !== undefined && own.renewedAt === 0 && hash(held.access) !== own.moved) {
-      return { code: 'needs_login', message: `opencodex renewed ${name} after you moved it to Quota. Sign in again.` }
-    }
-    const running = held !== undefined || this.unreadable.size > 0 ? await opencodexRunning(this.io) : null
-    return running === null ? null : { code: 'owner_running', message: `${running} Until then Quota does not renew ${name}.` }
-  }
-
-  /** Accounts moved to Quota that opencodex could still renew with its old copy. */
-  async movedButHeld(accounts: Account[]): Promise<Account[]> {
-    const held = this.followed('opencodex')
-    const unsure = this.unreadable.size > 0
-    const moved = await Promise.all(accounts.map(async ({ id }) => (unsure || held.has(id)) && (await this.own(id))?.moved != null))
-    return accounts.filter((_, index) => moved[index])
   }
 }

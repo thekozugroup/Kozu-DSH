@@ -1,5 +1,6 @@
 /** Puts the Quota page in DSH and its row in the sidebar. */
 import { IconGaugeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { applyChat } from './Chat.tsx'
 import { en, type Translate } from './locales.ts'
 import { applyMedia } from './media/index.tsx'
 import { Page } from './Page.tsx'
@@ -23,6 +24,7 @@ interface Context {
   }
   logger: { error: (error: unknown) => void }
   effect: (run: () => () => void, label: string) => void
+  inject: (services: string[], apply: (scope: never) => void) => unknown
   on: (event: string, listener: () => void) => () => void
 }
 
@@ -42,6 +44,8 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist', id: PANEL, order: 20, label: () => t('title'), locale: NS,
   }, ({ size }: { size: number }) => <IconGaugeOutlineRegular size={size} />)), 'dsh-quota: sidebar row')
+
+  ctx.inject(['modelDirectories'], (scope) => { applyChat(scope, call, NS) })
 
   try {
     applyMedia(ctx)

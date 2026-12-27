@@ -82,6 +82,9 @@ export class SubscriptionAdapter extends LlmAdapter {
     return { provider, id, name, ...description === undefined ? {} : { description }, inputModalities: images ? ['text', 'image'] : ['text'] }
   }
 
+  /** The higher speed of a model, if it has one. */
+  fast(id: string) { return this.catalogue.known(id)?.fast }
+
   private async loadModels(): Promise<Model[]> {
     const { name, modelsUrl, models } = this.options.service
     const load = this.onAnyAccount('', undefined, new AbortController().signal, MODELS_MS, async function* (this: SubscriptionAdapter, call: Call) {
@@ -118,7 +121,9 @@ export class SubscriptionAdapter extends LlmAdapter {
   private async* chunks(options: GenerateOptions, signal: AbortSignal): AsyncGenerator<StreamChunk, undefined> {
     const { service, attachments, hostPath } = this.options
     const { name, responsesUrl, repeats, systemRole } = service
-    const { model, tools = [] } = options
+    const { tools = [] } = options
+    const offered = this.catalogue.known(options.model)
+    const { model } = options
     if (options.stop?.length) throw new LlmError(`${name} cannot stop at given words.`, 'UNSUPPORTED_OPTION')
     const [system, conversation] = systemPrompt(options.system, options.messages)
     const { messages, images } = await readImages(conversation, attachments(), hostPath, signal).catch((error) => {
@@ -134,7 +139,7 @@ export class SubscriptionAdapter extends LlmAdapter {
         name, owner, toolNames, repeats,
         refused: event => refused({ name, secret: lease.accessToken, payload: event }),
       })
-      const body = JSON.stringify(service.body(options, system, toInput(messages, images, owner, withReasoning, systemRole)))
+      const body = JSON.stringify(service.body(options, system, toInput(messages, images, owner, withReasoning, systemRole), offered, lease.fast))
       call.sent = true
       const response = await this.request(responsesUrl, call, options.sessionId, body)
       for await (const event of events(name, response.body!, call.signal, wait)) {

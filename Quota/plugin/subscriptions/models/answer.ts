@@ -1,6 +1,6 @@
 // One answer of a Responses API, from its events to DSH's chunks.
-// Adapted from dsh-plugin-subscriptions (c) 2026 V1ki, MIT: src/translate/responses.ts; and from
-// opencodex (c) 2026 opencodex contributors, MIT: src/server/grok-upstream-envelope-echo.ts (repeated text of the Grok proxy).
+// Adapted from dsh-plugin-subscriptions (c) 2026 V1ki, MIT: src/translate/responses.ts;
+// the repeated text of the Grok proxy from another project named in THIRD_PARTY_NOTICES.md.
 import type { BuiltinLlmFailureCode, ContentBlock, FinishReason, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Tokens } from '../contract'
 import { UpstreamError } from './failure'

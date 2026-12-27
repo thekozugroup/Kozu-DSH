@@ -7,7 +7,7 @@ import {
   Dialog, ErrorText, failureText, Field, Group, LevelTag, Loaded, Meter, Row, useAction, useActionButton,
 } from './parts.tsx'
 import type { Call, Failure, Sources } from './state.ts'
-import type { Api, ApiImport, Apis as ApisValue } from './types.ts'
+import type { Api, Apis as ApisValue } from './types.ts'
 
 type Props = { t: Translate; call: Call; source: Sources['apis'] }
 
@@ -21,7 +21,6 @@ function View({ value, ...props }: Props & { value: ApisValue }) {
   const [limiting, setLimiting] = useState<Api | null>(null)
   return (
     <>
-      {value.importable.length > 0 && <Importable {...props} found={value.importable} />}
       {/* shortcut: words, not a button; DSH lets only its sidebar launcher open Settings. Link it when a page can. */}
       {value.apis.length === 0
         ? <Group title={t('apis')}><p className="kq-empty">{t('noApis')} {t('addApis')}</p></Group>
@@ -30,7 +29,7 @@ function View({ value, ...props }: Props & { value: ApisValue }) {
             <div className="kq-card">
               {value.apis.map(api => (
                 <ApiSpend key={api.id} t={t} api={api} source={source} monthStartsAt={value.monthStartsAt} about>
-                  <Button variant="outline" size="sm" onClick={() => { setLimiting(api) }}>{t(api.monthlyLimitUsd === null ? 'setLimit' : 'changeLimit')}</Button>
+                  {counted(api) && <Button variant="outline" size="sm" onClick={() => { setLimiting(api) }}>{t(api.monthlyLimitUsd === null ? 'setLimit' : 'changeLimit')}</Button>}
                 </ApiSpend>
               ))}
             </div>
@@ -42,6 +41,9 @@ function View({ value, ...props }: Props & { value: ApisValue }) {
     </>
   )
 }
+
+/** Servers and gateways of the user's own have no prices, so no spend and no limit either. One set earlier still shows, to be removed. */
+const counted = ({ priced, monthlyLimitUsd }: Api) => priced || monthlyLimitUsd !== null
 
 /** One provider's spend against its limit. `about` adds what kind of API it is. */
 export function ApiSpend({ t, api, source, monthStartsAt, about = false, children }: {
@@ -65,7 +67,7 @@ export function ApiSpend({ t, api, source, monthStartsAt, about = false, childre
         {limit !== null && <Unpriced t={t} api={api} />}
       </>}>
       <span className="kq-tools">
-        <span className="kq-value">{spend}</span>
+        {counted(api) && <span className="kq-value">{spend}</span>}
         {api.blocked === 'unchecked' && button(t('refresh'), async () => { await source.refresh(true); return null })}
         {children}
       </span>
@@ -102,42 +104,5 @@ function LimitDialog({ t, api, onSet, onClose }: { t: Translate; api: Api; onSet
       <Unpriced t={t} api={api} />
       <ErrorText text={removal.failure} />
     </Dialog>
-  )
-}
-
-function Importable({ t, call, source, found }: Props & { found: readonly ApiImport[] }) {
-  const [failed, setFailed] = useState<string | null>(null)
-  const { busy, run } = useAction(t)
-  const add = (id: string) => source.change(() => call('api.import', { id }))
-  const all = async () => {
-    setFailed(null)
-    const problems: { name: string; reason: string }[] = []
-    for (const { id, name } of found) {
-      const failure = await add(id)
-      if (failure !== null) problems.push({ name, reason: failureText(t, failure) })
-    }
-    if (problems.length > 0) {
-      setFailed(t('importFailed', { names: problems.map(({ name }) => name).join(', '), reason: [...new Set(problems.map(({ reason }) => reason))].join(' ') }))
-    }
-    return null
-  }
-  return (
-    <Group title={t('found')} action={found.length > 1 && (
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => { void run(all) }}>{t('importAll')}</Button>
-    )}>
-      <ErrorText text={failed} />
-      <div className="kq-card">
-        {found.map(item => <ImportRow key={item.id} t={t} item={item} waiting={busy} onImport={() => add(item.id)} />)}
-      </div>
-    </Group>
-  )
-}
-
-function ImportRow({ t, item, waiting, onImport }: { t: Translate; item: ApiImport; waiting: boolean; onImport: () => Promise<Failure | null> }) {
-  const { error, button } = useActionButton(t)
-  return (
-    <Row title={item.name} hint={[address(item.baseUrl), item.masked ?? t('noKeyNeeded'), t('fromOpencodex')].join(' · ')} below={error}>
-      {button(t('import'), onImport, waiting)}
-    </Row>
   )
 }

@@ -12,7 +12,7 @@ const engineFile = bundle()
 const mac = () => new Mac(engineFile)
 const code = expected => error => error.isQuotaError === true && error.code === expected
 const leaseCode = expected => error => error.name === 'LeaseError' && error.code === expected
-const snapshotOf = home => readdirSync(home, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile() && /\.(opencodex|codex)$/.test(entry.parentPath))
+const snapshotOf = home => readdirSync(home, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile() && /\.codex$/.test(entry.parentPath))
   .map((entry) => { const file = join(entry.parentPath, entry.name); return [file, statSync(file).mtimeMs, readFileSync(file, 'utf8')] })
 
 /** Signs in through the browser's part of the flow. */
@@ -25,77 +25,68 @@ async function signIn(on, provider, mint, change = url => url) {
   return { flow: await on.call('login.status', { flowId: flow.flowId }), page, asked }
 }
 
-test('logins of other apps are found once each, imported on request, and only read', async () => {
+test('the login of the Codex app is found, imported on request, and only read', async () => {
   const on = mac()
-  on.opencodexCodex('ann', { lasts: 2 * DAY })
-  on.opencodexCodex('bob')
-  on.codexAccounts.gone = { generation: 3, deletedAt: 1 }
-  on.write('.opencodex/codex-accounts.json', on.codexAccounts)
-  on.opencodexGrok('gus')
-  // The same person as in opencodex, with a longer login, and someone else in the same workspace.
-  const longer = codexToken('acct-ann', 'ann', on.time + 9 * DAY)
-  on.write('.codex/auth.json', { auth_mode: 'chatgpt', tokens: { access_token: longer, refresh_token: 'codex-SECRET', account_id: 'acct-ann' } })
+  const access = on.codexApp('ann')
   const before = snapshotOf(on.home)
   await on.start()
+  const { importable: [found, ...others] } = await on.call('subscriptions')
+  assert.deepEqual([found.name, found.provider, others], ['ann@example.com', 'codex', []])
+  assert.equal(on.upstream.requests.length, 0, 'finding it asks nobody')
 
-  const found = (await on.call('subscriptions')).importable
-  assert.deepEqual(found.map(({ name, provider, from }) => [name, provider, from]).sort(), [
-    ['ann@example.com', 'codex', 'opencodex'], ['bob@example.com', 'codex', 'opencodex'], ['gus@example.com', 'grok', 'opencodex'],
-  ])
-  assert.equal(on.upstream.requests.length, 0, 'finding logins asks nobody')
-
-  let view
-  for (const { id } of found) view = await on.call('account.import', { id })
-  await on.call('account.import', { id: found[0].id })
-  assert.deepEqual(view.pools.map(({ name, accounts }) => [name, accounts.length]), [['Codex', 2], ['Grok', 1]])
-  assert.deepEqual(view.importable, [])
+  await on.call('account.import', { id: found.id })
+  const view = await on.call('account.import', { id: found.id })
+  assert.deepEqual([view.pools.map(({ name, accounts }) => [name, accounts.length]), view.importable], [[['Codex', 1], ['Grok', 0]], []])
   const ann = on.account(view, 'ann')
-  assert.deepEqual([ann.login, ann.followedFrom, ann.state, ann.plan], ['followed', 'opencodex', 'ready', 'Plus'])
-  assert.equal((await on.engine.lease('codex', { model: 'm', exclude: [on.account(view, 'bob').id] })).accessToken, longer, 'the login that lasts longest is used')
+  assert.deepEqual([ann.login, ann.state, ann.plan], ['followed', 'ready', 'Plus'])
+  assert.equal((await on.engine.lease('codex', { model: 'm' })).accessToken, access)
 
   await on.call('account.remove', { id: ann.id })
-  assert.equal(on.engine.hasAccount('grok'), true)
+  assert.equal(on.engine.hasAccount('codex'), false)
   assert.deepEqual((await on.call('subscriptions')).importable.map(({ id }) => id), [ann.id])
   assert.deepEqual(snapshotOf(on.home), before)
   assert.equal(on.upstream.refreshes.length, 0)
 })
 
-test('OPENCODEX_HOME and CODEX_HOME are honoured, and a broken file is not a login', async () => {
+test('CODEX_HOME is honoured, and a file that is broken or being written is not a login', async () => {
   const on = mac()
-  on.io.env = { OPENCODEX_HOME: join(on.home, 'oc'), CODEX_HOME: join(on.home, 'cx') }
-  on.write('oc/codex-accounts.json', '{"half":')
-  on.write('oc/auth.json', { chatgpt: { accounts: [{ id: 'x', credential: { access: codexToken('a', 'old', on.time + DAY), refresh: 'SECRET' } }, { id: 'y', credential: { access: 'not a token' } }] } })
-  on.write('cx/auth.json', { tokens: { access_token: codexToken('a', 'cli', on.time + DAY), refresh_token: 'SECRET' } })
+  on.io.env = { CODEX_HOME: join(on.home, 'cx') }
+  on.write('cx/auth.json', '{"half":')
   await on.start()
-  assert.deepEqual((await on.call('subscriptions')).importable.map(({ name, from }) => [name, from]), [['old@example.com', 'opencodex'], ['cli@example.com', 'codex-cli']])
+  const names = async () => (await on.call('subscriptions')).importable.map(({ name }) => name)
+  assert.deepEqual(await names(), [])
+  on.write('cx/auth.json', { tokens: { access_token: codexToken('a', 'cli', on.time + DAY), refresh_token: 'SECRET' } })
+  assert.deepEqual(await names(), ['cli@example.com'])
+  on.write('cx/auth.json', '{"half":')
+  assert.deepEqual(await names(), ['cli@example.com'], 'what it said before still holds')
 })
 
 test('a followed login is never renewed: it is read again, and asks for its owner when it has run out', async () => {
   const on = mac()
-  const login = on.opencodexCodex('ann', { lasts: HOUR })
+  const login = on.codexApp('ann', { lasts: HOUR })
   await on.start()
   const [{ id }] = (await on.call('subscriptions')).importable
   await on.call('account.import', { id })
   on.time += HOUR - MINUTE
-  assert.equal((await on.engine.lease('codex', { model: 'm' })).accessToken, login.accessToken, 'used until it runs out')
+  assert.equal((await on.engine.lease('codex', { model: 'm' })).accessToken, login, 'used until it runs out')
 
   on.time += 5 * MINUTE
   assert.equal(on.account(await on.call('subscriptions', { refresh: true }), 'ann').state, 'needsLogin')
-  await assert.rejects(on.engine.lease('codex', { model: 'm' }), error => leaseCode('needs_login')(error) && /only opencodex may renew it/.test(error.message))
+  await assert.rejects(on.engine.lease('codex', { model: 'm' }), error => leaseCode('needs_login')(error) && /only the Codex app may renew it/.test(error.message))
 
-  const renewed = on.opencodexCodex('ann', { lasts: HOUR })
+  const renewed = on.codexApp('ann', { lasts: HOUR })
   const lease = await on.engine.lease('codex', { model: 'm' })
-  assert.equal(lease.accessToken, renewed.accessToken, 'renewed by its owner')
+  assert.equal(lease.accessToken, renewed, 'renewed by its owner')
   lease.done({ kind: 'unauthorized' })
   await assert.rejects(on.engine.lease('codex', { model: 'm' }), leaseCode('needs_login'))
   assert.equal(on.account(await on.call('subscriptions'), 'ann').state, 'needsLogin')
   assert.equal(on.upstream.refreshes.length, 0)
-  assert.equal(on.upstream.requests.some(({ body, headers }) => `${body}${headers.get('authorization')}`.includes('refresh-SECRET')), false)
+  assert.equal(on.upstream.requests.some(({ body, headers }) => `${body}${headers.get('authorization')}`.includes('codex-refresh-SECRET')), false)
 })
 
 test('signing in uses PKCE and state, and turns a followed account into an own one', async () => {
   const on = mac()
-  on.opencodexCodex('ann')
+  on.codexApp('ann')
   await on.start()
   const [{ id }] = (await on.call('subscriptions')).importable
   await on.call('account.import', { id })
@@ -108,7 +99,7 @@ test('signing in uses PKCE and state, and turns a followed account into an own o
   assert.match(asked.get('redirect_uri'), /^http:\/\/localhost:\d+\/auth\/callback$/)
   assert.equal(asked.get('code_challenge_method'), 'S256')
   const ann = on.account(await on.call('subscriptions'), 'ann')
-  assert.deepEqual([ann.id, ann.login, ann.followedFrom, ann.move, ann.paused], [id, 'own', null, null, true])
+  assert.deepEqual([ann.id, ann.login, ann.paused], [id, 'own', true])
   await assert.rejects(fetch(asked.get('redirect_uri').replace('localhost', '127.0.0.1')), 'the listener is gone')
 
   const grok = await signIn(on, 'grok', () => grokToken('gus', on.time + HOUR))
@@ -119,7 +110,7 @@ test('signing in uses PKCE and state, and turns a followed account into an own o
 
 test('signing in as someone else adds that account and leaves the followed one alone', async () => {
   const on = mac()
-  on.opencodexCodex('ann')
+  on.codexApp('ann')
   await on.start()
   const [{ id }] = (await on.call('subscriptions')).importable
   const before = on.account(await on.call('account.import', { id }), 'ann')
@@ -349,15 +340,14 @@ test('own logins outlive the plugin\'s data', async () => {
   assert.deepEqual([lost.login, lost.state], ['own', 'needsLogin'])
 })
 
-/** Two or more Codex accounts followed from opencodex, with the given usage. */
+/** Codex accounts with the given usage. */
 async function pooled(usages, more = {}) {
   const on = mac()
   for (const [user, windows] of Object.entries(usages)) {
-    on.opencodexCodex(user)
+    on.ownCodex(user)
     if (windows !== null) on.upstream.usage.set(`acct-${user}/${user}`, codexUsage(on.time, windows, more))
   }
   await on.start()
-  for (const { id } of (await on.call('subscriptions')).importable) await on.call('account.import', { id })
   on.id = async user => on.account(await on.call('subscriptions'), user).id
   on.used = async (options) => { const lease = await on.engine.lease('codex', { model: 'm', ...options }); return { lease, name: Object.keys(usages).find(user => on.ids[user] === lease.accountId) } }
   on.ids = Object.fromEntries(await Promise.all(Object.keys(usages).map(async user => [user, await on.id(user)])))
@@ -403,12 +393,11 @@ test('quota is asked for once at a time, not too often, and not before the provi
 
 test('Grok: windows, plan and resets, and a percentage it left out stays unknown', async () => {
   const on = mac()
-  on.opencodexGrok('gus')
+  on.ownGrok('gus')
   on.upstream.usage.set('gus', { subscriptionTier: 'SuperGrok Heavy', config: { creditUsagePercent: 30, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', start: new Date(on.time - DAY).toISOString(), end: new Date(on.time + 6 * DAY).toISOString() } } })
   on.upstream.credits.set('gus', [{ id: 'coupon', end: Math.floor(on.time / 1000) * 1000 + 9 * DAY }])
   await on.start()
-  const [{ id }] = (await on.call('subscriptions')).importable
-  const gus = on.account(await on.call('account.import', { id }), 'gus')
+  const gus = on.account(await on.call('subscriptions'), 'gus')
   assert.deepEqual([gus.plan, gus.windows.map(({ id, usedPercent }) => [id, usedPercent])], ['SuperGrok Heavy', [['weekly', 30]]])
   assert.equal(gus.resets.length, 1)
   assert.equal(gus.resets[0].expiresAt, Math.floor(on.time / 1000) * 1000 + 9 * DAY)
@@ -418,16 +407,17 @@ test('Grok: windows, plan and resets, and a percentage it left out stays unknown
   assert.deepEqual(on.account(await on.call('subscriptions', { refresh: true }), 'gus').windows, [])
 })
 
-test('requests go where most would be wasted, stay with a conversation, and skip what cannot be used', async () => {
-  // bob has less left, but it is gone in a day; dee is nearly full in a short window.
-  const on = await pooled({ ann: [[WEEK, 40, 6 * DAY]], bob: [[WEEK, 60, DAY]], dee: [[WEEK, 0, DAY], [FIVE_HOURS, 97, HOUR]] })
+test('the account that resets first is used up first, and a conversation stays where it is', async () => {
+  // bob has less left, but it is gone in a day.
+  const on = await pooled({ ann: [[WEEK, 40, 6 * DAY]], bob: [[WEEK, 97, DAY]], dee: [[WEEK, 0, 3 * DAY], [FIVE_HOURS, 20, HOUR]] })
+  assert.equal((await on.call('subscriptions')).pools[0].rule, 'soonest')
   const { lease, name } = await on.used({ session: 's' })
   assert.equal(name, 'bob')
   assert.equal(lease.upstreamAccountId, 'acct-bob')
-  assert.equal((await on.used({ exclude: [on.ids.bob] })).name, 'ann')
-  assert.equal((await on.used({ exclude: [on.ids.bob, on.ids.ann] })).name, 'dee')
+  assert.equal((await on.used({ exclude: [on.ids.bob] })).name, 'dee', 'its longest window counts')
+  assert.equal((await on.used({ exclude: [on.ids.bob, on.ids.dee] })).name, 'ann')
 
-  assert.equal((await on.used({ session: 't', exclude: [on.ids.bob] })).name, 'ann')
+  assert.equal((await on.used({ session: 't', exclude: [on.ids.bob, on.ids.dee] })).name, 'ann')
   assert.equal((await on.used({ session: 't' })).name, 'ann', 'a conversation stays where it is')
   await on.call('account.pause', { id: on.ids.ann, paused: true })
   assert.equal((await on.used({ session: 't' })).name, 'bob')
@@ -441,6 +431,70 @@ test('requests go where most would be wasted, stay with a conversation, and skip
   for (const id of Object.values(on.ids)) await on.call('account.pause', { id, paused: true })
   await assert.rejects(on.engine.lease('codex', { model: 'm' }), leaseCode('all_paused'))
   await assert.rejects(on.engine.lease('grok', { model: 'm' }), leaseCode('no_account'))
+})
+
+test('accounts take turns when asked to, one conversation at a time, also after a restart', async () => {
+  const on = await pooled({ ann: [[WEEK, 40, 6 * DAY]], bob: [[WEEK, 60, DAY]], cas: [[WEEK, 100, DAY]] })
+  await assert.rejects(on.call('pool.rule', { provider: 'codex', rule: 'random' }), code('invalid'))
+  assert.deepEqual((await on.call('pool.rule', { provider: 'codex', rule: 'turns' })).pools.map(({ rule }) => rule), ['turns', 'soonest'])
+  await on.start()
+  await on.call('subscriptions')
+  const names = []
+  for (const session of ['1', '1', '2', '3', '4', '1']) names.push((await on.used({ session })).name)
+  const [first, , second] = names
+  assert.deepEqual(new Set([first, second]), new Set(['ann', 'bob']))
+  assert.deepEqual(names, [first, first, second, first, second, first])
+  await on.call('pool.rule', { provider: 'codex', rule: 'soonest' })
+  assert.equal((await on.used({ session: '5' })).name, 'bob')
+})
+
+test('with pooling off each chat uses the account picked for it, and keeps it when another chat picks', async () => {
+  const on = await pooled({ ann: [[WEEK, 40, DAY]], bob: [[WEEK, 60, 2 * DAY]] })
+  const chat = (name, more) => ({ provider: 'codex', model: 'm', chat: name, ...more })
+  const used = async session => (await on.used({ session })).name
+  assert.deepEqual(await on.call('chat.options', chat('1')), { fast: null, account: null }, 'nothing to pick while pooled')
+  await assert.rejects(on.call('chat.account', chat('1', { id: on.ids.bob })), code('invalid'))
+  await on.call('pool.rule', { provider: 'codex', rule: 'off' })
+  const { account } = await on.call('chat.options', chat('1'))
+  assert.deepEqual([account.id, account.choices.map(({ id }) => id)], [on.ids.ann, [on.ids.ann, on.ids.bob]])
+  assert.equal(await used('1'), 'ann')
+  assert.equal((await on.call('chat.account', chat('2', { id: on.ids.bob }))).account.id, on.ids.bob)
+  await on.start()
+  assert.deepEqual([await used('1'), await used('2'), await used('new')], ['ann', 'bob', 'bob'])
+  await on.call('subscriptions') // the reads that these started are over
+  on.upstream.usage.set('acct-bob/bob', codexUsage(on.time, [[WEEK, 100, DAY]]))
+  await on.call('subscriptions', { refresh: true })
+  await assert.rejects(used('2'), error => leaseCode('limited')(error) && /picked for this chat/.test(error.message))
+  await on.call('account.pause', { id: on.ids.bob, paused: true })
+  assert.equal(await used('2'), 'ann', 'the picked one is switched off')
+  for (const wrong of [{ provider: 'x' }, { chat: '' }, { model: 1 }]) await assert.rejects(on.call('chat.options', { ...chat('1'), ...wrong }), code('invalid'))
+})
+
+test('fast mode is kept per chat, and new chats start with the latest pick', async () => {
+  const on = await pooled({ ann: [[WEEK, 40, DAY]] })
+  const chat = (name, more) => ({ provider: 'codex', model: 'quick', chat: name, ...more })
+  const fast = async session => (await on.used({ session })).lease.fast
+  assert.equal(await fast('1'), false)
+  assert.deepEqual(await on.call('chat.fast', chat('2', { on: true })), { fast: { on: true, description: '2x speed' }, account: null })
+  assert.deepEqual([await fast('1'), await fast('2'), await fast('new')], [false, true, true])
+  await on.call('chat.fast', chat('2', { on: false }))
+  assert.deepEqual([await fast('2'), await fast('new'), await fast('newer')], [false, true, false])
+  await assert.rejects(on.call('chat.fast', chat('2', { on: 1 })), code('invalid'))
+})
+
+test('paid credits are used only when allowed, and only when no plan has anything left', async () => {
+  const on = await pooled({ ann: [[WEEK, 100, DAY]], bob: [[WEEK, 50, 3 * DAY]] }, { credits: { has_credits: true, unlimited: false, balance: '5' } })
+  const used = async options => (await on.used(options)).name
+  assert.deepEqual(on.account(await on.call('subscriptions'), 'ann').credits, { on: false, available: true })
+  await assert.rejects(used({ exclude: [on.ids.bob] }), leaseCode('limited'))
+  await assert.rejects(on.call('account.credits', { id: on.ids.ann, on: 'yes' }), code('invalid'))
+  await on.call('account.credits', { id: on.ids.ann, on: true })
+  assert.equal(await used({ session: 's', exclude: [on.ids.bob] }), 'ann')
+  assert.equal(await used({ session: 's' }), 'bob', 'a conversation leaves for an account with plan left')
+  assert.equal(await used(), 'bob')
+  on.upstream.usage.set('acct-ann/ann', codexUsage(on.time, [[WEEK, 100, DAY]], { credits: { has_credits: false } }))
+  await on.call('subscriptions', { refresh: true })
+  await assert.rejects(used({ exclude: [on.ids.bob] }), leaseCode('limited'), 'they are gone')
 })
 
 test('a 429 rests one model for an hour at most, once, and the error says when to come back', async () => {
@@ -478,19 +532,21 @@ test('one account with unknown quota simply works', async () => {
   assert.equal((await on.used()).name, 'ann')
 })
 
-test('a refused followed login is tried again after ten minutes, and another app\'s login is used meanwhile', async () => {
-  const on = await pooled({ ann: null })
-  const { lease } = await on.used()
-  lease.done({ kind: 'unauthorized' })
-  await assert.rejects(on.used(), leaseCode('needs_login'))
-  const other = codexToken('acct-ann', 'ann', on.time + DAY)
-  on.write('.codex/auth.json', { tokens: { access_token: other, account_id: 'acct-ann' } })
-  const second = await on.used()
-  assert.equal(second.lease.accessToken, other)
-  second.lease.done({ kind: 'unauthorized' })
-  await assert.rejects(on.used(), leaseCode('needs_login'), 'both have been refused')
+test('a refused followed login is tried again after ten minutes, or once its app has renewed it', async () => {
+  const on = mac()
+  on.codexApp('ann')
+  await on.start()
+  await on.call('account.import', { id: (await on.call('subscriptions')).importable[0].id })
+  const lease = () => on.engine.lease('codex', { model: 'm' })
+  ;(await lease()).done({ kind: 'unauthorized' })
+  await assert.rejects(lease(), leaseCode('needs_login'))
+  const renewed = on.codexApp('ann')
+  const second = await lease()
+  assert.equal(second.accessToken, renewed)
+  second.done({ kind: 'unauthorized' })
+  await assert.rejects(lease(), leaseCode('needs_login'))
   on.time += 10 * MINUTE + 1
-  assert.equal((await on.used()).lease.accessToken, lease.accessToken)
+  assert.equal((await lease()).accessToken, renewed)
 })
 
 test('a refused token is renewed for an own login, once', async () => {
@@ -512,9 +568,10 @@ test('a request that is called off does not get a lease', async () => {
 })
 
 test('data is private, answers and logs hold no secret, and bad parameters are refused', async () => {
-  const on = await almostOver(mac())
-  on.opencodexGrok('gus')
-  for (const { id } of (await on.call('subscriptions')).importable) await on.call('account.import', { id })
+  const on = mac()
+  on.ownGrok('gus')
+  await almostOver(on)
+  await on.call('subscriptions')
   // Providers can repeat what they were sent.
   on.upstream.override = ({ body, headers }) => new Response(`no: ${body} ${headers.get('authorization')}`, { status: 400 })
   on.time += HOUR

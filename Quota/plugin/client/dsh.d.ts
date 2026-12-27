@@ -10,7 +10,7 @@ declare module '@deepseek-ai/dsh-client-ui-primitives/client' {
     icon?: ReactNode
     ref?: Ref<HTMLButtonElement>
   } & ButtonHTMLAttributes<HTMLButtonElement>>
-  export const Switch: ComponentType<{ checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }>
+  export const Switch: ComponentType<{ checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; describedBy?: string | undefined }>
   export const Tag: ComponentType<{
     tone?: 'outline' | 'solid' | 'neutral' | 'quiet' | 'success' | 'info' | 'warning' | 'danger'; className?: string; children?: ReactNode
   }>
@@ -30,6 +30,10 @@ declare module '@deepseek-ai/dsh-client-ui-primitives/client' {
   }): ReactNode
 
   type Icon = ComponentType<{ size?: number; className?: string }>
+  export const IconCheckOutlineRegular: Icon
+  export const IconChevronDownOutlineRegular: Icon
+  export const IconChevronRightOutlineRegular: Icon
+  export const IconChevronUpOutlineRegular: Icon
   export const IconGaugeOutlineRegular: Icon
   export const IconPlusOutlineRegular: Icon
   export const IconRefreshOutlineRegular: Icon

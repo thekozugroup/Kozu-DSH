@@ -102,7 +102,7 @@ class Pool {
     if (id === undefined) throw new LeaseError('limited', 'Every account has been tried.', this.resetsAt ?? null)
     const lease = { model, session, id, outcomes: [] }
     this.leases.push(lease)
-    return { accountId: id, accessToken: `token-${id}`, upstreamAccountId: provider === 'codex' ? `chatgpt-${id}` : null, done: outcome => { lease.outcomes.push(outcome) } }
+    return { accountId: id, accessToken: `token-${id}`, upstreamAccountId: provider === 'codex' ? `chatgpt-${id}` : null, fast: this.fast === true, done: outcome => { lease.outcomes.push(outcome) } }
   }
   get story() {
     return this.leases.map(({ id, outcomes }) => {
@@ -222,7 +222,7 @@ describe('providers and models', () => {
     const grok = await dsh.adapters.get('quota-grok').resolveModel('quota-grok', 'grok-4.7')
     assert.deepEqual([grok.context, grok.reasoning.efforts.map(({ id }) => id), grok.reasoning.defaultEffort], [{ contextWindow: 500000 }, ['low', 'high'], 'high'])
     assert.equal((await dsh.adapters.get('quota-grok').listModels('quota-grok')).length, 1)
-    assert.match(dsh.sent[0].url, /^https:\/\/chatgpt\.com\/backend-api\/codex\/models\?client_version=/)
+    assert.match(dsh.sent[0].url, /^https:\/\/chatgpt\.com\/backend-api\/codex\/models\?client_version=99\.0\.0$/)
     assert.equal(dsh.sent[1].url, 'https://cli-chat-proxy.grok.com/v1/models')
     assert.equal(dsh.sent.length, 2)
     assert.deepEqual(dsh.pool.story, ['a ok', 'g ok'])
@@ -250,6 +250,42 @@ describe('providers and models', () => {
 })
 
 describe('requests', () => {
+  test('a faster speed and persistent mode are the same model, asked differently', async () => {
+    const texts = { persistent_instructions: 'Go on.', persistent_turn_budget: { instructions: 'Use the time.', deadline_template: 'Until {{ deadline }}.', budget_seconds: 86400, refresh_interval_seconds: 43200 } }
+    const plain = { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list', supported_reasoning_levels: ['low', 'ultra', 'persistent', 'new'].map(effort => ({ effort })) }
+    const dsh = start({ answers: [json({ models: [{ ...plain, model_messages: texts, service_tiers: [{ id: 'priority', name: 'Fast', description: '2x speed' }] }, { ...plain, slug: 'gpt-6' }] }), hello, hello, hello] })
+    const codex = dsh.adapters.get('quota-codex')
+    const models = await Promise.all((await codex.listModels('quota-codex')).map(({ id }) => codex.resolveModel('quota-codex', id)))
+    assert.deepEqual(models.map(({ id, name, reasoning }) => [id, name, reasoning.efforts.map(effort => effort.id)]), [
+      ['gpt-6.3-astra', 'GPT-6.3 Astra', ['low', 'persistent']],
+      ['gpt-6', 'GPT-6.3 Astra', ['low']],
+    ])
+    dsh.pool.fast = true
+    await dsh.ask({ model: 'gpt-6.3-astra', system: 'Be kind.', reasoningEffort: 'persistent' })
+    const { body } = dsh.sent[1]
+    assert.deepEqual([body.model, body.service_tier, body.reasoning.effort], ['gpt-6.3-astra', 'priority', 'disabled'])
+    const told = body.input.filter(({ role }) => role === 'developer').map(({ content }) => content[0].text)
+    assert.deepEqual(told.slice(0, 2), ['Be kind.', '<persistent_mode>\nGo on.\n</persistent_mode>'])
+    assert.match(told[2], /^Use the time\.\n\nUntil \d{4}-\d\d-\d\dT(00|12):00:00\.000Z\.$/)
+    await dsh.ask({ model: 'gpt-6' })
+    assert.equal(dsh.sent[2].body.service_tier, undefined, 'this model has one speed')
+    dsh.pool.fast = false
+    await dsh.ask({ model: 'gpt-6.3-astra' })
+    assert.equal(dsh.sent[3].body.service_tier, undefined)
+  })
+
+  test('the fast variant of a Grok model is that model at a higher speed', async () => {
+    const dsh = start({ pool: new Pool({ grok: ['g'] }), answers: [json({ data: [
+      { id: 'grok-4.7', name: 'Grok 4.7' }, { id: 'grok-4.7-build-fast', name: 'Grok 4.7 Fast', description: '2x the price.' }, { id: 'grok-5-fast', name: 'Grok 5 Fast' },
+    ] }), hello, hello] })
+    assert.deepEqual((await dsh.adapters.get('quota-grok').listModels('quota-grok')).map(({ id }) => id), ['grok-4.7', 'grok-5-fast'])
+    await dsh.ask({ model: 'grok-4.7' }, 'quota-grok')
+    dsh.pool.fast = true
+    await dsh.ask({ model: 'grok-4.7' }, 'quota-grok')
+    assert.deepEqual(dsh.sent.slice(1).map(({ body }) => body.model), ['grok-4.7', 'grok-4.7-build-fast'])
+    assert.deepEqual(dsh.records.map(({ model }) => model), ['grok-4.7', 'grok-4.7'])
+  })
+
   test('Codex gets the request it expects', async () => {
     const dsh = start({ answers: [hello] })
     await dsh.ask({ system: 'Be kind.', reasoningEffort: 'low', maxTokens: 100, temperature: 1, sessionId: 'session 1', tools: [tool('look')] })
@@ -629,7 +665,7 @@ describe('the pool', () => {
     const version = { a: 0, b: 0 }
     const logins = { access: async ({ id }) => ({ access: `token-${id}${version[id]}`, upstream: `chatgpt-${id}`, plan: null }), refuse: access => { version[access.slice(6, -1)] += 1 } }
     const io = { now: Date.now, fetch: async () => { throw new TypeError('no usage here') } }
-    const pool = new RealPool(io, logins, () => accounts, () => {})
+    const pool = new RealPool(io, logins, () => accounts, () => 'soonest', { of: () => ({ account: null, fast: false }), keep: () => {} }, () => {})
     const dsh = start({ pool, answers: [usageLimit(), hello, hello, json({}, 401), hello, usageLimit(3600)] })
     const ask = () => dsh.ask({ sessionId: 'one' })
     const sentTo = () => dsh.sent.map(({ headers }) => headers.authorization.slice('Bearer token-'.length))

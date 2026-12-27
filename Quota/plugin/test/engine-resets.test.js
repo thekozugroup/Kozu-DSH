@@ -9,7 +9,7 @@ const credit = (id, expires) => ({ id, status: 'available', reset_type: 'codex_r
 /** One followed Codex account with 90% of its week used and two resets. */
 async function ready({ used = 90, windows, ends = 20 * DAY, lasts } = {}) {
   const on = new Mac(engineFile)
-  on.opencodexCodex('ann', { lasts })
+  on.codexApp('ann', { lasts })
   on.setUsage = (...list) => on.upstream.usage.set('acct-ann/ann', codexUsage(on.time, list))
   on.setUsage(...windows ?? [[WEEK, used, 3 * DAY], [FIVE_HOURS, 10, HOUR]])
   on.upstream.credits.set('acct-ann/ann', [credit('credit-1', on.time + ends), credit('credit-2', on.time + ends)])
@@ -198,7 +198,7 @@ test('signing out between the two steps spends nothing and leaves nothing unclea
   on.time += 40_000
   await assert.rejects(on.call('reset.use', { ticket }), code('needs_login'))
   assert.equal(on.sent().length, 0)
-  on.opencodexCodex('ann')
+  on.codexApp('ann')
   assert.equal((await on.ann(true)).resets[0].blocked, null)
 })
 
@@ -210,12 +210,11 @@ test('Grok resets, and an answer without a clear status is unclear', async () =>
     [() => new Response(Buffer.alloc(0)), use => assert.rejects(use(), code('reset_uncertain'))],
   ]) {
     const on = new Mac(engineFile)
-    on.opencodexGrok('gus')
+    on.ownGrok('gus')
     on.upstream.usage.set('gus', { config: { creditUsagePercent: 95, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', end: new Date(on.time + DAY).toISOString() } } })
     on.upstream.credits.set('gus', [{ id: 'coupon', end: Math.floor(on.time / 1000) * 1000 + 9 * DAY }])
     await on.start()
-    const [{ id }] = (await on.call('subscriptions')).importable
-    const [reset] = on.account(await on.call('account.import', { id }), 'gus').resets
+    const { id, resets: [reset] } = on.account(await on.call('subscriptions'), 'gus')
     const { ticket } = await on.call('reset.prepare', { accountId: id, resetId: reset.id })
     on.upstream.override = ({ url }) => (url.endsWith('/RedeemReset') ? override() : undefined)
     await check(() => on.call('reset.use', { ticket }))

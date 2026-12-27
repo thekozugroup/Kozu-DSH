@@ -62,6 +62,7 @@ export function context(services) {
     plugins: [],
     logger: { warn: (text) => { ctx.warnings.push(text) } },
     get: name => services[name],
+    provide: (name, value) => { services[name] = value },
     effect: (start) => { disposers.push(start()) },
     on: (name, listener, options) => { ctx.listeners[name] = { listener, options } },
     inject: (names, callback) => { if (names.every(name => ctx[name] != null)) callback(ctx) },

@@ -34,13 +34,13 @@ test('answers find their request, whatever the order', async () => {
 
 test('the core gets the listed environment and nothing else', async () => {
   process.env.SOME_SECRET = 'hidden'
-  process.env.OPENCODEX_HOME = '/somewhere'
+  process.env.SOME_HOME = '/somewhere'
   try {
     make()
     await core.request('usage', {})
   } finally {
     delete process.env.SOME_SECRET
-    delete process.env.OPENCODEX_HOME
+    delete process.env.SOME_HOME
   }
   const env = JSON.parse(journal().split('\n')[0].slice('start '.length))
   assert.equal(env.QUOTA_DATA_DIR, folder)

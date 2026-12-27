@@ -1,5 +1,5 @@
 // DSH's tools in the shape the Responses APIs of OpenAI and xAI accept.
-// Adapted from opencodex (c) 2026 opencodex contributors, MIT: src/adapters/responses-tool-schema.ts, src/adapters/xai-tool-schema.ts.
+// Adapted from a project named in THIRD_PARTY_NOTICES.md.
 import { createHash } from 'node:crypto'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import { fields } from './json'

@@ -1,11 +1,11 @@
 // The subscription engine: Codex and Grok accounts, their quota, and the token for each request.
-import type { Methods, QuotaWindow, SubscriptionAccount, SubscriptionProvider, Subscriptions, UsageRecord } from '../client/types'
+import type { ChatOptions, Methods, PoolRule, QuotaWindow, SubscriptionAccount, SubscriptionProvider, Subscriptions, UsageRecord } from '../client/types'
 import { quotaError } from '../lib/failure.js'
+import { Choices } from './choices'
 import type { Engine } from './contract'
 import { type Account, type Credentials, type Io, realIo, Store } from './io'
-import { asRecord, type Followed, Logins, recordKey } from './logins'
+import { asRecord, Logins, recordKey } from './logins'
 import { applyModels } from './models/index'
-import { move, opencodexRunning } from './opencodex'
 import { Pool } from './pool'
 import { identify, NAMES } from './providers'
 import { Resets } from './resets'
@@ -22,7 +22,7 @@ interface Options {
   /** For tests. */
   io?: Partial<Io>
 }
-type EngineMethod = 'subscriptions' | `account.${string}` | `login.${string}` | `reset.${string}`
+type EngineMethod = 'subscriptions' | `account.${string}` | `pool.${string}` | `chat.${string}` | `login.${string}` | `reset.${string}`
 type Actions = { [M in keyof Methods as M extends EngineMethod ? M : never]: (params: Methods[M]['params']) => Promise<Methods[M]['value']> }
 
 export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced }: Options): { engine: Engine; call(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> } {
@@ -32,7 +32,9 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
   const accounts = () => store.read('accounts')
   const logins = new Logins(io, credentials)
   const resets: Resets = new Resets(io, store, logins, () => pool)
-  const pool = new Pool(io, logins, accounts, (id, credits, askedAt) => resets.settle(id, credits, askedAt))
+  const choices = new Choices(store)
+  const ruleOf = (provider: SubscriptionProvider): PoolRule => store.read('rules').find(entry => entry.provider === provider)?.rule ?? 'soonest'
+  const pool = new Pool(io, logins, accounts, ruleOf, choices, (id, credits, askedAt) => resets.settle(id, credits, askedAt))
 
   /** Changes only what is named: another process may be changing the rest. `added` is for an account that is not there. */
   const change = (id: string, named: Partial<Account>, added?: Account) => {
@@ -50,7 +52,7 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
     const { id, name } = identity
     await credentials.modifyRecord(recordKey(id), async () => {
       cancelled.throwIfAborted() // it may have waited long for its turn
-      return asRecord({ ...tokens, renewedAt: io.now(), moved: null })
+      return asRecord({ ...tokens, renewedAt: io.now() })
     })
     pool.clearLimits(id)
     change(id, { name, from: null }, { id, provider, name, from: null, paused: false })
@@ -70,45 +72,50 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
     const all = accounts()
     await Promise.all(all.map(account => pool.poll(account, force)))
     const followed = logins.followed()
-    const inOpencodex = logins.followed('opencodex')
-    const moved = await logins.movedButHeld(all)
-    const running = moved.length > 0 || all.some(({ from }) => from === 'opencodex') ? await opencodexRunning(io) : null
     const shown = await Promise.all(all.map(async (account): Promise<SubscriptionAccount> => {
-      const { id, provider, name, from, paused } = account
+      const { id, provider, name, from, paused, credits = false } = account
       const snapshot = pool.snapshot(id)
       const isOwn = from === null || await logins.own(id) !== null
       const problem = await logins.access(account).then(() => null, error => error?.code ?? 'internal')
       return {
         id, provider, name, paused,
-        plan: snapshot?.plan ?? followed.get(id)?.plan ?? null,
+        plan: snapshot?.plan ?? (followed?.id === id ? followed.plan : null),
         login: isOwn ? 'own' : 'followed',
-        followedFrom: isOwn ? null : from,
-        move: isOwn || from !== 'opencodex' ? null : { blocked: moveBlocked(inOpencodex.get(id)) ?? running },
         state: problem === 'needs_login' ? 'needsLogin'
           : problem !== null || (snapshot === undefined && pool.trouble(id) !== undefined) ? 'unavailable'
             : pool.limitedUntil(id) > 0 ? 'limited' : 'ready',
         windows: snapshot?.windows.map(window => ({ id: window.id, label: window.label, usedPercent: window.usedPercent, resetsAt: window.resetsAt, stale: pool.isStale(id, window) })) ?? [],
         resets: resets.view(id, problem),
+        credits: { on: credits, available: snapshot?.hasCredits ?? null },
       }
     }))
     return {
       pools: (['codex', 'grok'] as const).map((provider) => {
         const own = shown.filter(account => account.provider === provider)
-        return { provider, name: NAMES[provider], accounts: own, combined: combine(own.filter(({ paused, state }) => !paused && state !== 'needsLogin')) }
+        return { provider, name: NAMES[provider], rule: ruleOf(provider), accounts: own, combined: combine(own.filter(({ paused, state }) => !paused && state !== 'needsLogin')) }
       }),
-      importable: [...followed.values()].filter(({ id }) => !all.some(account => account.id === id))
-        .map(({ id, provider, name }) => ({ id, provider, name, from: inOpencodex.has(id) ? 'opencodex' : 'codex-cli' })),
-      warning: moved.length === 0 || running === null ? null
-        : `${running} It still has ${moved.map(({ name }) => name).join(' and ')}, which you moved to Quota. If both use the same login, you may be signed out everywhere. You can also remove the account in opencodex.`,
+      importable: followed === null || all.some(({ id }) => id === followed.id) ? [] : [{ id: followed.id, provider: 'codex', name: followed.name }],
+    }
+  }
+
+  /** What the model picker offers for a chat. The models tell which of them can be faster. */
+  const chatOptions = ({ provider, model, chat }: Methods['chat.options']['params']): ChatOptions => {
+    known(provider)
+    if (typeof model !== 'string' || typeof chat !== 'string' || chat === '') throw quotaError('invalid', 'model and chat are needed.')
+    const faster = fastOf(provider, model)
+    const active = accounts().filter(account => account.provider === provider && !account.paused)
+    return {
+      fast: faster === undefined ? null : { on: choices.of(provider, chat).fast, description: faster.description ?? null },
+      account: ruleOf(provider) !== 'off' || active.length < 2 ? null : { id: pool.picked(provider, chat)!.id, choices: active.map(({ id, name }) => ({ id, name })) },
     }
   }
 
   const actions: Actions = {
     subscriptions: ({ refresh }) => view(refresh === true),
     'account.import': async ({ id }) => {
-      const login = logins.followed().get(id)
-      if (login === undefined) throw quotaError('invalid', 'This login is no longer on this Mac.')
-      change(id, {}, { id, provider: login.provider, name: login.name, from: logins.followed('opencodex').has(id) ? 'opencodex' : 'codex-cli', paused: false })
+      const login = logins.followed()
+      if (login?.id !== id) throw quotaError('invalid', 'This login is no longer on this Mac.')
+      change(id, {}, { id, provider: 'codex', name: login.name, from: 'codex-cli', paused: false })
       return view()
     },
     'account.pause': async ({ id, paused }) => {
@@ -116,14 +123,9 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
       change(find(id).id, { paused })
       return view()
     },
-    'account.move': async ({ id }) => {
-      const account = find(id)
-      if (await logins.own(id) === null) {
-        if (account.from !== 'opencodex') throw quotaError('invalid', `${account.name} is not followed from opencodex. Sign in here instead.`)
-        await move(io, credentials, logins, account, () => accounts().some(account => account.id === id))
-        pool.clearLimits(id)
-      }
-      change(id, { from: null })
+    'account.credits': async ({ id, on }) => {
+      if (typeof on !== 'boolean') throw quotaError('invalid', 'on must be true or false.')
+      change(find(id).id, { credits: on })
       return view()
     },
     'account.remove': async ({ id }) => {
@@ -134,8 +136,26 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
       pool.changed()
       return view()
     },
+    'pool.rule': async ({ provider, rule }) => {
+      known(provider)
+      if (rule !== 'soonest' && rule !== 'turns' && rule !== 'off') throw quotaError('invalid', 'rule must be soonest, turns or off.')
+      store.update('rules', all => [...all.filter(entry => entry.provider !== provider), { provider, rule }])
+      return view()
+    },
+    'chat.options': async params => chatOptions(params),
+    'chat.fast': async ({ on, ...params }) => {
+      if (typeof on !== 'boolean') throw quotaError('invalid', 'on must be true or false.')
+      chatOptions(params)
+      choices.pick(params.provider, params.chat, { fast: on })
+      return chatOptions(params)
+    },
+    'chat.account': async ({ id, ...params }) => {
+      if (!chatOptions(params).account?.choices.some(choice => choice.id === id)) throw quotaError('invalid', 'This account cannot be picked.')
+      choices.pick(params.provider, params.chat, { account: id })
+      return chatOptions(params)
+    },
     'login.start': async ({ provider }) => {
-      if (provider !== 'codex' && provider !== 'grok') throw quotaError('invalid', 'provider must be codex or grok.')
+      known(provider)
       return signIn.start(provider)
     },
     'login.status': async ({ flowId }) => signIn.status(flowId),
@@ -156,9 +176,12 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
   }, 'dsh-quota: subscriptions')
 
   // The models are a layer above: without them the page still works.
-  void (async () => applyModels(ctx as never, { engine: pool, record }))().catch((error: unknown) => {
+  let fastOf: ReturnType<typeof applyModels> = () => undefined
+  try {
+    fastOf = applyModels(ctx as never, { engine: pool, record })
+  } catch (error) {
     ctx.logger.warn(`Quota's Codex and Grok models are not available: ${error instanceof Error ? error.message : String(error)}`)
-  })
+  }
 
   return {
     engine: pool,
@@ -171,9 +194,8 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
   }
 }
 
-function moveBlocked(held: Followed | undefined): string | null {
-  if (held === undefined) return 'opencodex no longer has this login. Sign in here instead.'
-  return held.borrowed ? 'opencodex borrows this login from another app. Sign in here instead.' : null
+function known(provider: unknown): asserts provider is SubscriptionProvider {
+  if (provider !== 'codex' && provider !== 'grok') throw quotaError('invalid', 'provider must be codex or grok.')
 }
 
 /** Every account counts the same: the providers do not say how large each plan is. */

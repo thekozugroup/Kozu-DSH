@@ -119,6 +119,34 @@
   background: var(--dsw-alias-settings-card-fill);
 }
 
+/* The accounts of a pool, at most three side by side */
+.kq-accounts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(260px, (100% - 24px) / 3)), 1fr));
+  gap: 12px;
+}
+
+.kq-accounts[hidden] {
+  display: none;
+}
+
+.kq-accounts .kq-card {
+  min-width: 0;
+}
+
+.kq-accounts .kq-row {
+  padding: 12px 0;
+}
+
+.kq-accounts .kq-row-text {
+  flex-basis: 120px;
+}
+
+.kq-expand {
+  width: 28px;
+  padding: 0;
+}
+
 .kq-row {
   display: flex;
   flex-direction: column;
@@ -534,4 +562,88 @@
   .kq-content {
     --kq-inset: 20px;
   }
+}
+
+/* Entries of DSH's model menu, with the sizes of its own rows. */
+.kq-entry {
+  position: relative;
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.kq-entry:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.kq-entry:focus-visible {
+  outline: none;
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  .kq-entry:not(:disabled):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.kq-entry-value,
+.kq-entry-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kq-entry-value {
+  color: var(--dsw-alias-label-tertiary);
+  text-align: end;
+}
+
+.kq-entry-chevron {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.kq-entry-switch {
+  gap: 16px;
+  padding-block: 4px;
+}
+
+.kq-entry small {
+  display: block;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* The switch takes clicks on the whole row. */
+.kq-entry-switch [role='switch'] {
+  position: static;
+  flex: none;
+}
+
+.kq-entry-switch [role='switch']::after {
+  position: absolute;
+  border-radius: var(--dsw-radius-md);
+  content: '';
+  inset: 0;
 }
