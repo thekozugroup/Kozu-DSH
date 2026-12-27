@@ -20,7 +20,7 @@ The package has two parts: the plugin for the main Mac, and `dsh-remote`, a smal
 ## Install
 
 1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.1.0.tgz`.
-2. In DSH, open **Plugins**, **Add plugin**. Enter the full path of that file, then choose **Install** and **Enable now**.
+2. In DSH, open **Plugins**, **Add plugin**. Enter the full path of that file, then choose **Install** and **Enable now**. Leave the file where it is: DSH reads it again when it repairs its plugins, for example after another one failed to install.
 3. Open **Settings**, **Devices**, **Add device**, and copy the command.
 4. Run it in Terminal on the other Mac.
 5. Back in DSH, pick an icon.
