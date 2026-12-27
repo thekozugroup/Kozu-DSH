@@ -1,0 +1,96 @@
+{
+  "apis": [
+    {
+      "id": "openai-main",
+      "name": "OpenAI main",
+      "kind": "openai-responses",
+      "baseUrl": "https://api.openai.com/v1",
+      "models": [
+        {
+          "id": "gpt-example-large",
+          "name": "gpt-example-large"
+        }
+      ],
+      "hasKey": true,
+      "spentThisMonth": {
+        "usd": 41.27,
+        "partial": false
+      },
+      "monthlyLimitUsd": 50,
+      "blocked": null
+    },
+    {
+      "id": "openai-second",
+      "name": "OpenAI second",
+      "kind": "openai-responses",
+      "baseUrl": "https://api.openai.com/v1",
+      "models": [
+        {
+          "id": "gpt-example-large",
+          "name": "gpt-example-large"
+        }
+      ],
+      "hasKey": true,
+      "spentThisMonth": {
+        "usd": 20.1,
+        "partial": true
+      },
+      "monthlyLimitUsd": 20,
+      "blocked": "limit"
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "kind": "anthropic-messages",
+      "baseUrl": "https://api.anthropic.com",
+      "models": [
+        {
+          "id": "claude-example",
+          "name": "claude-example"
+        }
+      ],
+      "hasKey": true,
+      "spentThisMonth": {
+        "usd": 0,
+        "partial": false
+      },
+      "monthlyLimitUsd": null,
+      "blocked": null
+    },
+    {
+      "id": "example",
+      "name": "Example",
+      "kind": "openai-completions",
+      "baseUrl": "https://api.example.com/v1",
+      "models": [
+        {
+          "id": "example-chat",
+          "name": "example-chat"
+        }
+      ],
+      "hasKey": true,
+      "spentThisMonth": null,
+      "monthlyLimitUsd": null,
+      "blocked": null
+    }
+  ],
+  "monthStartsAt": 1796112000000,
+  "importable": [
+    {
+      "id": "k1",
+      "name": "OpenAI spare",
+      "masked": "sk-e****0009",
+      "kind": "openai-responses",
+      "from": "opencodex",
+      "baseUrl": "https://api.openai.com/v1"
+    },
+    {
+      "id": "k2",
+      "name": "workstation",
+      "masked": null,
+      "baseUrl": "http://workstation:8080/v1",
+      "kind": "openai-completions",
+      "from": "opencodex"
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+/** The Quota page: a title, three tabs, and the tab that is open. */
+import { useRef, useState } from 'react'
+import { Button, IconRefreshOutlineRegular, SegmentedTabs, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Apis } from './Apis.tsx'
+import type { Translate } from './locales.ts'
+import { Overview } from './Overview.tsx'
+import { refreshShown, type Call, type Sources } from './state.ts'
+import { Subscriptions } from './Subscriptions.tsx'
+import type { Range } from './types.ts'
+
+const TABS = ['overview', 'subscriptions', 'apis'] as const
+type Tab = typeof TABS[number]
+
+export function Page({ t, call, sources }: { t: Translate; call: Call; sources: Sources }) {
+  const [tab, setTab] = useState<Tab>('overview')
+  const [range, setRange] = useState<Range>('7d')
+  const [refreshing, setRefreshing] = useState(false)
+  const slots = useRef(new Map<string, number>())
+  const refresh = async () => {
+    setRefreshing(true)
+    await refreshShown(sources, true)
+    setRefreshing(false)
+  }
+  const item = (value: Tab) => ({ value, label: t(value), id: `kq-tab-${value}`, panelId: `kq-panel-${value}` })
+  return (
+    <div className="kq-page">
+      <div className="kq-scroll">
+        <div className="kq-content">
+          <header className="kq-heading" data-window-drag>
+            <h1>{t('title')}</h1>
+            <Button variant="outline" size="sm" className="kq-refresh" disabled={refreshing} aria-busy={refreshing} onClick={() => { void refresh() }}
+              icon={refreshing ? <StateDot state="ongoing" size={13} /> : <IconRefreshOutlineRegular size={13} />}>
+              {t('refresh')}
+            </Button>
+          </header>
+          <SegmentedTabs size="sm" items={[item('overview'), item('subscriptions'), item('apis')]} value={tab} onChange={setTab} label={t('tabs')} className="kq-tabs" />
+          <div className="kq-panel" role="tabpanel" id={`kq-panel-${tab}`} aria-labelledby={`kq-tab-${tab}`}>
+            {tab === 'overview' && <Overview t={t} sources={sources} range={range} onRange={setRange} slots={slots.current} />}
+            {tab === 'subscriptions' && <Subscriptions t={t} call={call} source={sources.subscriptions} />}
+            {tab === 'apis' && <Apis t={t} call={call} source={sources.apis} />}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

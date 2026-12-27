@@ -1,0 +1,537 @@
+/*
+ * Sizes, radii and type follow DSH's own pages: the page frame is the Plugins
+ * page, cards and rows are Settings, fields and the inline
+ * editor are Settings > Models. Only DSH's tokens are used for colour.
+ */
+.kq-page {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+}
+
+.kq-scroll {
+  --dsh-scrollbar-width: 9px;
+  --dsh-scrollbar-thumb-border: 2px;
+
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.kq-content {
+  --kq-inset: clamp(24px, 4vw, 48px);
+
+  box-sizing: border-box;
+  max-width: calc(960px + 2 * var(--kq-inset));
+  margin: 0 auto;
+  padding: 0 var(--kq-inset) 48px;
+}
+
+.kq-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding-top: 28px;
+}
+
+[data-platform='darwin'] .kq-heading {
+  padding-top: calc(28px + var(--dsh-frame-top-clearance, 0px));
+}
+
+.kq-heading h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 28px;
+}
+
+.kq-refresh {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--dsw-radius-md);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.kq-tabs {
+  width: fit-content;
+  min-width: 240px;
+  max-width: 100%;
+  margin-bottom: 32px;
+}
+
+.kq-panel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.kq-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kq-group-head {
+  display: flex;
+  min-height: 28px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kq-group-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.kq-block h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.kq-block {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Cards and rows, as in Settings */
+
+.kq-card {
+  padding: 0 16px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+}
+
+.kq-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 0;
+}
+
+.kq-row + .kq-row {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.kq-row-line {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.kq-row-text {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kq-row-title {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 22px;
+  user-select: text;
+}
+
+.kq-row-title strong {
+  font-weight: 500;
+}
+
+.kq-hint,
+.kq-error {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.kq-hint {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.kq-error {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.kq-value {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  user-select: text;
+}
+
+.kq-figure {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 24px;
+  user-select: text;
+}
+
+.kq-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.kq-tools .kq-value {
+  margin-right: 8px;
+}
+
+.kq-tools .kq-value:last-child {
+  margin-right: 0;
+}
+
+/* The bar of DSH's context meter */
+
+.kq-meter {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.kq-meter span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--dsw-alias-chart-messages);
+}
+
+.kq-meter[data-level='warning'] span {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.kq-meter[data-level='critical'] span,
+.kq-meter[data-level='full'] span {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+/* Notices and states */
+
+.kq-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 0.5px solid transparent;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-specific-sidebar-fill);
+}
+
+.kq-notice p {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  user-select: text;
+}
+
+.kq-notice-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.kq-notice[data-alert] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+
+.kq-notice[data-alert] .kq-notice-icon {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.kq-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.kq-empty {
+  margin: 0;
+}
+
+.kq-status,
+.kq-empty {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* Tables, as in DSH's usage statistics */
+
+.kq-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+
+.kq-table th,
+.kq-table td {
+  padding: 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  text-align: right;
+  vertical-align: top;
+}
+
+.kq-table thead th {
+  padding-block: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 500;
+}
+
+.kq-table tbody th {
+  overflow-wrap: anywhere;
+  font-weight: 400;
+}
+
+.kq-table tr > :first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.kq-table tr > :last-child {
+  padding-right: 0;
+}
+
+.kq-table small {
+  display: block;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: inherit;
+}
+
+/* Daily tokens */
+
+.kq-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.kq-chart:focus {
+  outline: none;
+}
+
+.kq-chart:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 4px;
+}
+
+.kq-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.kq-legend-day {
+  min-width: 80px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.kq-legend b {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.kq-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+
+.kq-chart [data-slot='0'] {
+  background: var(--dsw-alias-chart-messages);
+}
+
+.kq-chart [data-slot='1'] {
+  background: var(--dsw-static-amber-600);
+}
+
+.kq-chart [data-slot='2'] {
+  background: var(--dsw-static-violet-600);
+}
+
+.kq-chart [data-slot='3'] {
+  background: var(--dsw-alias-chart-system);
+}
+
+.kq-plot {
+  position: relative;
+  height: 160px;
+  margin: 8px 44px 24px 0;
+}
+
+.kq-tick {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.kq-tick span {
+  position: absolute;
+  left: calc(100% + 8px);
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+  transform: translateY(-50%);
+}
+
+.kq-columns {
+  position: absolute;
+  display: flex;
+  inset: 0;
+}
+
+/* The whole column answers the pointer, not only the bar in it. */
+.kq-column {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.kq-column[data-picked] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.kq-bar {
+  display: flex;
+  width: min(24px, 64%);
+  flex-direction: column-reverse;
+  gap: 2px;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-xs) var(--dsw-radius-xs) 0 0;
+}
+
+.kq-bar span {
+  min-height: 1px;
+  flex: 1 1 0;
+}
+
+.kq-day {
+  position: absolute;
+  top: calc(100% + 6px);
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+}
+
+/* Fields, as in Settings > Models */
+
+.kq-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kq-field label {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.kq-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.kq-input:focus {
+  border-color: var(--dsw-alias-state-business-primary);
+  outline: none;
+}
+
+.kq-input[aria-invalid='true'] {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.kq-input:disabled {
+  opacity: 0.6;
+}
+
+.kq-input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.kq-dialog {
+  width: min(440px, 100%);
+}
+
+.kq-dialog-extra {
+  margin-right: auto;
+}
+
+.kq-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.kq-form p {
+  margin: 0;
+}
+
+@media (max-width: 767px) {
+  .kq-content {
+    --kq-inset: 20px;
+  }
+}

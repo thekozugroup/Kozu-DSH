@@ -1,0 +1,122 @@
+{
+  "pools": [
+    {
+      "provider": "codex",
+      "name": "Codex",
+      "accounts": [
+        {
+          "id": "a1",
+          "provider": "codex",
+          "name": "Personal",
+          "plan": "Pro",
+          "login": "followed",
+          "followedFrom": "codex-cli",
+          "state": "ready",
+          "paused": false,
+          "windows": [
+            {
+              "id": "weekly",
+              "label": "Weekly",
+              "usedPercent": 82,
+              "resetsAt": 1798473600000,
+              "stale": false
+            }
+          ],
+          "resets": [
+            {
+              "id": "r1",
+              "title": "Weekly reset",
+              "expiresAt": 1799078400000,
+              "blocked": null
+            }
+          ],
+          "move": null
+        },
+        {
+          "id": "a2",
+          "provider": "codex",
+          "name": "Work",
+          "plan": "Pro",
+          "login": "own",
+          "followedFrom": null,
+          "state": "ready",
+          "paused": false,
+          "windows": [
+            {
+              "id": "weekly",
+              "label": "Weekly",
+              "usedPercent": 12,
+              "resetsAt": 1798732800000,
+              "stale": false
+            }
+          ],
+          "resets": [
+            {
+              "id": "r2",
+              "title": "Weekly reset",
+              "expiresAt": 1800028800000,
+              "blocked": "Only 12% of this limit is used."
+            }
+          ],
+          "move": null
+        }
+      ],
+      "combined": [
+        {
+          "id": "weekly",
+          "label": "Weekly",
+          "usedPercent": 47,
+          "resetsAt": 1798473600000,
+          "stale": false
+        }
+      ]
+    },
+    {
+      "provider": "grok",
+      "name": "Grok",
+      "accounts": [
+        {
+          "id": "a3",
+          "provider": "grok",
+          "name": "Grok",
+          "plan": null,
+          "login": "followed",
+          "followedFrom": "opencodex",
+          "state": "ready",
+          "paused": false,
+          "windows": [
+            {
+              "id": "weekly",
+              "label": "Weekly",
+              "usedPercent": 50,
+              "resetsAt": null,
+              "stale": true
+            }
+          ],
+          "resets": null,
+          "move": {
+            "blocked": "Stop opencodex first."
+          }
+        }
+      ],
+      "combined": [
+        {
+          "id": "weekly",
+          "label": "Weekly",
+          "usedPercent": 50,
+          "resetsAt": null,
+          "stale": true
+        }
+      ]
+    }
+  ],
+  "importable": [
+    {
+      "id": "i1",
+      "provider": "codex",
+      "name": "spare@example.com",
+      "from": "opencodex"
+    }
+  ],
+  "warning": null
+}

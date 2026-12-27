@@ -1,0 +1,164 @@
+{
+  "range": "7d",
+  "billed": {
+    "usd": 41.27,
+    "partial": true
+  },
+  "planValue": {
+    "usd": 188.4,
+    "partial": true
+  },
+  "sources": [
+    {
+      "id": "codex",
+      "name": "Codex",
+      "kind": "subscription",
+      "requests": 900,
+      "totalTokens": 7000000,
+      "cost": {
+        "usd": 188.4,
+        "partial": true
+      }
+    },
+    {
+      "id": "api:openai-main",
+      "name": "OpenAI main",
+      "kind": "api",
+      "requests": 210,
+      "totalTokens": 1800000,
+      "cost": {
+        "usd": 41.27,
+        "partial": false
+      }
+    },
+    {
+      "id": "api:workstation",
+      "name": "workstation",
+      "kind": "other",
+      "requests": 90,
+      "totalTokens": 600000,
+      "cost": null
+    },
+    {
+      "id": "api:example",
+      "name": "Example",
+      "kind": "api",
+      "requests": 40,
+      "totalTokens": 110000,
+      "cost": null
+    }
+  ],
+  "models": [
+    {
+      "source": "codex",
+      "model": "gpt-example-large",
+      "requests": 900,
+      "totalTokens": 7000000,
+      "cost": {
+        "usd": 188.4,
+        "partial": true
+      }
+    },
+    {
+      "source": "api:example",
+      "model": "example-chat",
+      "requests": 40,
+      "totalTokens": 110000,
+      "cost": null
+    }
+  ],
+  "days": [
+    {
+      "date": "2026-12-20",
+      "sources": [
+        {
+          "id": "codex",
+          "totalTokens": 800000
+        },
+        {
+          "id": "api:openai-main",
+          "totalTokens": 180000
+        }
+      ]
+    },
+    {
+      "date": "2026-12-21",
+      "sources": [
+        {
+          "id": "codex",
+          "totalTokens": 840000
+        },
+        {
+          "id": "api:openai-main",
+          "totalTokens": 189000
+        }
+      ]
+    },
+    {
+      "date": "2026-12-22",
+      "sources": [
+        {
+          "id": "codex",
+          "totalTokens": 880000
+        },
+        {
+          "id": "api:openai-main",
+          "totalTokens": 198000
+        }
+      ]
+    },
+    {
+      "date": "2026-12-23",
+      "sources": [
+        {
+          "id": "codex",
+          "totalTokens": 920000
+        },
+        {
+          "id": "api:openai-main",
+          "totalTokens": 207000
+        }
+      ]
+    },
+    {
+      "date": "2026-12-24",
+      "sources": [
+        {
+          "id": "codex",
+          "totalTokens": 960000
+        },
+        {
+          "id": "api:openai-main",
+          "totalTokens": 216000
+        }
+      ]
+    },
+    {
+      "date": "2026-12-25",
+      "sources": [
+        {
+          "id": "codex",
+          "totalTokens": 1000000
+        },
+        {
+          "id": "api:openai-main",
+          "totalTokens": 225000
+        }
+      ]
+    },
+    {
+      "date": "2026-12-26",
+      "sources": [
+        {
+          "id": "codex",
+          "totalTokens": 1040000
+        },
+        {
+          "id": "api:openai-main",
+          "totalTokens": 234000
+        }
+      ]
+    }
+  ],
+  "trackingSince": 1797800000000
+}
