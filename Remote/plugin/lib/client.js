@@ -677,14 +677,17 @@ window.__ModuleLoader__.load({
         if (guest !== undefined) stop()
         follow((await setUp({ address }))?.invitation)
       }
+      // The one that had the keyboard goes with each step.
+      const box = useRef(null)
+      useEffect(() => { keepFocus(box) }, [guest?.invitation, guest?.question?.id, failure])
       if (guest !== undefined && failure === undefined) {
-        return h('div', { className: 'kdr-body' },
+        const cancel = h(Button, { type: 'button', variant: 'outline', onClick: stop }, t('sshStop'))
+        return h('div', { ref: box, tabIndex: -1, className: 'kdr-body' },
           h('p', null, t('sshGoing', { name: guest.name })),
           h('p', { className: 'kdr-hint kdr-state', role: 'status' }, h(StateDot, { state: 'ongoing' }), h('span', null, guest.step ?? t('sshConnecting'))),
-          guest.question !== undefined && h(Question, { key: guest.question.id, guest, request, t }),
-          h('div', { className: 'kdr-foot' }, h(Button, { variant: 'outline', onClick: stop }, t('sshStop'))))
+          guest.question === undefined ? h('div', { className: 'kdr-foot' }, cancel) : h(Question, { key: guest.question.id, guest, request, cancel, t }))
       }
-      return h('form', { className: 'kdr-body', onSubmit: start },
+      return h('form', { ref: box, tabIndex: -1, className: 'kdr-body', onSubmit: start },
         h('p', null, t('sshBody', { computer })),
         h('div', { className: 'kdr-field' },
           h('label', { htmlFor: field }, t('sshAddress')),
@@ -698,7 +701,7 @@ window.__ModuleLoader__.load({
     }
 
     /** What ssh asks: whether to trust a new device, or for a password. */
-    function Question({ guest, request, t }) {
+    function Question({ guest, request, cancel, t }) {
       const { id, text, confirm } = guest.question
       // There are others that only want a yes, for example about a key in the agent.
       const isNew = text.includes('authenticity of host')
@@ -711,12 +714,12 @@ window.__ModuleLoader__.load({
       }
       return h('form', { className: 'kdr-field', onSubmit: send },
         confirm
-          ? h(Fragment, null, isNew && h('p', null, t('sshTrust')), h('pre', { className: 'kdr-command', tabIndex: 0 }, text))
+          ? h(Fragment, null, isNew && h('p', null, t('sshTrust')), h('pre', { className: 'kdr-command kdr-asked', tabIndex: 0 }, text))
           : h(Fragment, null, h('label', { htmlFor: field }, text),
               h(Input, { id: field, className: 'kdr-wide', type: 'password', value: answer, autoFocus: true, autoComplete: 'off', onChange: (event) => { setAnswer(event.target.value) } }),
               h('p', { className: 'kdr-hint' }, t('sshSecret'))),
         h(Problem, { error: state.error }),
-        h('div', { className: 'kdr-foot' }, h(Button, { type: 'submit', variant: 'primary', disabled: state.busy }, t(isNew ? 'sshTrustConfirm' : 'sshContinue'))))
+        h('div', { className: 'kdr-foot' }, cancel, h(Button, { type: 'submit', variant: 'primary', disabled: state.busy }, t(isNew ? 'sshTrustConfirm' : 'sshContinue'))))
     }
 
     /** Waits for the device that follows its command, or gets its code. */
@@ -1153,7 +1156,7 @@ body:has(.kdr-said[data-instead]) > [role="alert"]:not(:has(.kdr-said)) { displa
 .kdr-danger { background: var(--dsw-alias-state-error-primary); }
 .kdr-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 88%, black); }
 
-.kdr-body { display: flex; flex-direction: column; gap: 12px; margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
+.kdr-body { display: flex; flex-direction: column; gap: 12px; margin: 0; outline: none; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
 .kdr-dialog { width: min(480px, 100%); }
 .kdr-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .kdr-field { display: flex; flex-direction: column; gap: 6px; margin: 0; }
@@ -1165,6 +1168,7 @@ body:has(.kdr-said[data-instead]) > [role="alert"]:not(:has(.kdr-said)) { displa
 .kdr-copy, .kdr-connect { flex: none; }
 .kdr-connect { height: 32px; }
 .kdr-command { box-sizing: border-box; max-height: 96px; margin: 0; padding: 10px 12px; overflow: auto; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); font-family: var(--ds-font-family-code, ui-monospace, Menlo, monospace); font-size: 11px; line-height: 17px; white-space: pre-wrap; word-break: break-all; user-select: all; }
+.kdr-asked { max-height: 180px; word-break: normal; overflow-wrap: anywhere; user-select: text; }
 .kdr-options { display: flex; flex-direction: column; gap: 2px; max-height: min(320px, 40vh); margin: 0 -8px; padding: 1px; overflow-y: auto; }
 .kdr-option { display: flex; flex: none; align-items: center; gap: 10px; width: 100%; padding: 8px; border: none; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 20px; text-align: left; cursor: pointer; }
 .kdr-option > svg { flex: none; color: var(--dsw-alias-label-secondary); }

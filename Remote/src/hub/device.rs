@@ -214,7 +214,7 @@ impl Device {
             let name = self.record().info.name;
             let is_older = failure.details.get("protocol").and_then(serde_json::Value::as_u64).is_some_and(|theirs| theirs < PROTOCOL.into());
             failure.message = if is_older {
-                format!("dsh-remote on {name} is too old for this Mac. Run a new command from \"Add device\" there")
+                format!("dsh-remote on {name} is too old for this Mac. Set it up again with \"Add device\"")
             } else {
                 format!("dsh-remote on {name} is newer than on this Mac. Update the plugin on this Mac")
             };

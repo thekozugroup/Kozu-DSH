@@ -79,6 +79,7 @@ impl Service {
                 if !self.outlives_logins() {
                     let _ = run("loginctl", &["enable-linger", &user()]).or_else(|_| run("sudo", &["-n", "loginctl", "enable-linger", &user()]));
                 }
+                wait_for_systemd()?;
                 systemctl(&["daemon-reload"])?;
                 systemctl(&["enable", UNIT])?;
                 systemctl(&["restart", UNIT]).context("cannot start the service").map(drop)
@@ -92,7 +93,7 @@ impl Service {
     pub fn outlives_logins(&self) -> bool {
         match self.manager {
             Manager::Launchd { .. } => true,
-            Manager::Systemd => !run("loginctl", &["show-user", &user(), "--property=Linger", "--value"]).is_ok_and(|answer| answer.trim() == "no"),
+            Manager::Systemd => run("loginctl", &["show-user", &user(), "--property=Linger", "--value"]).is_ok_and(|answer| answer.trim() == "yes"),
         }
     }
 
@@ -144,6 +145,19 @@ impl Service {
         }
         Ok(())
     }
+}
+
+/// The systemd of a user who may linger since a moment ago is still on its way.
+/// Some systems start none at a login over SSH.
+fn wait_for_systemd() -> Result<()> {
+    let socket = PathBuf::from(format!("/run/user/{}/systemd/private", user()));
+    for _ in 0..40 {
+        if socket.exists() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    bail!("systemd does not run for this account. Enter this on the device, and try again: sudo loginctl enable-linger {}", user())
 }
 
 /// What a person has to do on this device so that it works, or keeps working.
@@ -251,11 +265,12 @@ fn plist(program: &Path, logs: &Path, state: Option<&str>) -> String {
 
 /// The same for systemd, which keeps what the service prints in its journal.
 fn unit(program: &Path, state: Option<&str>) -> String {
-    // `%` and `$` stand for other things in a unit.
+    // `%` stands for other things in a unit.
     let text = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
     let environment = state.map_or_else(String::new, |state| format!("Environment={}\n", text(&format!("{HOME_ENV}={state}"))));
     // mixed: threads are saved while the commands they run are still there.
-    // continue: a build that takes too much memory must not end all the others.
+    // continue, avoid: a build that takes too much memory must not end all the
+    // others.
     format!(
         "[Unit]\n\
          Description=dsh-remote: DeepSeek Harness for another computer\n\
@@ -269,11 +284,12 @@ fn unit(program: &Path, state: Option<&str>) -> String {
          KillMode=mixed\n\
          TimeoutStopSec=25\n\
          OOMPolicy=continue\n\
-         LimitNOFILE=65536\n\
+         ManagedOOMPreference=avoid\n\
+         LimitNOFILE=65536:524288\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
-        text(&program.to_string_lossy()).replace('$', "$$"),
+        text(&program.to_string_lossy()),
     )
 }
 
@@ -297,7 +313,7 @@ mod tests {
     #[test]
     fn a_unit_keeps_odd_paths_whole() {
         let text = unit(Path::new("/home/a \"b\"/100%/$x"), Some("/state 5%"));
-        assert!(text.contains("\nExecStart=\"/home/a \\\"b\\\"/100%%/$$x\" serve\n"), "{text}");
+        assert!(text.contains("\nExecStart=\"/home/a \\\"b\\\"/100%%/$x\" serve\n"), "{text}");
         assert!(text.contains("\nEnvironment=\"DSH_REMOTE_HOME=/state 5%%\"\n"), "{text}");
         assert!(unit(Path::new("/p"), None).contains("serve\nRestart=always\n"));
     }

@@ -2,7 +2,7 @@
   "name": "@kozu/dsh-remote",
   "version": "0.3.0",
   "private": true,
-  "description": "Run workspaces on your other Macs and work with them from this DeepSeek Harness.",
+  "description": "Run workspaces on your other Macs and Linux computers, and work with them from this DeepSeek Harness.",
   "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",

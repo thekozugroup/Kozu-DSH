@@ -1,6 +1,6 @@
 # DSH Remote
 
-A plugin for DeepSeek Harness (DSH). It runs workspaces on your other Macs and shows them in the sidebar of the DSH app on your main Mac, next to the local ones.
+A plugin for DeepSeek Harness (DSH). It runs workspaces on your other Macs and Linux computers and shows them in the sidebar of the DSH app on your main Mac, next to the local ones.
 
 - The agent, its commands and all files are on the device. The main Mac only shows them. It may even be offline while they work, if you let the device keep a copy of your provider keys.
 - Sessions on a device work like local ones: approvals, questions, changes, files, terminals, search, schedules, archive.
@@ -13,8 +13,8 @@ The package has two parts: the plugin for the main Mac, and `dsh-remote`, a smal
 ## Requirements
 
 - **Main Mac:** the DSH app, 0.4.0-rc.1 or a later 0.4 version.
-- **Devices:** a Mac with Apple silicon or an Intel processor. It uses the DSH app if there is one. If not, it asks whether to download DSH's command-line version, about 700 MB from nodejs.org and npmjs.com.
-- **Network:** both Macs in the same network, or in the same tailnet (Tailscale), which works from anywhere.
+- **Devices:** a Mac with Apple silicon or an Intel processor, or a 64-bit Linux computer with systemd and glibc 2.28 or later, such as Ubuntu 20.04, Debian 10, Fedora or Raspberry Pi OS. A device uses the DSH that it has. If it has none, it downloads DSH's command-line version from nodejs.org and npmjs.com, up to 1 GB. Set up from a terminal, it asks first.
+- **Network:** both computers in the same network, or in the same tailnet (Tailscale), which works from anywhere.
 - **To build the package:** Rust with the targets `aarch64-apple-darwin` and `x86_64-apple-darwin`, and npm.
 
 ## Install
@@ -23,11 +23,13 @@ To install the published version, follow the [guide](https://github.com/thekozug
 
 1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.3.0.tgz`.
 2. In DSH, open **Plugins**, **Add plugin**. Enter the full path of that file, then choose **Install** and **Enable now**. Leave the file where it is: DSH reads it again when it repairs its plugins, for example after another one failed to install.
-3. Open **Remote** in the sidebar, choose **Add device**, and copy the command.
-4. Run it in Terminal on the other Mac.
-5. Back in DSH, pick an icon.
+3. Open **Remote** in the sidebar, choose **Add device**, and enter the SSH address of the other computer, for example `name@192.168.1.20`. A name from your `~/.ssh/config` works too, and so does a whole command like `ssh -p 2222 name@host`.
+4. Choose **Set up**, and answer what SSH asks, for example for the password. It is not saved.
+5. Pick an icon.
 
-The command works once, for 15 minutes. It fetches `dsh-remote` from the main Mac, checks it, puts it into `~/.local/bin`, connects it, and starts it now and at every login.
+A Mac takes SSH once **Remote Login** is on in its System Settings, under **General**, **Sharing**. Without SSH, choose **Use a command instead**, and run that command in a terminal on the other computer. It works once, for 15 minutes.
+
+Either way, the main Mac hands over `dsh-remote`. It goes into `~/.local/bin`, connects, and starts now and at every login.
 
 ## Use
 
@@ -37,7 +39,7 @@ Files that you attach to a session are copied to its device.
 
 You choose models on the main Mac. A new session on a device starts with the model, the agent preset and the teamwork setting that you chose there. Titles, subagents, and tasks that start on a device by themselves follow the main Mac's settings too. If a device has several main Macs, the latest change counts.
 
-### When one of the Macs is away
+### When one of the computers is away
 
 | What happens | Result |
 | --- | --- |
@@ -45,7 +47,7 @@ You choose models on the main Mac. A new session on a device starts with the mod
 | The same, with **Keep working while … is offline** turned on | Threads go on. The device has a copy of your provider keys and reaches the providers by itself. |
 | A thread needs an approval or an answer | It waits for you. |
 | The device is offline | Its workspaces stay in the sidebar and say so. |
-| The device restarted | Its threads go on once somebody has logged in there. If it restarts again within seconds, they wait for a word from you. |
+| The device restarted | Its threads go on once somebody has logged in there, on Linux right away. If it restarts again within seconds, they wait for a word from you. |
 
 A provider that you signed in to, such as a DeepSeek account, and one that another plugin adds, work only inside DSH on the main Mac. Devices use them through there, so sessions with their models always wait while the main Mac is away.
 
@@ -55,7 +57,7 @@ A provider at another private address, such as `192.168.1.50`, is asked through 
 
 When the main Mac cannot help, a device uses such an address itself, if it recognizes a provider there. For that it asks for `/models` or `/v1/models` without a key, and expects a list, or an error 401 or 403 in JSON.
 
-A device stays awake while it is plugged in, and always while a thread works. Closing the lid of a laptop still puts it to sleep.
+A Mac stays awake while it is plugged in, and always while a thread works. Closing the lid of a laptop still puts it to sleep. A Linux computer follows its own settings: turn off that it suspends by itself.
 
 ## On the device
 
@@ -84,13 +86,15 @@ Threads on a device follow these rules, which DSH gives them at the start:
 
 Your own `~/.dsh/AGENTS.md`, `~/.agents/AGENTS.md` and `~/.config/ai-development/maintenance-policy.md` are sent from the main Mac, so the same rules apply there. Changes follow within a minute. A policy that the device has already comes first.
 
-Package downloads of all threads (npm, Cargo, pip and others) share one folder, `~/Library/Caches/dsh-remote`, instead of filling the home folder. Your settings and sign-ins for Cargo and Gradle still apply.
+Package downloads of all threads (npm, Cargo, pip and others) share one folder, `~/Library/Caches/dsh-remote`, or `~/.cache/dsh-remote` on Linux, instead of filling the home folder. Your settings and sign-ins for Cargo and Gradle still apply.
 
-Everything else is in `~/Library/Application Support/dsh-remote`.
+Everything else is in `~/Library/Application Support/dsh-remote`, or `~/.local/state/dsh-remote` on Linux.
 
 ## Security
 
-- A paired main Mac can do everything on the device that you can do there. Pair only your own Macs.
+- A paired main Mac can do everything on the device that you can do there. Pair only your own computers.
+- To set a device up over SSH, the main Mac runs its own `ssh`, with your keys and your `~/.ssh/config`. What you enter goes to `ssh` and nowhere else.
+- A main Mac can replace `dsh-remote` on a device, with a newer version only.
 - The connection is direct, without an account or a server in between. It uses TLS 1.3, and each end accepts only the key it saw while pairing. A code works once, for 15 minutes.
 - A device does not get your provider keys. Its requests go through the main Mac, which adds them. Only **Keep working while … is offline** copies the keys, to a file that only your account can read. Turning it off, or removing the device, deletes them there. A device that is away does so once it connects again or, if you removed it, once you run the command there that DSH shows you.
 - Threads run in DSH's sandbox. They can write to their workspace, to the shared downloads and to the temporary folders of the system. Anything else needs your approval, as usual.
@@ -108,13 +112,22 @@ Everything else is in `~/Library/Application Support/dsh-remote`.
 
 ## Update and remove
 
-To update the main Mac, uninstall the plugin in DSH, then install the new package. Devices, icons and choices are kept. To update a device, run a new command from **Add device** there. It keeps everything.
+To update the main Mac, choose **Update** in DSH's **Discover**. For a package that you built, uninstall the plugin, then install the new package. Devices, icons and choices are kept.
+
+Devices then update themselves: the main Mac sends each one the new `dsh-remote`, and the device installs it once no session works there. Where that is not possible, for example because the firewall of a Mac would ask on its screen first, the **Remote** page says so. Set such a device up again with **Add device**. It keeps everything.
 
 To remove a device, choose **Remove…** in its menu on the **Remote** page, and run `~/.local/bin/dsh-remote uninstall` on it.
 
 ## Linux
 
-Not tested. The command from **Add device** is for Macs only, so build the program on the device with `cargo build --release`. Run `dsh-remote setup` and enter its code under **Add device**. It installs no service there: keep `dsh-remote serve` running, for example as a systemd user service.
+`dsh-remote` is a service of your account in systemd, `dsh-remote.service`. If something is missing on a Linux computer, the **Remote** page and `dsh-remote doctor` show the command to enter:
+
+- **After you log out.** systemd ends the services of an account with its last login, also one over SSH. Setup allows `dsh-remote` to go on. Where that needs an administrator, enter `sudo loginctl enable-linger` with the number that is shown.
+- **Commands of threads.** DSH confines them with Landlock, which is part of most kernels, or with bubblewrap. Raspberry Pi OS needs the second one: `sudo apt install bubblewrap`.
+
+A firewall on the device has to let the main Mac in, for example with `sudo ufw allow 47800/tcp`.
+
+A Linux without systemd cannot be set up over SSH. Run the command from **Add device** there, and keep `dsh-remote serve` running. Alpine does not work, because DSH needs glibc.
 
 ## Development
 
