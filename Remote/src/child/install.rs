@@ -224,7 +224,7 @@ fn download(address: &str, file: &Path) -> Result<()> {
     let with = |program: &str, options: &[&str]| execute(Command::new(program).args(options).arg(file).arg(address));
     let is_missing = |error: &anyhow::Error| error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound);
     with("curl", &["-fsSL", "--retry", "3", "-o"])
-        .or_else(|error| with("wget", &["-q", "-t", "3", "-O"]).map_err(|other| if is_missing(&other) { error } else { other }))
+        .or_else(|error| with("wget", &["-q", "--no-hsts", "-t", "3", "-T", "30", "-O"]).map_err(|other| if is_missing(&error) { other } else { error }))
 }
 
 fn execute(command: &mut Command) -> Result<()> {

@@ -480,9 +480,12 @@ window.__ModuleLoader__.load({
     /** A device that is being set up over SSH, or could not be. */
     function VisitCard({ guest, request, onOpen, onGone, t }) {
       const [giveUp, state] = useRequest(request, 'giveUp')
-      useEffect(() => onGone, [])
       const { error, question, step } = guest
       const failed = error !== undefined
+      const dismiss = async () => {
+        await giveUp({ invitation: guest.invitation })
+        onGone()
+      }
       return h('li', { className: 'kdr-card' },
         h('div', { className: 'kdr-row' },
           h('div', { className: 'kdr-text' },
@@ -490,7 +493,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'kdr-state' }, h(StateDot, { state: failed ? 'error' : question === undefined ? 'ongoing' : 'warning' }),
                 h('span', null, failed ? t('sshFailed') : question === undefined ? step ?? t('sshConnecting') : t('sshWaits')))),
             h('p', { className: 'kdr-hint' }, error ?? guest.address)),
-          failed && h(Button, { size: 'sm', variant: 'outline', disabled: state.busy, onClick: () => { void giveUp({ invitation: guest.invitation }) } }, t('sshDismiss')),
+          failed && h(Button, { size: 'sm', variant: 'outline', disabled: state.busy, onClick: dismiss }, t('sshDismiss')),
           h(Button, { size: 'sm', variant: 'outline', onClick: onOpen }, t(failed ? 'sshAgain' : 'sshShow'))))
     }
 

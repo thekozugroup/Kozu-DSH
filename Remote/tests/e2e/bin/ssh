@@ -9,9 +9,10 @@ ED25519 key fingerprint is SHA256:abc.
 Are you sure you want to continue connecting (yes/no/[fingerprint])? ") || exit 255
 [ "$known" = yes ] || { echo "Host key verification failed." >&2; exit 255; }
 echo "Warning: Permanently added 'attic' (ED25519) to the list of known hosts." >&2
-# Like a Mac, which does not say that a password was wrong.
+# Like a Mac, which does not say that a password was wrong, with a second factor.
+password() { given=$("$SSH_ASKPASS" "(me@attic) Password: "); "$SSH_ASKPASS" "(me@attic) Code: " >/dev/null; [ "$given" = "open sesame" ]; }
 tries=0
-until [ "$("$SSH_ASKPASS" "(me@attic) Password: ")" = "open sesame" ]; do
+until password; do
   tries=$((tries + 1))
   [ "$tries" -lt 3 ] || { echo "me@attic: Permission denied (password)." >&2; exit 255; }
 done

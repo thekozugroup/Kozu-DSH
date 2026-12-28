@@ -4,6 +4,7 @@
 //! `~/.ssh/config` count as they do in a terminal. What ssh asks, the person at
 //! this computer answers in the app, see [`ask`]. No answer is kept.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -268,7 +269,7 @@ impl Visit {
                 && let Some((file, number)) = place.rsplit_once(':')
             {
                 bail!(
-                    "the SSH key of {}, or of a computer on the way there, is another one than before. If that computer was installed again, delete line {number} of {file}. If not, something else may answer in its place",
+                    "the SSH key of {}, or of a computer on the way there, is another one than before. If that computer was installed again, delete line {number} of {file} and every other line there that begins with the same name. If not, something else may answer in its place",
                     self.destination.target
                 );
             }
@@ -289,7 +290,7 @@ impl Visit {
     /// Pass on what ssh asks, one question after the other. Never returns
     /// unless something is broken.
     async fn pass_on(&self, hub: &Hub, questions: UnixListener) -> Result<String> {
-        let mut last = None;
+        let mut seen = HashSet::new();
         loop {
             let (mut asking, _) = questions.accept().await?;
             let mut asked = Vec::new();
@@ -306,11 +307,12 @@ impl Visit {
             let (sender, answer) = oneshot::channel();
             *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, sender));
             let confirm = kind == "confirm" || text.contains("(yes/no");
-            // Not every kind of login says that an answer was wrong.
-            let is_again = last.replace(text.clone()).as_ref() == Some(&text);
+            // Not every kind of login says that an answer was wrong. There may be
+            // two questions in turn, for a password and for a code.
+            let is_again = !seen.insert(text.clone());
             self.show(hub, |shown| {
                 if is_again && shown.step.is_none() {
-                    shown.step = Some("This is asked again, so the last answer was probably wrong.".to_owned());
+                    shown.step = Some("This is asked again, so an answer was probably wrong.".to_owned());
                 }
                 shown.question = Some(Question { id, text, confirm });
             })

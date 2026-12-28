@@ -274,6 +274,11 @@ fn command(addresses: &[String], kinds: &[(&str, String, &str)], code: &str) -> 
 mod tests {
     use super::*;
 
+    /// Those that this computer has. Few Linux computers have zsh.
+    fn shells() -> impl Iterator<Item = &'static str> {
+        ["/bin/sh", "/bin/zsh", "/bin/bash"].into_iter().filter(|shell| std::path::Path::new(shell).exists())
+    }
+
     fn kinds(digest: &str) -> Vec<(&'static str, String, &'static str)> {
         KINDS.map(|(_, pattern, check)| (pattern, digest.to_owned(), check)).into()
     }
@@ -282,7 +287,7 @@ mod tests {
     fn the_command_is_one_line_a_shell_accepts() {
         let line = command(&["100.64.0.1:5000".into(), "laptop.local:5000".into()], &kinds(&"ab".repeat(32)), "dshi1-abc_DEF");
         assert_eq!(line.lines().count(), 1);
-        for shell in ["/bin/sh", "/bin/zsh", "/bin/bash"] {
+        for shell in shells() {
             let checked = std::process::Command::new(shell).args(["-n", "-c", &line]).output().unwrap();
             assert!(checked.status.success(), "{shell}: {}", String::from_utf8_lossy(&checked.stderr));
         }
@@ -296,7 +301,7 @@ mod tests {
         let source = dir.path().join("source");
         std::fs::write(&source, program).unwrap();
         let line = command(&["127.0.0.1:9".into()], &kinds(&digest), "dshi1-x").replace("curl -fs", &format!("cp {} \"$f\"; true", source.display()));
-        for shell in ["/bin/sh", "/bin/zsh", "/bin/bash"] {
+        for shell in shells() {
             let folder = tempfile::tempdir().unwrap();
             let ran = std::process::Command::new(shell).args(["-c", &line]).env("HOME", folder.path()).output().unwrap();
             let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
@@ -309,7 +314,7 @@ mod tests {
     fn a_program_with_another_digest_never_runs() {
         let dir = tempfile::tempdir().unwrap();
         let line = command(&["127.0.0.1:9".into()], &kinds(&"00".repeat(32)), "dshi1-x").replace("curl -fs", "echo '#!/bin/sh' >\"$f\" ; true");
-        for shell in ["/bin/sh", "/bin/zsh", "/bin/bash"] {
+        for shell in shells() {
             let ran = std::process::Command::new(shell).args(["-c", &line]).env("HOME", dir.path()).output().unwrap();
             assert_eq!(ran.status.code(), Some(1), "{shell}");
             assert!(String::from_utf8_lossy(&ran.stderr).contains("no longer valid"), "{shell}");

@@ -1,6 +1,7 @@
 //! One paired device as the Parent sees it: finds it, stays connected, and
 //! notices when it is gone.
 
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -266,12 +267,11 @@ pub fn known_addresses(mut now: Vec<String>, before: &[String], reached: &str) -
             now.push(address.clone());
         }
     }
-    if let Some(place) = now.iter().position(|address| address == reached)
-        && place >= MAX_ADDRESSES
-    {
-        now.swap(place, MAX_ADDRESSES - 1);
+    while now.len() > MAX_ADDRESSES {
+        // The last one goes, and a name only after all numbers: it stays right for longer.
+        let spare = (0..now.len()).max_by_key(|&at| (now[at] != reached, now[at].parse::<SocketAddr>().is_ok(), at));
+        now.remove(spare.unwrap_or_default());
     }
-    now.truncate(MAX_ADDRESSES);
     now
 }
 
@@ -339,5 +339,7 @@ mod tests {
         assert_eq!(known_addresses(Vec::new(), &list("a b"), "a"), list("a b"));
         assert_eq!(known_addresses(list("1 2 3 4 5 6 7"), &list("8 9"), "2"), list("1 2 3 4 5 6 7 8"));
         assert_eq!(known_addresses(list("1 2 3 4 5 6 7 8 9"), &list("router"), "router"), list("1 2 3 4 5 6 7 router"));
+        let leases = list("10.0.0.1:5 10.0.0.2:5 10.0.0.3:5 10.0.0.4:5 10.0.0.5:5 10.0.0.6:5 10.0.0.7:5 10.0.0.8:5");
+        assert_eq!(known_addresses(leases.clone(), &list("nas:5"), &leases[7]), [&leases[..6], &leases[7..], &list("nas:5")].concat());
     }
 }

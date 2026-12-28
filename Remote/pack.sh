@@ -34,9 +34,17 @@ strip "$program"
 codesign --force --sign - --identifier kozu.dsh-remote "$program"
 
 # These need no library of the computer they run on, so each fits every Linux.
+# Zig compiles the C code in them, and Rust links them: Zig 0.16 and later would
+# put in an allocator of its own, which rarely reuses memory that another thread
+# gave back.
 export ZIG_GLOBAL_CACHE_DIR="$CARGO_TARGET_DIR/zig" CARGO_ZIGBUILD_CACHE_DIR="$CARGO_TARGET_DIR/zigbuild" CARGO_PROFILE_RELEASE_STRIP=symbols
-cargo zigbuild --release --locked --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+rust=$(rustc --print sysroot)
+link="-Clinker=$rust/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-lld -Clinker-flavor=ld.lld -Clink-self-contained=yes"
 for arch in x86_64 aarch64; do
+  # Around a fault in the processor of the Raspberry Pi 3.
+  [ "$arch" = x86_64 ] || link="$link -Clink-arg=--fix-cortex-a53-843419"
+  # The linker of Rust 1.98 does not find its own library without the first variable.
+  DYLD_FALLBACK_LIBRARY_PATH="$rust/lib" RUSTFLAGS="$RUSTFLAGS $link" cargo zigbuild --release --locked --target "$arch-unknown-linux-musl"
   cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/dsh-remote" "$program-linux-$arch"
 done
 

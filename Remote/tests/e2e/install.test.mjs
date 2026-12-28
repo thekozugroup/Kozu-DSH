@@ -143,14 +143,15 @@ test('SSH sets it up again and keeps everything', async () => {
   const refused = await day.setUp('me@attic', ['no'])
   assert.deepEqual([refused.name, refused.address, refused.error], ['attic', 'me@attic', 'Host key verification failed.'])
   await day.laptop.dsh.remote('giveUp', { invitation: refused.invitation })
-  const locked = await day.setUp('me@attic', ['yes', 'a', 'b', 'c'])
+  const locked = await day.setUp('me@attic', ['yes', 'a', '1', 'b', '2', 'c', '3'])
   assert.equal(locked.error, 'me@attic: Permission denied (password).')
   await day.laptop.dsh.remote('giveUp', { invitation: locked.invitation })
 
-  const { asked, device: added, error } = await day.setUp('me@attic', ['yes', 'wrong', 'open sesame'])
+  const { asked, device: added, error } = await day.setUp('me@attic', ['yes', 'wrong', '1', 'open sesame', '2'])
   assert.equal(error, undefined)
   assert.deepEqual(asked.map(([text, confirm, step]) => [text.split('\n').at(-1), confirm, step?.includes('asked again') ?? false]), [
-    ['Are you sure you want to continue connecting (yes/no/[fingerprint])?', true, false], ['(me@attic) Password:', false, false], ['(me@attic) Password:', false, true],
+    ['Are you sure you want to continue connecting (yes/no/[fingerprint])?', true, false],
+    ['(me@attic) Password:', false, false], ['(me@attic) Code:', false, false], ['(me@attic) Password:', false, true], ['(me@attic) Code:', false, true],
   ])
   await online()
   assert.equal(added, id)

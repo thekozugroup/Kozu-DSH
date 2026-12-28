@@ -173,7 +173,7 @@ pub fn advice() -> Vec<String> {
     if cfg!(target_os = "linux") && !can_confine() {
         let install = ["apt", "dnf", "zypper"].into_iter().find(|tool| Path::new("/usr/bin").join(tool).exists());
         advice.push(format!(
-            "Threads cannot run commands on this device, because Linux gives DeepSeek Harness no way to confine them here. Enter this there: {}",
+            "Threads cannot run commands on this device, because Linux gives DeepSeek Harness no way to confine them here. Enter this there: {}. They can run a minute later",
             install.map_or_else(|| "install bubblewrap".to_owned(), |tool| format!("sudo {tool} install bubblewrap"))
         ));
     }

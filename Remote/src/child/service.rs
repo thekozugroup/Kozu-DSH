@@ -247,7 +247,10 @@ impl Service {
     async fn look_after(self: Arc<Self>, stop: CancellationToken) {
         let mut problem = None;
         let mut paused: HashMap<String, Instant> = HashMap::new();
-        let mut has_no_sandbox = cfg!(target_os = "linux") && !login::can_confine();
+        // DSH looks for a way to confine commands only once, so it has to start
+        // again when there is one. The countdown lets the installation finish: it
+        // may run in a terminal of this DSH.
+        let mut rounds = if cfg!(target_os = "linux") && !login::can_confine() { 20 } else { 0 };
         while tokio::time::timeout(ROUND, stop.cancelled()).await.is_err() {
             self.layout.restore_cache(&self.config().projects_root);
             let now: HashSet<String> = self.relay.paused().await.into_iter().collect();
@@ -265,10 +268,11 @@ impl Service {
             if !self.device.borrow().advice.is_empty() {
                 self.publish();
             }
-            // DSH looks for a way to confine commands only once.
-            if has_no_sandbox && *self.running.borrow() == 0 && login::can_confine() {
-                has_no_sandbox = false;
-                self.host.restart();
+            if rounds > 0 && *self.running.borrow() == 0 && login::can_confine() {
+                rounds -= 1;
+                if rounds == 0 {
+                    self.host.restart();
+                }
             }
         }
     }

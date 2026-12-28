@@ -231,6 +231,9 @@ mod tests {
         let old = program("old", "echo dsh 0.3.9");
         let error = Runtime::first_that_works(vec![old], &Vec::new()).await.unwrap_err();
         assert!(error.to_string().ends_with("is version 0.3.9, and dsh-remote needs 0.4.0-rc.1 or a later one"), "{error:#}");
+        let quiet = program("quiet", "true");
+        let error = Runtime::find(Some(&quiet), &missing, &Vec::new()).await.unwrap_err();
+        assert!(format!("{error:#}").contains("did not report a version"), "{error:#}");
         let error = Runtime::first_that_works(vec![broken], &Vec::new()).await.unwrap_err();
         assert!(error.to_string().contains("damaged"), "{error:#}");
         let error = Runtime::first_that_works(vec![missing], &Vec::new()).await.unwrap_err();
@@ -242,7 +245,5 @@ mod tests {
         let missing = Path::new("/nonexistent/dsh");
         let error = Runtime::find(Some(missing), missing, &Vec::new()).await.unwrap_err();
         assert!(format!("{error:#}").contains("/nonexistent/dsh"));
-        let error = Runtime::find(Some(Path::new("/usr/bin/true")), missing, &Vec::new()).await.unwrap_err();
-        assert!(format!("{error:#}").contains("did not report a version"), "{error:#}");
     }
 }
