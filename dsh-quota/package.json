@@ -1,6 +1,6 @@
 {
   "name": "@kozu/dsh-quota",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "See and manage model quota, API-key limits and usage in one page of DeepSeek Harness.",
   "license": "MIT",

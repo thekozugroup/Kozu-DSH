@@ -252,7 +252,13 @@ async function codexQuota(io, access, account) {
   const plan = text(json.plan_type);
   const none = object(json.rate_limit_reset_credits).available_count === 0;
   const paid = object(json.credits);
-  return { plan: plan && capital(plan), windows, hasCredits: (paid.has_credits === true || paid.unlimited === true) && paid.overage_limit_reached !== true, credits: none ? [] : await codexCredits(io, access, account).catch(() => null) };
+  return {
+    plan: plan && capital(plan),
+    windows,
+    hasCredits: (paid.has_credits === true || paid.unlimited === true) && paid.overage_limit_reached !== true,
+    paid: paid.unlimited === true ? "unlimited" : number(parseFloat(paid.balance)),
+    credits: none ? [] : await codexCredits(io, access, account).catch(() => null)
+  };
 }
 async function codexCredits(io, access, account) {
   const answer = await ask(io, "codex", CODEX_CREDITS, { headers: codexCreditHeaders(access, account) }, 1e4);
@@ -281,7 +287,7 @@ async function grokQuota(io, access) {
   const [spent, limit] = [number(object(config.used).val), number(object(config.monthlyLimit).val)];
   if (spent !== null && limit !== null && limit > 0 && windows[0]?.id !== "monthly")
     windows.push(windowOf(720 * HOUR, spent / limit * 100, date(config.billingPeriodEnd)));
-  return { plan: text(json.subscriptionTier), windows, credits, hasCredits: (number(object(config.prepaidBalance).val) ?? 0) > 0 };
+  return { plan: text(json.subscriptionTier), windows, credits, hasCredits: (number(object(config.prepaidBalance).val) ?? 0) > 0, paid: null };
 }
 var quota = (io, provider, access, account) => provider === "codex" ? codexQuota(io, access, account) : grokQuota(io, access);
 async function redeem(io, provider, access, account, creditId, requestId) {
@@ -2142,7 +2148,7 @@ function applySubscriptions(ctx, { record, dataDir, io: replaced }) {
         state: problem === "needs_login" ? "needsLogin" : problem !== null || snapshot === undefined && pool.trouble(id) !== undefined ? "unavailable" : pool.limitedUntil(id) > 0 ? "limited" : "ready",
         windows: snapshot?.windows.map((window) => ({ id: window.id, label: window.label, usedPercent: window.usedPercent, resetsAt: window.resetsAt, stale: pool.isStale(id, window) })) ?? [],
         resets: resets.view(id, problem),
-        credits: { on: credits, available: snapshot?.hasCredits ?? null }
+        credits: { on: credits, available: snapshot?.hasCredits ?? null, amount: snapshot?.paid ?? null }
       };
     }));
     return {
