@@ -3,17 +3,17 @@
  * Children run the real `dsh-remote serve` with a DSH of their own. Everything
  * lives in one temporary folder and only listens on 127.0.0.1.
  *
- *   DSH_REMOTE_PROGRAM  the built `dsh-remote` (required)
+ *   DSH_REMOTE_PROGRAM  the built `dsh-remote` (required). Those for Linux may lie next to it
  *   DSH_COMMAND         the `dsh` command [default: the one in the installed app]
  *   LAB_KEEP=1          keep the folder, for a look at the logs
  */
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { chmod, copyFile, cp, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, cp, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -215,6 +215,9 @@ export class Lab {
     await writeFile(join(lab.plugin, 'lib', 'here.js'), 'export const isHere = async () => false\n')
     await mkdir(join(lab.plugin, 'bin'))
     await copyFile(PROGRAM, join(lab.plugin, 'bin', 'dsh-remote'))
+    for (const name of await readdir(dirname(PROGRAM))) {
+      if (name.startsWith('dsh-remote-linux-')) await copyFile(join(dirname(PROGRAM), name), join(lab.plugin, 'bin', name))
+    }
     await chmod(join(lab.plugin, 'bin', 'dsh-remote'), 0o755)
     return lab
   }

@@ -137,33 +137,17 @@ test('the command of a new invitation updates it and keeps everything', async ()
   assert.deepEqual((await day.workspaces()).items.map(item => item.title), ['First Steps'])
 })
 
-/** Set it up over SSH, and answer what ssh asks. Returns the texts of the questions, and how it ended. */
-async function setUp(address, answers) {
-  const { invitation } = await day.laptop.dsh.remote('setUp', { address })
-  const guest = async () => (await day.laptop.state()).guests.find(guest => guest.invitation === invitation)
-  const asked = []
-  let question
-  for (const answer of answers) {
-    const last = question?.id
-    question = await until('the next question', async () => { const { question } = await guest(); return question?.id === last ? undefined : question })
-    asked.push([question.text, question.confirm])
-    await day.laptop.dsh.remote('reply', { invitation, question: question.id, text: answer })
-  }
-  const end = await until('the end of the setup', async () => { const now = await guest(); return (now.device ?? now.error) && now }, 60_000)
-  return { ...end, asked }
-}
-
 test('SSH sets it up again and keeps everything', async () => {
   const before = settings()
   await assert.rejects(day.laptop.dsh.remote('setUp', { address: '-oProxyCommand=x' }), refuses('dshRemote/ssh-address'))
-  const refused = await setUp('me@attic', ['no'])
+  const refused = await day.setUp('me@attic', ['no'])
   assert.deepEqual([refused.name, refused.address, refused.error], ['attic', 'me@attic', 'Host key verification failed.'])
   await day.laptop.dsh.remote('giveUp', { invitation: refused.invitation })
-  const locked = await setUp('me@attic', ['yes', 'a', 'b', 'c'])
+  const locked = await day.setUp('me@attic', ['yes', 'a', 'b', 'c'])
   assert.equal(locked.error, 'me@attic: Permission denied (password).')
   await day.laptop.dsh.remote('giveUp', { invitation: locked.invitation })
 
-  const { asked, device: added, error } = await setUp('me@attic', ['yes', 'wrong', 'open sesame'])
+  const { asked, device: added, error } = await day.setUp('me@attic', ['yes', 'wrong', 'open sesame'])
   assert.equal(error, undefined)
   assert.deepEqual(asked.map(([text, confirm]) => [text.split('\n').at(-1), confirm]), [
     ['Are you sure you want to continue connecting (yes/no/[fingerprint])?', true], ["me@attic's password:", false], ["me@attic's password:", false],

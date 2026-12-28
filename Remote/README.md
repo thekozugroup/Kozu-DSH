@@ -147,6 +147,6 @@ cargo test
 cargo build && DSH_REMOTE_PROGRAM="$PWD/target/debug/dsh-remote" node --test tests/e2e/*.test.mjs
 ```
 
-The end-to-end tests need the DSH app. `install.test.mjs` starts a login service for about a minute, and refuses to run on a Mac where `dsh-remote` is installed. It tests updates only if `DSH_REMOTE_OLDER` names a build with a lower version number.
+The end-to-end tests need the DSH app. `install.test.mjs` starts a login service for about a minute, and refuses to run on a Mac where `dsh-remote` is installed. It tests updates only if `DSH_REMOTE_OLDER` names a build with a lower version number. `linux.test.mjs` needs a real Linux computer, and says at its top how to name one.
 
 DSH has no public interface for this, so a new version of DSH can break it. After an update, run the end-to-end tests: they use the installed app. The versions that the plugin accepts are in `plugin/package.json` under `engines`, and the oldest one for devices, which is also the one they download, is in `src/dsh/runtime.rs`.

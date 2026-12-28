@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Lab } from './lab.mjs'
+import { Lab, until } from './lab.mjs'
 import { Thread } from './thread.mjs'
 
 export const KEY = 'only-the-parent-knows-this'
@@ -72,4 +72,21 @@ export class Day {
   sessions = async () => (await this.laptop.dsh.call('session/list', { _request: {} })).items
   project = async (device, name) => (await this.laptop.dsh.remote('createProject', { device, name })).workspaceId
   end = () => this.lab.close()
+
+  /** Set a device up over SSH. `answers` are for the questions of ssh, in their order. Returns the questions, and how it ended. */
+  async setUp(address, answers, patience = 60_000) {
+    const { invitation } = await this.laptop.dsh.remote('setUp', { address })
+    const asked = []
+    let last
+    const end = await until('the end of the setup', async () => {
+      const guest = (await this.laptop.state()).guests.find(guest => guest.invitation === invitation)
+      if (guest.question !== undefined && guest.question.id !== last) {
+        last = guest.question.id
+        asked.push([guest.question.text, guest.question.confirm])
+        await this.laptop.dsh.remote('reply', { invitation, question: last, text: answers.shift() })
+      }
+      return (guest.device ?? guest.error) && guest
+    }, patience)
+    return { ...end, asked }
+  }
 }
