@@ -6,6 +6,19 @@
       "name": "@kozu/dsh-quota",
       "versions": [
         {
+          "version": "0.3.0",
+          "publishTimestamp": 1798433687,
+          "engines": {
+            "dsh": ">=0.3.0-rc.5 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/thekozugroup/Kozu-DSH",
+            "commit": "7272174a166c9e4d839616a54106f0df095e5d01",
+            "path": "dsh-quota"
+          }
+        },
+        {
           "version": "0.2.0",
           "publishTimestamp": 1798428663,
           "engines": {
