@@ -35,7 +35,7 @@
 | :---: | --- | --- | --- |
 | <a href="docs/quota.md"><img src="Quota/plugin/icon.svg" width="40" height="40" alt="" /></a> | **Quota** | Uses your Codex and Grok subscriptions as models in DSH, several accounts together. Shows what is left, what your APIs cost, and stops an API at a monthly limit. | [Set up and use Quota](docs/quota.md) |
 | <a href="docs/headline.md"><img src="Headline/icon.svg" width="40" height="40" alt="" /></a> | **Headline** | Puts your own logo, an icon, text, the computer's name or the date at the top of the sidebar and on the new-chat page. | [Set up and use Headline](docs/headline.md) |
-| <img src="Remote/plugin/icon.svg" width="40" height="40" alt="" /> | **Remote** | Runs workspaces on your other Macs and shows them in the sidebar of this one. | [Set up and use Remote](Remote/README.md). Not in the install yet |
+| <a href="docs/remote.md"><img src="Remote/plugin/icon.svg" width="40" height="40" alt="" /></a> | **Remote** | Runs workspaces on your other Macs and shows them in the sidebar of this one. | [Set up and use Remote](docs/remote.md) |
 
 ## Before you install
 
@@ -83,6 +83,18 @@ D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugr
 ```
 
 Next: [set up Headline](docs/headline.md#set-up).
+
+</details>
+
+<details>
+<summary><img src="Remote/plugin/icon.svg" width="18" height="18" alt="" /> <b>Remote</b></summary>
+<br />
+
+```bash
+D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugroup/Kozu-DSH.git "$D" && sh "$D/install.sh" remote
+```
+
+Next: [set up Remote](docs/remote.md#set-up).
 
 </details>
 
