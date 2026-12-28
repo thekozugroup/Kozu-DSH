@@ -392,12 +392,10 @@ window.__ModuleLoader__.load({
     const SYSTEMS = { macos: 'macOS', linux: 'Linux' }
     const list = (names, locale) => new Intl.ListFormat(locale, { type: 'conjunction' }).format(names)
 
-    function DevicesPage({ useRemoteDevices, useLocale, request, copy, notify, t }) {
+    function DevicesPage({ useRemoteDevices, useLocale, request, copy, notify, onRemoved, t }) {
       const state = useRemoteDevices(value => value)
       const locale = useLocale(value => value.active)
       const [adding, setAdding] = useState(false)
-      const [untold, setUntold] = useState()
-      const removed = useCallback((device, { told }) => { if (!told) setUntold(device) }, [])
       const shared = state.providers.filter(provider => provider.shared).map(provider => provider.name)
       const kept = state.providers.filter(provider => !provider.shared).map(provider => provider.name)
       return h('section', { className: 'kdr-page' },
@@ -405,18 +403,24 @@ window.__ModuleLoader__.load({
         state.problem !== undefined && h(Notice, null, state.problem),
         !state.known && h('p', { className: 'kdr-hint', role: 'status' }, t('loading')),
         state.devices.length > 0 && h('ul', { className: 'kdr-list' },
-          state.devices.map(device => h(DeviceCard, { key: device.id, device, state, locale, request, notify, onRemoved: removed, t }))),
+          state.devices.map(device => h(DeviceCard, { key: device.id, device, state, locale, request, notify, onRemoved, t }))),
         state.known && state.problem === undefined && h('button', { type: 'button', className: 'kdr-add', onClick: () => { setAdding(true) } },
           h(IconPlusOutlineRegular, { size: 14 }), t('add')),
         state.known && state.problem === undefined && h('p', { className: 'kdr-hint' },
           t(shared.length > 0 ? 'shared' : 'noneShared', { providers: list(shared, locale) }),
           shared.length > 0 && kept.length > 0 && ` ${t('kept', { providers: list(kept, locale) })}`),
-        adding && h(AddDialog, { useRemoteDevices, locale, request, copy, onClose: () => { setAdding(false) }, t }),
-        untold !== undefined && h(UntoldDialog, { device: untold, mark: state.mark, copy, onClose: () => { setUntold(undefined) }, t }))
+        adding && h(AddDialog, { useRemoteDevices, locale, request, copy, onClose: () => { setAdding(false) }, t }))
     }
 
-    /** A device that was away when it was removed keeps what it has. */
-    function UntoldDialog({ device: { name, keys }, mark, copy, onClose, t }) {
+    /**
+     * A device that was away when it was removed keeps what it has. This is not
+     * part of the settings: DSH closes them if the open session was on the device.
+     */
+    function UntoldDialog({ useUntold, useRemoteDevices, copy, onClose, t }) {
+      const device = useUntold(value => value)
+      const mark = useRemoteDevices(state => state.mark)
+      if (device === null) return null
+      const { name, keys } = device
       const command = `~/.local/bin/dsh-remote unpair ${mark}`
       return h(Modal, {
         open: true, onClose, title: t('untoldTitle', { name }), closeLabel: t('close'), backdropBlur: false, className: 'kdr-dialog',
@@ -924,10 +928,18 @@ window.__ModuleLoader__.load({
       const hooks = { remoteDevices: store }
       const copy = text => navigator.clipboard.writeText(text)
       const notify = (text, success) => { ctx.contextMenus.notify(text, success) }
+      const untold = createSnapshotStore(null)
+      const onRemoved = (device, { told }) => {
+        if (!told) untold.set(device)
+        // DSH would keep showing its session, with an id for a name.
+        const shown = document.querySelector('[data-conversation-session]')?.dataset.conversationSession
+        if (device.sessionIds.includes(shown)) ctx.get('uiWorkspace')?.startSession()
+      }
       const add = (name, options, component) => {
         ctx.slots.inject(name, () => ctx.slots.register({ name, locale: NS, inject: () => ({ hooks }), ...options }, component))
       }
       add('shell.overlay', { id: 'dsh-remote.announcement', inject: () => ({ hooks: { announcement }, dismiss: () => { announcement.set(null) } }) }, Announcement)
+      add('shell.overlay', { id: 'dsh-remote.untold', inject: () => ({ hooks: { ...hooks, untold }, copy, onClose: () => { untold.set(null) } }) }, UntoldDialog)
       add('sidebar.session.row.trailing', { id: 'dsh-remote.device', order: 5 }, ThreadMark)
       add('sidebar.session.row.hover', { id: 'dsh-remote.device', order: 5 }, ThreadHover)
       add('conversation.hero.options', { id: 'dsh-remote.device', order: -10 }, HeroPlace)
@@ -936,7 +948,7 @@ window.__ModuleLoader__.load({
         add(hole, { priority: -10, inject: () => ({ hooks, request }) }, NewProject)
       }
       add('settings.section', {
-        id: 'dsh-remote', order: 25, label: () => t('nav'), inject: () => ({ hooks: { ...hooks, locale: ctx.locale }, request, copy, notify }),
+        id: 'dsh-remote', order: 25, label: () => t('nav'), inject: () => ({ hooks: { ...hooks, locale: ctx.locale }, request, copy, notify, onRemoved }),
       }, DevicesPage)
       add('settings.section.icon', { id: 'dsh-remote' }, () => h(Glyph, { symbol: 'dsw-icon-followsystem-outline-medium', size: 16 }))
       ctx.effect(() => ctx.contextMenus.register({
