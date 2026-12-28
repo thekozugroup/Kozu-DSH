@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::dsh::client::{DshClient, StreamFrame};
 use crate::dsh::host::Host;
+use crate::start::one_at_a_time;
 
 /// Report the number of working threads until `stop` is cancelled.
 /// `always` also holds off sleep between threads while the device is plugged in.
@@ -115,7 +116,7 @@ impl Awake {
         } else if self.helper.is_none() && cfg!(target_os = "macos") {
             let own = std::process::id().to_string();
             // `-w` ends it with this program, however that happens.
-            let started = Command::new("/usr/bin/caffeinate").args([self.kind, "-w", &own]).stdin(Stdio::null()).kill_on_drop(true).spawn();
+            let started = one_at_a_time(|| Command::new("/usr/bin/caffeinate").args([self.kind, "-w", &own]).stdin(Stdio::null()).kill_on_drop(true).spawn());
             self.helper = started.inspect_err(|error| tracing::warn!(%error, "cannot keep this device awake")).ok();
         }
     }

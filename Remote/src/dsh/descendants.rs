@@ -9,6 +9,8 @@ use anyhow::{Context, Result};
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::process::Command;
 
+use crate::start::one_at_a_time;
+
 /// How long a program may take to end after it was asked to.
 const GRACE: Duration = Duration::from_secs(3);
 
@@ -95,14 +97,10 @@ async fn processes() -> Result<Processes> {
         let stat = |folder: std::io::Result<std::fs::DirEntry>| std::fs::read_to_string(folder.ok()?.path().join("stat")).ok();
         return Ok(std::fs::read_dir("/proc")?.filter_map(|folder| parse_stat(&stat(folder)?)).collect());
     }
-    let output = Command::new("/bin/ps")
-        .args(["-axo", "pid=,ppid=,pgid=,lstart="])
-        // The start time is compared as text.
-        .env("LC_ALL", "C")
-        .kill_on_drop(true)
-        .output()
-        .await
-        .context("cannot run ps")?;
+    let mut ps = Command::new("/bin/ps");
+    // The start time is compared as text.
+    ps.args(["-axo", "pid=,ppid=,pgid=,lstart="]).env("LC_ALL", "C").kill_on_drop(true);
+    let output = one_at_a_time(|| ps.output()).await.context("cannot run ps")?;
     Ok(String::from_utf8_lossy(&output.stdout).lines().filter_map(parse).collect())
 }
 

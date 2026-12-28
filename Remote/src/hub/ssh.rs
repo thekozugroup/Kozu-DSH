@@ -28,6 +28,7 @@ use crate::config::shown_name;
 use crate::hub::{Hub, program_for};
 use crate::paths::{private_dir, random_hex, remove_tree};
 use crate::proto::{Failure, PairingCode};
+use crate::start::one_at_a_time;
 
 /// Tells a program that ssh starts where to take its question.
 pub const SOCKET: &str = "DSH_REMOTE_ASK";
@@ -183,8 +184,8 @@ impl Visit {
         let folder = Folder::new()?;
         let socket = folder.0.join("ask");
         let questions = UnixListener::bind(&socket).context("cannot listen for what ssh asks")?;
-        let mut ssh = Command::new("ssh")
-            .args(OPTIONS.iter().flat_map(|option| ["-o", *option]))
+        let mut ssh = Command::new("ssh");
+        ssh.args(OPTIONS.iter().flat_map(|option| ["-o", *option]))
             .arg("-T")
             .args(self.destination.arguments())
             .arg(VISIT)
@@ -196,9 +197,8 @@ impl Visit {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("cannot run ssh")?;
+            .kill_on_drop(true);
+        let mut ssh = one_at_a_time(|| ssh.spawn()).context("cannot run ssh")?;
         let input = ssh.stdin.take().context("ssh takes no input")?;
         let output = ssh.stdout.take().context("ssh has no output")?;
         let errors = ssh.stderr.take().context("ssh has no error output")?;
@@ -326,8 +326,9 @@ impl Visit {
 
     /// The host that ssh connects to, whatever name the person has for it.
     async fn host(&self) -> Option<String> {
-        let output = Command::new("ssh").arg("-G").args(self.destination.arguments()).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output();
-        let output = tokio::time::timeout(Duration::from_secs(5), output).await.ok()?.ok()?;
+        let mut ssh = Command::new("ssh");
+        ssh.arg("-G").args(self.destination.arguments()).stdin(Stdio::null()).kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(5), one_at_a_time(|| ssh.output())).await.ok()?.ok()?;
         let host = String::from_utf8_lossy(&output.stdout).lines().find_map(|line| line.strip_prefix("hostname "))?.trim().to_owned();
         Some(if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host })
     }

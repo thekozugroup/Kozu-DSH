@@ -2,7 +2,7 @@
 //! on Linux one of the user's own systemd.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use crate::child::install::command_name;
 use crate::child::outside;
 use crate::paths::{HOME_ENV, home, private_dir, write_private};
+use crate::start::output;
 
 const LABEL: &str = "kozu.dsh-remote";
 const UNIT: &str = "dsh-remote.service";
@@ -205,7 +206,7 @@ fn run(program: &str, arguments: &[&str]) -> Result<String> {
         // systemd's tools find the user's own systemd there. `su` leaves it out.
         command.env("XDG_RUNTIME_DIR", format!("/run/user/{}", user()));
     }
-    let output = command.args(arguments).stdin(Stdio::null()).output().with_context(|| format!("cannot run {program}"))?;
+    let output = output(command.args(arguments)).with_context(|| format!("cannot run {program}"))?;
     if !output.status.success() {
         // launchctl adds a line that recommends to run it as root, which is wrong here.
         bail!("{program} {}: {}", arguments.join(" "), String::from_utf8_lossy(&output.stderr).trim().lines().next().unwrap_or_default());

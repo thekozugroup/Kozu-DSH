@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use tokio::process::Command;
 
 use crate::paths::home;
+use crate::start::one_at_a_time;
 
 /// The version this program was made for. Before it, DSH described projects in
 /// a way that main computers no longer understand.
@@ -84,13 +85,12 @@ impl Runtime {
     }
 
     async fn check(command: PathBuf, environment: &Environment) -> Result<Self> {
-        let output = tokio::time::timeout(
-            Duration::from_secs(30),
-            Command::new(&command).arg("--version").env_clear().envs(environment.iter().cloned()).stdin(Stdio::null()).kill_on_drop(true).output(),
-        )
-        .await
-        .with_context(|| format!("{} does not answer", command.display()))?
-        .with_context(|| format!("cannot run {}", command.display()))?;
+        let mut asked = Command::new(&command);
+        asked.arg("--version").env_clear().envs(environment.iter().cloned()).stdin(Stdio::null()).kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(30), one_at_a_time(|| asked.output()))
+            .await
+            .with_context(|| format!("{} does not answer", command.display()))?
+            .with_context(|| format!("cannot run {}", command.display()))?;
         let text = String::from_utf8_lossy(&output.stdout);
         let version = text.split_whitespace().find(|word| word.starts_with(|first: char| first.is_ascii_digit()));
         let Some(version) = version.filter(|_| output.status.success()) else {
@@ -153,21 +153,17 @@ async fn ask_shell() -> Result<Environment> {
     const MARK: &str = "--dsh-remote-environment--";
     let shell =
         std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/sh" }.into());
-    let output = tokio::time::timeout(
-        Duration::from_secs(20),
-        Command::new(&shell)
-            .args(["-l", "-i", "-c"])
-            // Profiles may print things; everything before the mark is theirs.
-            .arg(format!("printf '%s\\0' '{MARK}'; exec /usr/bin/env -0"))
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            // An interactive shell would otherwise reach for our terminal.
-            .process_group(0)
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .context("the login shell did not finish")??;
+    let mut asked = Command::new(&shell);
+    asked
+        .args(["-l", "-i", "-c"])
+        // Profiles may print things; everything before the mark is theirs.
+        .arg(format!("printf '%s\\0' '{MARK}'; exec /usr/bin/env -0"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        // An interactive shell would otherwise reach for our terminal.
+        .process_group(0)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(20), one_at_a_time(|| asked.output())).await.context("the login shell did not finish")??;
     let environment = parse_environment(&output.stdout, MARK.as_bytes());
     if !environment.iter().any(|(name, _)| name == "PATH") {
         bail!("{} printed no environment", Path::new(&shell).display());

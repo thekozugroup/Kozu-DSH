@@ -16,6 +16,7 @@ use crate::child::outside;
 use crate::dsh::runtime::DSH_VERSION;
 use crate::paths::{home, private_dir, remove_tree, write_atomic};
 use crate::say::say;
+use crate::start::{one_at_a_time, output};
 
 /// What the DSH of this version runs on.
 const NODE_VERSION: &str = "24.22.3";
@@ -82,7 +83,7 @@ pub fn newer_program() -> Result<Option<PathBuf>> {
 }
 
 fn version_of(program: &Path) -> Option<[u64; 3]> {
-    let output = Command::new(program).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let output = output(Command::new(program).arg("--version")).ok()?;
     version(String::from_utf8_lossy(&output.stdout).split_whitespace().last()?)
 }
 
@@ -109,7 +110,8 @@ pub async fn hand_over_to(file: &Path, projects_root: &Path) -> Result<()> {
     }
     let mut setup = tokio::process::Command::new(file);
     setup.args(["setup", "--yes", "--when-idle"]).env(outside::VARIABLE, outside::INSIDE);
-    let output = setup.stdin(Stdio::null()).kill_on_drop(true).output().await?;
+    setup.stdin(Stdio::null()).kill_on_drop(true);
+    let output = one_at_a_time(|| setup.output()).await?;
     let said = String::from_utf8_lossy(&output.stdout);
     let reason = said.lines().rfind(|line| !line.trim().is_empty()).unwrap_or("it ended without a word");
     bail!("{}", reason.strip_prefix("dsh-remote: ").unwrap_or(reason))
@@ -117,7 +119,7 @@ pub async fn hand_over_to(file: &Path, projects_root: &Path) -> Result<()> {
 
 /// It knows a program by its content, unless a company signed it.
 fn firewall_is_on() -> bool {
-    let asked = Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw").arg("--getglobalstate").stdin(Stdio::null()).output();
+    let asked = output(Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw").arg("--getglobalstate"));
     asked.is_ok_and(|output| !String::from_utf8_lossy(&output.stdout).contains("disabled"))
 }
 
