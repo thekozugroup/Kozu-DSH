@@ -138,7 +138,7 @@ export function apply(ctx) {
     guests: [...guests.values()],
     devices: [...hub.devices.values()].map(device => ({
       ...device.info, id: device.id, online: device.online, linked: device.linked, addresses: device.snapshot.addresses,
-      problem: device.snapshot.problem, trusted: choices[device.id]?.trusted === true, keys: choices[device.id]?.keys,
+      problem: device.snapshot.problem, updateProblem: device.snapshot.updateProblem?.message, trusted: choices[device.id]?.trusted === true, keys: choices[device.id]?.keys,
       ...federation.places(device.id),
     })),
   })
@@ -175,6 +175,10 @@ export function apply(ctx) {
     echo: () => { federation.emit('dshRemote/echo', []) },
     pair: async ({ code }) => ({ device: await hub.pair(String(code).trim()) }),
     invite: ({ again }) => hub.request({ op: 'invite', again: again === true }),
+    // Over SSH. What happens then is told as a guest's news.
+    setUp: ({ address }) => hub.request({ op: 'setUp', address: String(address) }),
+    reply: ({ invitation, question, text }) => { hub.tell({ op: 'reply', invitation: Number(invitation), question: Number(question), text: String(text) }) },
+    giveUp: ({ invitation }) => hub.request({ op: 'giveUp', invitation: Number(invitation) }),
     forget: ({ device }) => hub.request({ op: 'forget', device: deviceOf(device).id }),
     retry: ({ device }) => { hub.tell({ op: 'retry', device: deviceOf(device).id }) },
     // Name and icon belong to the device: every computer it works for shows the same.
