@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-remote
+      name: '@kozu/dsh-remote'
