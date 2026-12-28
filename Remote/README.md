@@ -15,7 +15,7 @@ The package has two parts: the plugin for the main Mac, and `dsh-remote`, a smal
 - **Main Mac:** the DSH app, 0.4.0-rc.1 or a later 0.4 version.
 - **Devices:** a Mac with Apple silicon or an Intel processor, or a 64-bit Linux computer with systemd and glibc 2.28 or later, such as Ubuntu 20.04, Debian 10, Fedora or Raspberry Pi OS. A device uses the DSH that it has. If it has none, it downloads DSH's command-line version from nodejs.org and npmjs.com, up to 1 GB. Set up from a terminal, it asks first.
 - **Network:** both computers in the same network, or in the same tailnet (Tailscale), which works from anywhere.
-- **To build the package:** Rust with the targets `aarch64-apple-darwin` and `x86_64-apple-darwin`, and npm.
+- **To build the package:** npm, [Zig](https://ziglang.org/download/), [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), and Rust with the targets `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`.
 
 ## Install
 
@@ -72,7 +72,7 @@ The program is `~/.local/bin/dsh-remote`. If Terminal does not find `dsh-remote`
 | `dsh-remote logs [-f]` | The logs |
 | `dsh-remote pair` | A new code, to connect another main Mac |
 | `dsh-remote unpair [NAME]` | Forget a main Mac, and delete what it sent |
-| `dsh-remote stop`, `start` | Stop until the next login, start again |
+| `dsh-remote stop`, `start` | Stop until the next login (on Linux until the next restart), and start again |
 | `dsh-remote setup [OPTIONS]` | Change the name, the projects folder, the port or the sleep behavior. After a change of the port, enter the code it shows under **Add device** |
 | `dsh-remote uninstall [--purge]` | Remove it. Project folders always stay; `--purge` also deletes threads and settings |
 
@@ -81,7 +81,7 @@ The program is `~/.local/bin/dsh-remote`. If Terminal does not find `dsh-remote`
 Threads on a device follow these rules, which DSH gives them at the start:
 
 - Everything of a project is in its folder, and nothing else is. No second project inside, no backup copies, no leftover logs.
-- Scratch work goes outside, into a folder that CleanOS tracks. Without CleanOS it goes to `/tmp/ai-development/<project>-<purpose>`, and is deleted at the end.
+- Scratch work goes outside, into a folder that CleanOS tracks. Without CleanOS it goes to `/tmp/ai-development/<project>-<purpose>`, on Linux to `~/.cache/dsh-remote/scratch/<project>-<purpose>`, and is deleted at the end.
 - Servers, containers and simulators are stopped before the thread finishes, except a server that you should look at.
 
 Your own `~/.dsh/AGENTS.md`, `~/.agents/AGENTS.md` and `~/.config/ai-development/maintenance-policy.md` are sent from the main Mac, so the same rules apply there. Changes follow within a minute. A policy that the device has already comes first.
