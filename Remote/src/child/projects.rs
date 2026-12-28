@@ -218,7 +218,7 @@ fn synced_by(path: &Path, home: &Path) -> Option<&'static str> {
         ("Library/Mobile Documents", "iCloud Drive"),
         ("Library/CloudStorage", "a cloud storage app"),
     ] {
-        if inside.starts_with(folder) {
+        if cfg!(target_os = "macos") && inside.starts_with(folder) {
             return Some(service);
         }
     }

@@ -115,9 +115,9 @@ impl Device {
                 () = self.stop.cancelled() => return,
             };
             match attempt {
-                Ok((link, welcome)) => {
+                Ok((link, reached, welcome)) => {
                     failures = 0;
-                    self.update(&hub, Some(welcome.addresses), welcome.device).await;
+                    self.update(&hub, welcome.addresses, &reached, welcome.device).await;
                     self.set_problem(None);
                     self.link.send_replace(Some(link.opener()));
                     hub.report(&self).await;
@@ -145,10 +145,10 @@ impl Device {
         }
     }
 
-    async fn greet(&self, hub: &Hub) -> Result<(Link, Welcome)> {
-        let link = dial(&hub.identity, self.fingerprint, &self.record().addresses).await?;
+    async fn greet(&self, hub: &Hub) -> Result<(Link, String, Welcome)> {
+        let (link, reached) = dial(&hub.identity, self.fingerprint, &self.record().addresses).await?;
         let welcome = ask(&link, &Request::Hello { protocol: PROTOCOL, parent: ParentInfo { name: hub.name.clone() } }).await?;
-        Ok((link, welcome))
+        Ok((link, reached, welcome))
     }
 
     /// Serve a live link. Returns why it ended.
@@ -161,7 +161,7 @@ impl Device {
                 let event = tokio::time::timeout(LINK_TIMEOUT, read_json::<_, Event>(&mut events)).await.context("it went silent")??;
                 write_frame(&mut events, b"").await?;
                 if let Event::Device { device } = event {
-                    self.update(hub, None, *device).await;
+                    self.update(hub, Vec::new(), "", *device).await;
                     hub.report(self).await;
                 }
             }
@@ -172,15 +172,21 @@ impl Device {
             }
         };
         let updating = async {
-            let problem = match self.bring_up_to_date(&opener).await {
-                Ok(()) => None,
-                Err(error) => {
-                    tracing::warn!(device = self.fingerprint.id(), error = format!("{error:#}"), "cannot update dsh-remote there");
-                    // Anything else is the end of the link, maybe because it worked.
-                    error.downcast::<Failure>().ok()
-                }
-            };
-            *self.update_problem.lock().unwrap_or_else(PoisonError::into_inner) = problem;
+            // That of an earlier try says nothing about this one.
+            self.set_update_problem(None);
+            if let Err(error) = self.bring_up_to_date(&opener).await {
+                tracing::warn!(device = self.fingerprint.id(), error = format!("{error:#}"), "cannot update dsh-remote there");
+                let failure = match error.downcast::<Failure>() {
+                    Ok(failure) => failure,
+                    // Anything else is the end of the link, maybe because it
+                    // worked. A link that goes on is one to a version before 0.3.
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        Failure::new("dshRemote/too-old", "that version cannot update itself yet")
+                    }
+                };
+                self.set_update_problem(Some(failure));
+            }
             hub.report(self).await;
             std::future::pending::<()>().await;
         };
@@ -222,11 +228,11 @@ impl Device {
         failure
     }
 
-    async fn update(&self, hub: &Hub, addresses: Option<Vec<String>>, info: DeviceInfo) {
+    async fn update(&self, hub: &Hub, addresses: Vec<String>, reached: &str, info: DeviceInfo) {
         let info = believable(info, self.fingerprint);
         let changed = {
             let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
-            let addresses = known_addresses(addresses.unwrap_or_default(), &record.addresses);
+            let addresses = known_addresses(addresses, &record.addresses, reached);
             let changed = record.info != info || record.addresses != addresses;
             record.info = info;
             record.addresses = addresses;
@@ -235,6 +241,10 @@ impl Device {
         if changed {
             hub.save().await;
         }
+    }
+
+    fn set_update_problem(&self, problem: Option<Failure>) {
+        *self.update_problem.lock().unwrap_or_else(PoisonError::into_inner) = problem;
     }
 
     /// Returns whether that is news.
@@ -248,11 +258,18 @@ impl Device {
 
 /// Where a device is now, then where it was before. It may have greeted before
 /// its tailnet was up, and need just that address once it leaves the house.
-pub fn known_addresses(mut now: Vec<String>, before: &[String]) -> Vec<String> {
+/// `reached` just worked, so it is never the one too many: behind a router, the
+/// device does not know it.
+pub fn known_addresses(mut now: Vec<String>, before: &[String], reached: &str) -> Vec<String> {
     for address in before {
         if !now.contains(address) {
             now.push(address.clone());
         }
+    }
+    if let Some(place) = now.iter().position(|address| address == reached)
+        && place >= MAX_ADDRESSES
+    {
+        now.swap(place, MAX_ADDRESSES - 1);
     }
     now.truncate(MAX_ADDRESSES);
     now
@@ -265,9 +282,9 @@ fn believable(mut info: DeviceInfo, fingerprint: Fingerprint) -> DeviceInfo {
     info
 }
 
-/// Connect to whichever address answers first with the right key. They are
-/// ordered best first, so each one gets a head start over the next.
-pub async fn dial(identity: &Arc<Identity>, expected: Fingerprint, addresses: &[String]) -> Result<Link> {
+/// Connect to whichever address answers first with the right key, and return it
+/// too. They are ordered best first, so each one gets a head start over the next.
+pub async fn dial(identity: &Arc<Identity>, expected: Fingerprint, addresses: &[String]) -> Result<(Link, String)> {
     let mut attempts = JoinSet::new();
     for (address, place) in addresses.iter().zip(0..) {
         let (identity, address) = (identity.clone(), address.clone());
@@ -277,13 +294,14 @@ pub async fn dial(identity: &Arc<Identity>, expected: Fingerprint, addresses: &[
                 let socket = TcpStream::connect(&address).await?;
                 connect(&identity, expected, socket).await
             };
-            tokio::time::timeout(DIAL_TIMEOUT, attempt).await.context("no answer").flatten_with(&address)
+            let link = tokio::time::timeout(DIAL_TIMEOUT, attempt).await.context("no answer").flatten_with(&address)?;
+            anyhow::Ok((link, address))
         });
     }
     let mut last = anyhow!("the device has no address");
     while let Some(attempt) = attempts.join_next().await {
         match attempt? {
-            Ok(link) => return Ok(link),
+            Ok(reached) => return Ok(reached),
             Err(error) => last = error,
         }
     }
@@ -317,8 +335,9 @@ mod tests {
     #[test]
     fn an_address_is_kept_for_when_the_device_travels() {
         let list = |text: &str| text.split_whitespace().map(ToOwned::to_owned).collect::<Vec<_>>();
-        assert_eq!(known_addresses(list("mini.local 10.0.0.7"), &list("100.64.0.9 10.0.0.7 10.0.0.3")), list("mini.local 10.0.0.7 100.64.0.9 10.0.0.3"));
-        assert_eq!(known_addresses(Vec::new(), &list("a b")), list("a b"));
-        assert_eq!(known_addresses(list("1 2 3 4 5 6 7"), &list("8 9")), list("1 2 3 4 5 6 7 8"));
+        assert_eq!(known_addresses(list("mini.local 10.0.0.7"), &list("100.64.0.9 10.0.0.7 10.0.0.3"), ""), list("mini.local 10.0.0.7 100.64.0.9 10.0.0.3"));
+        assert_eq!(known_addresses(Vec::new(), &list("a b"), "a"), list("a b"));
+        assert_eq!(known_addresses(list("1 2 3 4 5 6 7"), &list("8 9"), "2"), list("1 2 3 4 5 6 7 8"));
+        assert_eq!(known_addresses(list("1 2 3 4 5 6 7 8 9"), &list("router"), "router"), list("1 2 3 4 5 6 7 router"));
     }
 }

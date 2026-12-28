@@ -98,11 +98,7 @@ pub fn cache_dir() -> Result<PathBuf> {
     if let Some(path) = overridden()? {
         return Ok(path.join("cache"));
     }
-    let home = home()?;
-    if cfg!(target_os = "macos") {
-        return Ok(home.join("Library/Caches/dsh-remote"));
-    }
-    Ok(std::env::var_os("XDG_CACHE_HOME").filter(|path| !path.is_empty()).map_or_else(|| home.join(".cache"), PathBuf::from).join("dsh-remote"))
+    Ok(home()?.join(if cfg!(target_os = "macos") { "Library/Caches/dsh-remote" } else { ".cache/dsh-remote" }))
 }
 
 /// Everything that this program may delete one day.
@@ -114,11 +110,8 @@ fn base() -> Result<PathBuf> {
     if let Some(path) = overridden()? {
         return Ok(path);
     }
-    let home = home()?;
-    if cfg!(target_os = "macos") {
-        return Ok(home.join("Library/Application Support/dsh-remote"));
-    }
-    Ok(std::env::var_os("XDG_STATE_HOME").filter(|path| !path.is_empty()).map_or_else(|| home.join(".local/state"), PathBuf::from).join("dsh-remote"))
+    // Not where XDG_STATE_HOME says: a terminal can have it, but the service has not.
+    Ok(home()?.join(if cfg!(target_os = "macos") { "Library/Application Support/dsh-remote" } else { ".local/state/dsh-remote" }))
 }
 
 /// Create a directory (and its parents) that only this user can open.

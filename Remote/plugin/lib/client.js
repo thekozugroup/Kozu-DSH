@@ -426,7 +426,7 @@ window.__ModuleLoader__.load({
         onRemoved(device, value)
         keepFocus(heading)
       }
-      const visits = state.guests.filter(guest => guest.address !== undefined && guest.device === undefined)
+      const visits = state.guests.filter(guest => guest.address !== undefined && guest.device === undefined).sort((left, right) => left.invitation - right.invitation)
       const shared = state.providers.filter(provider => provider.shared).map(provider => provider.name)
       const kept = state.providers.filter(provider => !provider.shared).map(provider => provider.name)
       return h('section', { className: 'kdr-page' },
@@ -436,13 +436,13 @@ window.__ModuleLoader__.load({
         !state.known && h('p', { className: 'kdr-hint', role: 'status' }, t('loading')),
         state.devices.length + visits.length > 0 && h('ul', { className: 'kdr-list' },
           state.devices.map(device => h(DeviceCard, { key: device.id, device, state, locale, request, notify, onRemoved: removed, t })),
-          visits.map(guest => h(VisitCard, { key: guest.invitation, guest, request, onOpen: () => { setAdding({ visit: guest.invitation }) }, t }))),
+          visits.map(guest => h(VisitCard, { key: guest.invitation, guest, request, onOpen: () => { setAdding({ visit: guest.invitation }) }, onGone: () => { keepFocus(heading) }, t }))),
         state.known && state.problem === undefined && h('button', { type: 'button', className: 'kdr-add', onClick: () => { setAdding({}) } },
           h(IconPlusOutlineRegular, { size: 14 }), t('add')),
         state.known && state.problem === undefined && h('p', { className: 'kdr-hint' },
           t(shared.length > 0 ? 'shared' : 'noneShared', { providers: list(shared, locale) }),
           shared.length > 0 && kept.length > 0 && ` ${t('kept', { providers: list(kept, locale) })}`),
-        adding !== undefined && h(AddDialog, { ...adding, useRemoteDevices, locale, request, copy, onClose: () => { setAdding(undefined) }, t }))
+        adding !== undefined && h(AddDialog, { ...adding, useRemoteDevices, locale, request, copy, onClose: () => { setAdding(undefined); keepFocus(heading) }, t }))
     }
 
     const RemotePage = props => h('div', { className: 'kdr-panel' }, h(DevicesPage, { ...props, panel: true }))
@@ -478,8 +478,9 @@ window.__ModuleLoader__.load({
     }
 
     /** A device that is being set up over SSH, or could not be. */
-    function VisitCard({ guest, request, onOpen, t }) {
+    function VisitCard({ guest, request, onOpen, onGone, t }) {
       const [giveUp, state] = useRequest(request, 'giveUp')
+      useEffect(() => onGone, [])
       const { error, question, step } = guest
       const failed = error !== undefined
       return h('li', { className: 'kdr-card' },
@@ -646,11 +647,14 @@ window.__ModuleLoader__.load({
       const added = paired ?? guest?.device
       const device = devices.find(({ id }) => id === added)
       const icon = useIcon(device, request)
+      const isAdded = device !== undefined
+      const box = useRef(null)
+      useEffect(() => { if (isAdded) keepFocus(box) }, [isAdded])
       // One dialog for all steps, so it does not close and open in between.
       const frame = { open: true, onClose, closeLabel: t('close'), backdropBlur: false, className: 'kdr-dialog' }
-      if (device !== undefined) {
+      if (isAdded) {
         return h(Modal, { ...frame, title: t('addedTitle', { name: device.name }), footer: h(Button, { variant: 'primary', onClick: onClose }, t('done')) },
-          h('div', { className: 'kdr-body' }, h('p', null, t('addedBody')),
+          h('div', { ref: box, tabIndex: -1, className: 'kdr-body' }, h('p', null, t('addedBody')),
             h(IconPicker, { value: icon.value, onChange: icon.choose, t }), h(Problem, { error: icon.error })))
       }
       const onSwitch = () => {
@@ -714,7 +718,7 @@ window.__ModuleLoader__.load({
       }
       return h('form', { className: 'kdr-field', onSubmit: send },
         confirm
-          ? h(Fragment, null, isNew && h('p', null, t('sshTrust')), h('pre', { className: 'kdr-command kdr-asked', tabIndex: 0 }, text))
+          ? h('div', { className: 'kdr-field', role: 'alert' }, isNew && h('p', null, t('sshTrust')), h('pre', { className: 'kdr-command kdr-asked', tabIndex: 0 }, text))
           : h(Fragment, null, h('label', { htmlFor: field }, text),
               h(Input, { id: field, className: 'kdr-wide', type: 'password', value: answer, autoFocus: true, autoComplete: 'off', onChange: (event) => { setAnswer(event.target.value) } }),
               h('p', { className: 'kdr-hint' }, t('sshSecret'))),

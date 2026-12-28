@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -93,12 +94,15 @@ pub fn is_older(other: &str) -> bool {
 /// Let the program in `file`, which a main computer sent, set this device up
 /// again. It waits until no thread works, and then ends the service that called
 /// this. So this returns only if something is wrong.
-pub async fn hand_over_to(file: &Path) -> Result<()> {
+pub async fn hand_over_to(file: &Path, projects_root: &Path) -> Result<()> {
     if !Service::new()?.is_some_and(|service| service.is_loaded()) {
         bail!("this device does not start dsh-remote by itself, so nobody can replace it from afar");
     }
     if firewall_is_on() {
-        bail!("the firewall of this Mac is on, and it asks on its screen before a new program may take connections");
+        bail!("the firewall there is on, and macOS asks on the screen of that Mac before a new program may take connections");
+    }
+    if is_on_another_disk(projects_root) {
+        bail!("the projects folder there is on another disk, and macOS asks on the screen of that Mac before a new program may use it");
     }
     if version_of(file).context("the new program does not run on this device")? <= version(env!("CARGO_PKG_VERSION")).context("no version")? {
         bail!("the new program is not newer");
@@ -115,6 +119,12 @@ pub async fn hand_over_to(file: &Path) -> Result<()> {
 fn firewall_is_on() -> bool {
     let asked = Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw").arg("--getglobalstate").stdin(Stdio::null()).output();
     asked.is_ok_and(|output| !String::from_utf8_lossy(&output.stdout).contains("disabled"))
+}
+
+/// macOS guards external and network disks, and knows a program the same way.
+fn is_on_another_disk(path: &Path) -> bool {
+    let disk = |path: &Path| path.metadata().map(|metadata| metadata.dev()).ok();
+    cfg!(target_os = "macos") && disk(path) != home().ok().and_then(|home| disk(&home))
 }
 
 fn version(text: &str) -> Option<[u64; 3]> {
@@ -147,7 +157,7 @@ pub fn install_dsh(layout: &Layout, ready: impl FnOnce() -> Result<()>) -> Resul
     }
     // Built next to the final place, so a broken download never replaces a working one.
     let (fresh, old) = beside(layout);
-    let built = build_dsh(layout, &fresh, platform, digest).and_then(|()| ready());
+    let built = build_dsh(&fresh, platform, digest).and_then(|()| ready());
     if built.is_err() {
         let _ = remove_tree(&fresh);
         return built;
@@ -171,7 +181,7 @@ pub fn clear_leftovers(layout: &Layout) -> Result<()> {
     remove_tree(&old)
 }
 
-fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Result<()> {
+fn build_dsh(fresh: &Path, platform: &str, digest: &str) -> Result<()> {
     private_dir(fresh)?;
     let archive = fresh.join("node.tar.gz");
     let name = format!("node-v{NODE_VERSION}-{platform}");
@@ -189,6 +199,7 @@ fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Res
     execute(Command::new(&node).arg("--version").stdout(Stdio::null()))
         .context("Node.js does not run here. On Linux, DeepSeek Harness needs a 64-bit system with glibc 2.28 or later")?;
     say!("Installing DeepSeek Harness {DSH_VERSION}…");
+    let downloads = fresh.join("downloads");
     execute(
         Command::new(&node)
             .arg(fresh.join("node/lib/node_modules/npm/bin/npm-cli.js"))
@@ -197,8 +208,9 @@ fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Res
             .arg(format!("@deepseek-ai/dsh@{DSH_VERSION}"))
             // Its install scripts look for `node` on the path.
             .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", fresh.join("node/bin").display()))
-            .env("npm_config_cache", layout.cache.join("npm")),
+            .env("npm_config_cache", &downloads),
     )?;
+    remove_tree(&downloads)?;
     write_atomic(
         &fresh.join("dsh"),
         b"#!/bin/sh\nhere=$(cd \"$(dirname \"$0\")\" && pwd)\nexec \"$here/node/bin/node\" \"$here/node_modules/@deepseek-ai/dsh/lib/bin.js\" \"$@\"\n",
@@ -206,13 +218,13 @@ fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Res
     )
 }
 
-/// Some Linux systems come with only one of the two programs.
+/// Some Linux systems come with only one of the two programs, and a `curl` from
+/// Ubuntu's snap store may not write into a hidden folder.
 fn download(address: &str, file: &Path) -> Result<()> {
     let with = |program: &str, options: &[&str]| execute(Command::new(program).args(options).arg(file).arg(address));
-    match with("curl", &["-fsSL", "--retry", "3", "-o"]) {
-        Err(error) if error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound) => with("wget", &["-q", "-O"]),
-        done => done,
-    }
+    let is_missing = |error: &anyhow::Error| error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound);
+    with("curl", &["-fsSL", "--retry", "3", "-o"])
+        .or_else(|error| with("wget", &["-q", "-t", "3", "-O"]).map_err(|other| if is_missing(&other) { error } else { other }))
 }
 
 fn execute(command: &mut Command) -> Result<()> {

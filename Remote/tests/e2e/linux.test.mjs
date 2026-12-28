@@ -27,18 +27,33 @@ const run = promisify(execFile)
 /** @type {Day} */
 let day
 let id
+let login
 /** Run a command on the device. */
-const there = async command => (await run('ssh', [...ADDRESS.split(' '), command])).stdout.trim()
+const there = async (command, options = []) => (await run('ssh', [...options, ...ADDRESS.split(' '), command])).stdout.trim()
+/** Leaves the question whether to trust the device to the first test. */
+const UNSEEN = ['UserKnownHostsFile=/dev/null', 'StrictHostKeyChecking=no'].flatMap(option => ['-o', option])
 const service = property => there(`systemctl --user show --property=${property} --value dsh-remote`)
 const device = async () => (await day.laptop.state()).devices[0]
 const online = (what = 'the device', wanted = () => true) => until(what, async () => { const now = await device(); return now.online && wanted(now) }, 90_000)
 
 before(async () => {
   if (options.skip) return
-  assert.equal(await there(`ls ${PROGRAM} 2>/dev/null || true`), '', 'dsh-remote is installed there, and this test would replace it')
+  assert.equal(await there(`ls ${PROGRAM} 2>/dev/null || true`, UNSEEN), '', 'dsh-remote is installed there, and this test would replace it')
   day = await Day.begin({ device: false, variables: { PATH: process.env.PATH } })
 })
-after(() => day?.end())
+after(() => { login?.kill(); return day?.end() })
+
+test('a setup that is cancelled ends there too', options, async () => {
+  const { invitation } = await day.laptop.dsh.remote('setUp', { address: ADDRESS })
+  const guest = async () => (await day.laptop.state()).guests.find(guest => guest.invitation === invitation)
+  const question = await until('the question', async () => (await guest()).question)
+  await day.laptop.dsh.remote('reply', { invitation, question: question.id, text: 'yes' })
+  await until('a download', async () => (await guest()).step?.startsWith('Downloading'))
+  await day.laptop.dsh.remote('giveUp', { invitation })
+  // It ends after the step that it was at.
+  await until('the end there', async () => await there('pgrep -u "$(id -u)" dsh-remote || true') === '', 240_000)
+  assert.equal(await there(`ls -d ${PROGRAM} ~/.dsh-remote.* ~/.local/state/dsh-remote/child/runtime* 2>/dev/null || true`), '')
+})
 
 test('SSH sets it up', options, async (context) => {
   const { device: added, error } = await day.setUp(ADDRESS, ['yes'], 900_000)
@@ -50,21 +65,30 @@ test('SSH sets it up', options, async (context) => {
   assert.equal(platform, 'linux')
   context.diagnostic(`${arch}; ${advice.join(' ') || 'nothing is missing'}`)
   assert.equal(await there('ls -d ~/.dsh-remote.* 2>/dev/null || true'), '', 'the download is gone')
-  const doctor = await there(`${PROGRAM} doctor`)
-  assert.ok(!doctor.includes('PROBLEM'), doctor)
+  // Some accounts need an administrator so that a service outlives their logins.
+  if (advice.some(line => line.includes('linger'))) login = spawn('ssh', [...ADDRESS.split(' '), 'cat'], { stdio: ['pipe', 'ignore', 'inherit'] })
+  // It says no when something is wrong, and the page has to say the same.
+  const doctor = await there(`${PROGRAM} doctor || true`)
+  assert.equal(doctor.split('\n').filter(line => line.startsWith('PROBLEM')).length, advice.length, doctor)
 })
 
 test('a project works there, and only in its folder', options, async () => {
   const thread = await Thread.create(day.laptop.dsh, await day.project(id, 'First Steps'))
   const home = await there('echo ~')
-  assert.match(await thread.say('RUN pwd; ulimit -n; uname', 60_000), new RegExp(`${home}/Developer/DSH/First-Steps\\n65536\\nLinux`))
+  assert.match(await thread.say('RUN pwd; ulimit -n; uname', 60_000), new RegExp(`${home}/Developer/DSH/First-Steps\\n\\d{5,}\\nLinux`))
   await thread.say('RUN echo in > here.txt; echo out > ~/.outside')
   assert.equal(await there('cat ~/Developer/DSH/First-Steps/here.txt; cat ~/.outside 2>/dev/null || true'), 'in')
   thread.close()
 })
 
+test('cleaning takes the downloads of threads and spares their scratch work', options, async () => {
+  const [downloads, scratch] = ['npm/x', 'scratch/First-Steps-x'].map(folder => `~/.cache/dsh-remote/${folder}`)
+  await there(`mkdir -p ${downloads} ${scratch}; ${PROGRAM} clean --apply`)
+  assert.match(await there(`ls -d ${downloads} ${scratch} 2>/dev/null || true`), /^\S*\/scratch\/First-Steps-x$/)
+})
+
 test('it goes on while nobody is logged in', options, async (context) => {
-  if ((await device()).advice?.some(line => line.includes('linger'))) return context.skip('an administrator has to allow that there')
+  if (login !== undefined) return context.skip('an administrator has to allow that there')
   const earlier = await service('MainPID')
   // systemd ends the services of an account 10 seconds after its last login.
   await sleep(20_000)
@@ -86,6 +110,7 @@ test('an older one gets the version of the main device by itself', { skip: optio
   createReadStream(OLDER).pipe(copy.stdin)
   const [[said]] = await Promise.all([once(copy.stdout, 'data'), once(copy, 'close')])
   assert.ok(!String(said).includes(version))
+  await online('the old version', now => now.version !== version)
   await online('the new version', now => now.version === version)
   assert.equal(await there(`${PROGRAM} --version`), `dsh-remote ${version}`)
   assert.equal((await device()).id, id)

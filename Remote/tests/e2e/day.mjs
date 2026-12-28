@@ -82,7 +82,7 @@ export class Day {
       const guest = (await this.laptop.state()).guests.find(guest => guest.invitation === invitation)
       if (guest.question !== undefined && guest.question.id !== last) {
         last = guest.question.id
-        asked.push([guest.question.text, guest.question.confirm])
+        asked.push([guest.question.text, guest.question.confirm, guest.step])
         await this.laptop.dsh.remote('reply', { invitation, question: last, text: answers.shift() })
       }
       return (guest.device ?? guest.error) && guest

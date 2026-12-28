@@ -262,7 +262,7 @@ fn command(addresses: &[String], kinds: &[(&str, String, &str)], code: &str) -> 
     format!(
         "(case \"$(uname -sm)\" in {kinds}*) echo \"There is no dsh-remote for this computer.\" >&2; exit 1;; esac; s=$1; shift; \
          echo \"Fetching dsh-remote...\"; d=$(mktemp -d \"$HOME/.dsh-remote.XXXXXX\") && trap 'rm -rf \"$d\"' EXIT && f=\"$d/dsh-remote\" && \
-         for a in {}; do {{ curl -fs --connect-timeout 4 -o \"$f\" \"http://$a/$s\" || wget -q -T 4 -O \"$f\" \"http://$a/$s\"; }} 2>/dev/null && break; done; \
+         for a in {}; do {{ curl -fs --connect-timeout 4 -o \"$f\" \"http://$a/$s\" || wget -q -t 1 -T 4 -O \"$f\" \"http://$a/$s\"; }} 2>/dev/null && break; done; \
          echo \"$s  $f\" | \"$@\" -c - >/dev/null 2>&1 || {{ echo \"This command is no longer valid, or the other computer cannot be reached from here.\" >&2; exit 1; }}; \
          chmod 755 \"$f\" && printf %s {code} >\"$d/code\" && \"$f\" join --code-file \"$d/code\")",
         addresses.join(" ")

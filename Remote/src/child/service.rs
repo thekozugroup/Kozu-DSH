@@ -247,6 +247,7 @@ impl Service {
     async fn look_after(self: Arc<Self>, stop: CancellationToken) {
         let mut problem = None;
         let mut paused: HashMap<String, Instant> = HashMap::new();
+        let mut has_no_sandbox = cfg!(target_os = "linux") && !login::can_confine();
         while tokio::time::timeout(ROUND, stop.cancelled()).await.is_err() {
             self.layout.restore_cache(&self.config().projects_root);
             let now: HashSet<String> = self.relay.paused().await.into_iter().collect();
@@ -263,6 +264,11 @@ impl Service {
             // The person may just have done it.
             if !self.device.borrow().advice.is_empty() {
                 self.publish();
+            }
+            // DSH looks for a way to confine commands only once.
+            if has_no_sandbox && *self.running.borrow() == 0 && login::can_confine() {
+                has_no_sandbox = false;
+                self.host.restart();
             }
         }
     }
@@ -494,7 +500,7 @@ impl Service {
         let file = new_program(&self.layout);
         write_atomic(&file, &program, 0o700)?;
         tracing::info!("a main computer brings a newer dsh-remote");
-        let outcome = install::hand_over_to(&file).await;
+        let outcome = install::hand_over_to(&file, &self.config().projects_root).await;
         let _ = std::fs::remove_file(&file);
         outcome.inspect_err(|error| tracing::error!(error = format!("{error:#}"), "cannot update dsh-remote"))
     }

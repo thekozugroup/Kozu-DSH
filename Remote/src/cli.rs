@@ -6,6 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -256,11 +257,18 @@ fn setup(options: SetupOptions) -> Result<StateDir> {
 
 fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir> {
     let state = StateDir::child()?;
+    let is_cancelled = Arc::new(AtomicBool::new(false));
     if let Some(main) = options.main {
         not_the_main_computer(&state, main)?;
         if service.is_none() {
             bail!("this Linux does not use systemd, so nothing here could start dsh-remote. The README of dsh-remote tells how to set it up by hand");
         }
+        // The main computer keeps this input open for as long as it waits.
+        let is_cancelled = is_cancelled.clone();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            is_cancelled.store(true, Ordering::Relaxed);
+        });
     }
     let before = Config::load(&state)?;
     let mut config = match before.clone() {
@@ -275,6 +283,7 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
             dsh: None,
         },
     };
+    let is_named = options.name.is_some();
     if let Some(name) = options.name {
         config.name = config::clean_name(&name)?;
     }
@@ -302,10 +311,18 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
     // has to know comes before that.
     let has_moved = before.is_some_and(|before| (before.listen, before.port) != (config.listen, config.port));
     let part = || -> Result<()> {
+        if is_cancelled.load(Ordering::Relaxed) {
+            bail!("the setup was cancelled");
+        }
         if !service.is_some_and(Service::is_loaded) {
             return Ok(());
         }
-        while options.when_idle && service::status(&state)?.is_some_and(|status| status.running > 0) {
+        // A harness that is just back needs a moment to take up its threads
+        // again. Stopped before that, it would leave them waiting for a person.
+        let mut quiet = 0;
+        while options.when_idle && quiet < 8 {
+            let is_busy = service::status(&state)?.is_some_and(|status| status.running > 0 || status.host == HostState::Starting);
+            quiet = if is_busy { 0 } else { quiet + 1 };
             std::thread::sleep(Duration::from_secs(2));
         }
         if has_moved && outside::is_outside() {
@@ -319,6 +336,13 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
     };
     find_or_install_dsh(&config, &layout, options.yes, || part().and_then(|()| service.map_or(Ok(()), Service::stop)))?;
     part()?;
+    // The page of a main computer may have changed these in the meantime.
+    if let Some(now) = Config::load(&state)? {
+        config.icon = now.icon;
+        if !is_named {
+            config.name = now.name;
+        }
+    }
     config.save(&state)?;
 
     let program = program.install()?;
@@ -348,7 +372,15 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
     let path = runtime()?.block_on(person_environment()).into_iter().find(|(name, _)| name == "PATH");
     if !install::is_on_path(path.as_ref().map(|(_, value)| value.as_os_str())) {
         say!("To run it as just `dsh-remote`, enter this once and open a new terminal:\n");
-        say!("  echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/{}\n", if cfg!(target_os = "macos") { ".zprofile" } else { ".profile" });
+        let uses_zsh = std::env::var("SHELL").is_ok_and(|shell| shell.ends_with("zsh"));
+        let file = if cfg!(target_os = "macos") {
+            ".zprofile"
+        } else if uses_zsh {
+            ".zshrc"
+        } else {
+            ".bashrc"
+        };
+        say!("  echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/{file}\n");
     }
     Ok(state)
 }
@@ -472,7 +504,7 @@ fn join(code: &str, options: SetupOptions) -> Result<()> {
     let knock = |code: Option<String>| -> Result<String> {
         let request = Request::Join { secret: invitation.secret.clone(), name: Some(name.clone()), code };
         let joined: Joined = runtime()?.block_on(async {
-            let link = dial(&identity, invitation.fingerprint, &invitation.addresses).await.context("cannot reach your main computer")?;
+            let (link, _) = dial(&identity, invitation.fingerprint, &invitation.addresses).await.context("cannot reach your main computer")?;
             ask(&link, &request).await
         })?;
         Ok(config::shown_name(&joined.name))
@@ -565,7 +597,7 @@ fn clean(apply: bool) -> Result<()> {
     let state = StateDir::child()?;
     let config = configured(&state)?;
     let layout = Layout::new(&state)?;
-    let before = tree_size(&layout.cache);
+    let before = layout.downloads_size();
     if !apply {
         say!("What threads downloaded takes {} in {}.", size(before), layout.cache.display());
         say!("It comes back when it is needed. To delete it: {} clean --apply", command_name());
@@ -575,7 +607,7 @@ fn clean(apply: bool) -> Result<()> {
         bail!("{} threads are working and may need it. Try again when they are done", status.running);
     }
     layout.empty_cache(&config.projects_root)?;
-    say!("Deleted {} of downloads.", size(before.saturating_sub(tree_size(&layout.cache))));
+    say!("Deleted {} of downloads.", size(before.saturating_sub(layout.downloads_size())));
     Ok(())
 }
 
@@ -640,7 +672,7 @@ fn doctor() -> Result<ExitCode> {
     }
     check(
         "downloads of threads",
-        Ok(format!("{} in {}. Delete them with: {} clean --apply", size(tree_size(&layout.cache)), layout.cache.display(), command_name())),
+        Ok(format!("{} in {}. Delete them with: {} clean --apply", size(layout.downloads_size()), layout.cache.display(), command_name())),
     );
     if cfg!(target_os = "macos") {
         say!("note     Closing the lid can put a laptop to sleep, and threads then wait. Leave it open, or connect a display and power.");
@@ -722,6 +754,8 @@ fn uninstall(purge: bool) -> Result<()> {
         vec![supplies::delete(&state), layout.forget(), remove_tree(&layout.cache), remove_tree(&layout.runtime), install::clear_leftovers(&layout)];
     if purge {
         removals.push(remove_tree(state.root()));
+        // Only if nothing else is in it: a main computer keeps its state there too.
+        let _ = state.root().parent().map(std::fs::remove_dir);
     }
     // Last, so this command can be repeated until then.
     removals.push(match std::fs::remove_file(install::program()?) {
@@ -740,6 +774,10 @@ fn uninstall(purge: bool) -> Result<()> {
     }
     if let Some(projects) = projects {
         say!("Project folders stay in {}.", projects.display());
+    }
+    // Something else may need it, so a person has to decide.
+    if cfg!(target_os = "linux") && Service::new()?.is_some_and(|service| service.outlives_logins()) {
+        say!("Services of your account still run while you are logged out. If nothing else needs that: loginctl disable-linger");
     }
     Ok(())
 }

@@ -37,7 +37,8 @@ const MAX_OUTPUT: u64 = 1024 * 1024;
 
 const OPTIONS: [&str; 11] = [
     // Behind a jump host, this also runs while the person answers for that one.
-    "ConnectTimeout=60",
+    // The system gives up on an address without an answer long before.
+    "ConnectTimeout=300",
     // Notices when the device goes away. Together ten minutes, because this also
     // ends the wait for a person who has to allow the login somewhere else.
     "ServerAliveInterval=30",
@@ -225,7 +226,8 @@ impl Visit {
     /// Follow what happens there, and hand over the program when it is wanted.
     /// Returns the code that the device showed at the end.
     async fn follow(&self, hub: &Arc<Hub>, output: impl AsyncRead + Unpin, input: ChildStdin) -> Result<Option<String>> {
-        let (mut input, mut code) = (Some(input), None);
+        // The setup there ends when its input does, so that stays open until then.
+        let (mut input, mut open, mut code) = (Some(input), None, None);
         let mut lines = BufReader::new(output.take(MAX_OUTPUT)).split(b'\n');
         while let Some(line) = lines.next_segment().await? {
             let line = String::from_utf8_lossy(&line);
@@ -243,40 +245,51 @@ impl Visit {
                     input.write_all(&program).await
                 }
                 .await;
+                open = Some(input);
             } else if let Some(word) = line.split_whitespace().find(|word| word.starts_with(PairingCode::DEVICE)) {
                 code = Some(word.to_owned());
             } else if line.ends_with('…') {
                 self.step(hub, &clean(line)).await;
             }
         }
+        drop(open);
         Ok(code)
     }
 
-    /// Show what ssh itself says. Returns the last of it, which is the reason
-    /// if this fails.
+    /// Show what ssh itself says. Returns the end of it, which is the reason if
+    /// this fails.
     async fn listen(&self, hub: &Hub, errors: impl AsyncRead + Unpin) -> Result<Option<String>> {
-        let mut last = None;
+        let mut said = Vec::new();
         let mut lines = BufReader::new(errors.take(MAX_OUTPUT)).split(b'\n');
         while let Some(line) = lines.next_segment().await? {
             let line = clean(&String::from_utf8_lossy(&line));
-            if line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+            // The end of a long warning. Some settings let ssh go on after it.
+            if let Some((_, place)) = line.strip_prefix("Offending ").and_then(|line| line.split_once(" key in "))
+                && let Some((file, number)) = place.rsplit_once(':')
+            {
                 bail!(
-                    "the SSH key of {} is another one than before. If the device was installed again, remove the old key with \"ssh-keygen -R\" in a terminal. If not, something else may answer in its place",
+                    "the SSH key of {}, or of a computer on the way there, is another one than before. If that computer was installed again, delete line {number} of {file}. If not, something else may answer in its place",
                     self.destination.target
                 );
             }
             // Good news, and advice for whoever runs the server.
             if !line.is_empty() && !line.starts_with("Warning: Permanently added") && !line.starts_with("**") {
                 self.step(hub, &line).await;
-                last = Some(line);
+                if !line.ends_with("please try again.") {
+                    said.push(line);
+                }
             }
         }
-        Ok(last)
+        // ssh often takes more than one line for a reason. That of the setup
+        // there begins with its name.
+        let start = said.iter().rposition(|line| line.starts_with("dsh-remote: ")).unwrap_or(said.len().saturating_sub(3));
+        Ok((!said.is_empty()).then(|| said.split_off(start).join(" ")))
     }
 
     /// Pass on what ssh asks, one question after the other. Never returns
     /// unless something is broken.
     async fn pass_on(&self, hub: &Hub, questions: UnixListener) -> Result<String> {
+        let mut last = None;
         loop {
             let (mut asking, _) = questions.accept().await?;
             let mut asked = Vec::new();
@@ -293,9 +306,17 @@ impl Visit {
             let (sender, answer) = oneshot::channel();
             *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, sender));
             let confirm = kind == "confirm" || text.contains("(yes/no");
-            self.show(hub, |shown| shown.question = Some(Question { id, text, confirm })).await;
+            // Not every kind of login says that an answer was wrong.
+            let is_again = last.replace(text.clone()).as_ref() == Some(&text);
+            self.show(hub, |shown| {
+                if is_again && shown.step.is_none() {
+                    shown.step = Some("This is asked again, so the last answer was probably wrong.".to_owned());
+                }
+                shown.question = Some(Question { id, text, confirm });
+            })
+            .await;
             let text = answer.await?;
-            self.show(hub, |shown| shown.question = None).await;
+            self.show(hub, |shown| (shown.step, shown.question) = (None, None)).await;
             // ssh may have given up in the meantime.
             let _ = asking.write_all(&serde_json::to_vec(&text)?).await;
         }
@@ -333,6 +354,9 @@ impl Drop for Folder {
 /// the hub that started ssh, and prints the answer.
 pub fn ask(socket: &OsStr) -> ExitCode {
     let asked = || -> Result<String> {
+        // ssh may give up while a person thinks. The hub learns that from the end
+        // of the error output, which this program must not keep open.
+        rustix::stdio::dup2_stderr(std::fs::File::options().write(true).open("/dev/null")?)?;
         let text = std::env::args_os().nth(1).unwrap_or_default().to_string_lossy().into_owned();
         let kind = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
         let mut hub = UnixStream::connect(socket)?;
@@ -362,14 +386,20 @@ impl Destination {
     fn parse(typed: &str) -> Result<Self> {
         let refused =
             || Failure::new("dshRemote/ssh-address", "Enter it as you would after ssh in a terminal, for example name@192.168.1.20 or name@host:2222");
-        let mut words = typed.split_whitespace().peekable();
+        let words = shlex::split(typed).ok_or_else(refused)?;
+        let mut words = words.iter().map(String::as_str).peekable();
         words.next_if_eq(&"ssh");
         let (mut options, mut target) = (Vec::new(), None);
         while let Some(word) = words.next() {
             match word {
-                "-p" | "-i" => options.extend([word.to_owned(), words.next().ok_or_else(refused)?.to_owned()]),
+                "-p" | "-i" | "-l" => options.extend([word.to_owned(), words.next().ok_or_else(refused)?.to_owned()]),
+                _ if word.strip_prefix("-p").is_some_and(|port| port.parse::<u16>().is_ok()) => options.push(word.to_owned()),
                 // Any other option could make ssh run something here.
-                _ if word.starts_with('-') || word.contains(char::is_control) || target.is_some() => bail!(refused()),
+                _ if word.starts_with('-') => bail!(Failure::new(
+                    "dshRemote/ssh-option",
+                    "Only the options -p, -i and -l work here. Put others into ~/.ssh/config on this Mac, and enter the name that you gave the device there"
+                )),
+                _ if word.contains(char::is_control) || target.is_some() => bail!(refused()),
                 _ => target = Some(word),
             }
         }
@@ -415,13 +445,15 @@ mod tests {
             ("ssh://me@host:2222/", "-p 2222 -- me@host", "host"),
             ("ssh -i ~/keys/cloud.pem -p 2222 me@host", "-i ~/keys/cloud.pem -p 2222 -- me@host", "host"),
             ("ssh me@host -p 2222", "-p 2222 -- me@host", "host"),
+            ("ssh -p2222 -l me host", "-p2222 -l me -- host", "host"),
+            ("ssh -i \"~/my keys/cloud.pem\" 'me@host'", "-i ~/my keys/cloud.pem -- me@host", "host"),
             ("me@fe80::1", "-- me@fe80::1", "fe80::1"),
             ("me@[fe80::1]:22", "-p 22 -- me@fe80::1", "fe80::1"),
         ] {
             let reached = Destination::parse(typed).unwrap();
             assert_eq!((reached.arguments().collect::<Vec<_>>().join(" ").as_str(), reached.host.as_str()), (wanted, host), "{typed}");
         }
-        for bad in ["", "ssh ", "@host", "me@", "-oProxyCommand=evil", "ssh -o ProxyCommand=evil host", "host -p", "host command", "a\u{7}b"] {
+        for bad in ["", "ssh ", "@host", "me@", "-oProxyCommand=evil", "ssh -o ProxyCommand=evil host", "host -p", "host command", "a\u{7}b", "ssh \"me@host"] {
             assert!(Destination::parse(bad).is_err(), "{bad:?}");
         }
     }

@@ -139,7 +139,7 @@ test('the command of a new invitation updates it and keeps everything', async ()
 
 test('SSH sets it up again and keeps everything', async () => {
   const before = settings()
-  await assert.rejects(day.laptop.dsh.remote('setUp', { address: '-oProxyCommand=x' }), refuses('dshRemote/ssh-address'))
+  await assert.rejects(day.laptop.dsh.remote('setUp', { address: '-oProxyCommand=x' }), refuses('dshRemote/ssh-option'))
   const refused = await day.setUp('me@attic', ['no'])
   assert.deepEqual([refused.name, refused.address, refused.error], ['attic', 'me@attic', 'Host key verification failed.'])
   await day.laptop.dsh.remote('giveUp', { invitation: refused.invitation })
@@ -149,8 +149,8 @@ test('SSH sets it up again and keeps everything', async () => {
 
   const { asked, device: added, error } = await day.setUp('me@attic', ['yes', 'wrong', 'open sesame'])
   assert.equal(error, undefined)
-  assert.deepEqual(asked.map(([text, confirm]) => [text.split('\n').at(-1), confirm]), [
-    ['Are you sure you want to continue connecting (yes/no/[fingerprint])?', true], ["me@attic's password:", false], ["me@attic's password:", false],
+  assert.deepEqual(asked.map(([text, confirm, step]) => [text.split('\n').at(-1), confirm, step?.includes('asked again') ?? false]), [
+    ['Are you sure you want to continue connecting (yes/no/[fingerprint])?', true, false], ['(me@attic) Password:', false, false], ['(me@attic) Password:', false, true],
   ])
   await online()
   assert.equal(added, id)

@@ -72,7 +72,7 @@ impl Service {
                     std::thread::sleep(Duration::from_millis(500));
                 }
                 Err(last.unwrap_or_else(|| anyhow::anyhow!("launchd did not answer")))
-                    .context("cannot start the service. Is someone logged in on this Mac's screen?")
+                    .context("cannot start the service. Is someone logged in on the screen of that Mac?")
             }
             Manager::Systemd => {
                 write_private(&self.file, unit(program, state.as_deref()).as_bytes())?;
@@ -173,7 +173,7 @@ pub fn advice() -> Vec<String> {
     if cfg!(target_os = "linux") && !can_confine() {
         let install = ["apt", "dnf", "zypper"].into_iter().find(|tool| Path::new("/usr/bin").join(tool).exists());
         advice.push(format!(
-            "Threads cannot run commands on this device, because Linux gives DeepSeek Harness no way to confine them here. Enter this there, and then restart DeepSeek Harness: {}",
+            "Threads cannot run commands on this device, because Linux gives DeepSeek Harness no way to confine them here. Enter this there: {}",
             install.map_or_else(|| "install bubblewrap".to_owned(), |tool| format!("sudo {tool} install bubblewrap"))
         ));
     }
@@ -182,7 +182,7 @@ pub fn advice() -> Vec<String> {
 
 /// Whether DSH can keep commands inside their project. It uses either of these,
 /// and without them it runs none.
-fn can_confine() -> bool {
+pub fn can_confine() -> bool {
     std::fs::read_to_string("/sys/kernel/security/lsm").is_ok_and(|names| names.split(',').any(|name| name.trim() == "landlock"))
         || run("bwrap", &["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent", "--", "true"]).is_ok()
 }
@@ -207,7 +207,8 @@ fn run(program: &str, arguments: &[&str]) -> Result<String> {
     }
     let output = command.args(arguments).stdin(Stdio::null()).output().with_context(|| format!("cannot run {program}"))?;
     if !output.status.success() {
-        bail!("{program} {}: {}", arguments.join(" "), String::from_utf8_lossy(&output.stderr).trim());
+        // launchctl adds a line that recommends to run it as root, which is wrong here.
+        bail!("{program} {}: {}", arguments.join(" "), String::from_utf8_lossy(&output.stderr).trim().lines().next().unwrap_or_default());
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

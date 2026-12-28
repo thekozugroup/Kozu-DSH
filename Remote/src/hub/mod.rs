@@ -313,7 +313,7 @@ impl Hub {
         if is_own(&self.state.root().with_file_name("child"), code.fingerprint) {
             bail!(Failure::new("dshRemote/pairing-code", "This code belongs to this Mac"));
         }
-        let link = dial(&self.identity, code.fingerprint, &code.addresses).await.map_err(|error| {
+        let (link, reached) = dial(&self.identity, code.fingerprint, &code.addresses).await.map_err(|error| {
             Failure::new(
                 "dshRemote/unreachable",
                 format!(
@@ -324,7 +324,7 @@ impl Hub {
         })?;
         let request = Request::Pair { secret: code.secret, parent: ParentInfo { name: self.name.clone() } };
         let welcome: Welcome = ask(&link, &request).await?;
-        let addresses = known_addresses(welcome.addresses, &code.addresses);
+        let addresses = known_addresses(welcome.addresses, &code.addresses, &reached);
         let device = Arc::new(Device::new(Record { fingerprint: code.fingerprint, addresses, info: welcome.device, paired_at: now() }));
         let snapshot = serde_json::to_value(device.snapshot())?;
         self.start(device);
@@ -630,7 +630,7 @@ mod tests {
     }
 
     async fn join(guest: &Arc<Identity>, invitation: &PairingCode, name: &str, code: Option<String>) -> Result<Value> {
-        let link = dial(guest, invitation.fingerprint, &invitation.addresses).await?;
+        let (link, _) = dial(guest, invitation.fingerprint, &invitation.addresses).await?;
         ask(&link, &Request::Join { secret: invitation.secret.clone(), name: Some(name.into()), code }).await
     }
 
