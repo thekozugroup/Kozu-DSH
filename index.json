@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "title": "Kozu-DSH",
+  "plugins": [
+    {
+      "name": "@kozu/dsh-quota",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798423770,
+          "engines": {
+            "dsh": ">=0.3.0-rc.5 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/thekozugroup/Kozu-DSH",
+            "commit": "8346f0e0611014b4cad63232e89989927abe5add",
+            "path": "dsh-quota"
+          }
+        }
+      ],
+      "title": "Quota",
+      "description": "Use your Codex and Grok accounts together, see what is left and what your APIs cost, and set monthly limits.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNGQ2YmZlIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cGF0aCBkPSJNNS4yIDE4LjRhOSA5IDAgMSAxIDEzLjYgMCIvPgogIDxwYXRoIGQ9Ik0xMiAxMi42bDQtNC40Ii8+CiAgPGNpcmNsZSBjeD0iMTIiIGN5PSIxMi42IiByPSIxLjUiLz4KICA8cGF0aCBkPSJNOC42IDE4LjRoNi44Ii8+Cjwvc3ZnPgo="
+    }
+  ]
+}
