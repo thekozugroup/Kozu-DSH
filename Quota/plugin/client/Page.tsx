@@ -1,11 +1,11 @@
 /** The Quota page: a title, three tabs, and the tab that is open. */
 import { useRef, useState } from 'react'
 import { Button, IconRefreshOutlineRegular, SegmentedTabs, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { AddApi, Apis, type RenderFactorySlot } from './Apis.tsx'
+import { AddApi, Apis, ProviderDialog, type RenderFactorySlot } from './Apis.tsx'
 import type { Translate } from './locales.ts'
 import { Overview } from './Overview.tsx'
 import { refreshShown, type Call, type Sources } from './state.ts'
-import { AddSubscription, Subscriptions } from './Subscriptions.tsx'
+import { AddSubscription, Plans, Subscriptions } from './Subscriptions.tsx'
 import type { Range } from './types.ts'
 
 const TABS = ['overview', 'subscriptions', 'apis'] as const
@@ -15,6 +15,8 @@ export function Page({ t, call, sources, renderFactorySlot }: { t: Translate; ca
   const [tab, setTab] = useState<Tab>('overview')
   const [range, setRange] = useState<Range>('7d')
   const [refreshing, setRefreshing] = useState(false)
+  /** The DSH provider of the plan that is being added. */
+  const [plan, setPlan] = useState<string | null>(null)
   const slots = useRef(new Map<string, number>())
   const refresh = async () => {
     setRefreshing(true)
@@ -33,7 +35,7 @@ export function Page({ t, call, sources, renderFactorySlot }: { t: Translate; ca
                 icon={refreshing ? <StateDot state="ongoing" size={13} /> : <IconRefreshOutlineRegular size={13} />}>
                 {t('refresh')}
               </Button>
-              {tab === 'subscriptions' && <AddSubscription t={t} call={call} source={sources.subscriptions} variant="primary" className="kq-head-button" />}
+              {tab === 'subscriptions' && <AddSubscription t={t} call={call} sources={sources} addPlan={setPlan} variant="primary" className="kq-head-button" />}
               {tab === 'apis' && <AddApi t={t} renderFactorySlot={renderFactorySlot} />}
             </div>
           </header>
@@ -41,10 +43,12 @@ export function Page({ t, call, sources, renderFactorySlot }: { t: Translate; ca
           <div className="kq-panel" role="tabpanel" id={`kq-panel-${tab}`} aria-labelledby={`kq-tab-${tab}`}>
             {tab === 'overview' && <Overview t={t} sources={sources} range={range} onRange={setRange} slots={slots.current} />}
             {tab === 'subscriptions' && <Subscriptions t={t} call={call} source={sources.subscriptions} />}
+            {tab === 'subscriptions' && <Plans t={t} source={sources.apis} />}
             {tab === 'apis' && <Apis t={t} call={call} source={sources.apis} />}
           </div>
         </div>
       </div>
+      {plan !== null && <ProviderDialog title={t('addSubscription')} t={t} provider={plan} renderFactorySlot={renderFactorySlot} onClose={() => { setPlan(null) }} />}
     </div>
   )
 }

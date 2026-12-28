@@ -24,7 +24,7 @@ A plugin needs `dsh.bundle.patch` and an `icon` in its `package.json`, and a one
 
 1. Publish it as above.
 2. Write `docs/<plugin>.md` with the same sections as the other guides.
-3. Add it to the table and to **Install one plugin** in the [README](README.md).
+3. Add it to the table and to **Install one plugin with a command** in the [README](README.md).
 
 ## Checks
 

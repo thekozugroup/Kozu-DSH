@@ -18,7 +18,9 @@
       },
       "monthlyLimitUsd": 50,
       "blocked": null,
-      "priced": true
+      "priced": true,
+      "plan": false,
+      "keyLimits": null
     },
     {
       "id": "openai-second",
@@ -38,7 +40,9 @@
       },
       "monthlyLimitUsd": 20,
       "blocked": "limit",
-      "priced": true
+      "priced": true,
+      "plan": false,
+      "keyLimits": null
     },
     {
       "id": "claude",
@@ -58,7 +62,9 @@
       },
       "monthlyLimitUsd": null,
       "blocked": null,
-      "priced": true
+      "priced": true,
+      "plan": false,
+      "keyLimits": null
     },
     {
       "id": "example",
@@ -75,7 +81,82 @@
       "spentThisMonth": null,
       "monthlyLimitUsd": null,
       "blocked": null,
-      "priced": false
+      "priced": false,
+      "plan": false,
+      "keyLimits": null
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "models": [
+        {
+          "id": "example/model",
+          "name": "example/model"
+        }
+      ],
+      "kind": "openai-completions",
+      "hasKey": true,
+      "spentThisMonth": {
+        "usd": 18.4,
+        "partial": false
+      },
+      "monthlyLimitUsd": null,
+      "blocked": null,
+      "priced": true,
+      "plan": false,
+      "keyLimits": [
+        {
+          "id": "key",
+          "label": "Weekly key limit",
+          "usedPercent": 84,
+          "resetsAt": 1798761600000,
+          "stale": false,
+          "money": {
+            "spentUsd": 84,
+            "limitUsd": 100
+          }
+        }
+      ]
+    },
+    {
+      "id": "kimi-coding",
+      "name": "Kimi",
+      "baseUrl": "https://api.kimi.com/coding/v1",
+      "models": [
+        {
+          "id": "kimi-example",
+          "name": "kimi-example"
+        }
+      ],
+      "kind": "openai-completions",
+      "hasKey": true,
+      "spentThisMonth": {
+        "usd": 0,
+        "partial": false
+      },
+      "monthlyLimitUsd": null,
+      "blocked": null,
+      "priced": false,
+      "plan": true,
+      "keyLimits": [
+        {
+          "id": "limit_5h",
+          "label": "5 hours",
+          "usedPercent": 22,
+          "resetsAt": 1798440000000,
+          "stale": false,
+          "money": null
+        },
+        {
+          "id": "limit_7d",
+          "label": "Weekly",
+          "usedPercent": 61,
+          "resetsAt": 1798732800000,
+          "stale": false,
+          "money": null
+        }
+      ]
     }
   ],
   "monthStartsAt": 1796112000000

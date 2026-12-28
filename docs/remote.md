@@ -19,13 +19,17 @@
 
 ## Install
 
-Install it on the main Mac only. Quit DeepSeek Harness, then paste this into **Terminal**:
+Install it on the main Mac only.
+
+In DeepSeek Harness, open **Plugins**, then **Discover**, and choose **Install** beside **Remote**. The first time, [add the address of these plugins](../README.md#install-inside-deepseek-harness) there.
+
+Or quit DSH and paste this into **Terminal**:
 
 ```bash
 D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugroup/Kozu-DSH.git "$D" && sh "$D/install.sh" remote
 ```
 
-[Before you install](../README.md#before-you-install) lists what your Mac needs. You can also [install it inside DSH](../README.md#install-inside-deepseek-harness).
+[Before you install](../README.md#before-you-install) lists what your Mac needs.
 
 ## Set up
 
@@ -87,7 +91,7 @@ These commands are for **Terminal** on the device:
 
 ## Update and remove
 
-To update the main Mac, run the install command again, or choose **Update** in [Discover](../README.md#install-inside-deepseek-harness). Devices, icons and choices are kept. To update a device, run a new command from **Add device** there.
+To update the main Mac, choose **Update** beside **Remote** in [Discover](../README.md#updates). Devices, icons and choices are kept. To update a device, run a new command from **Add device** there.
 
 To remove a device, choose **Remove…** in **Settings**, **Devices**, and run `~/.local/bin/dsh-remote uninstall` on it. Its project folders stay. To remove Remote, do this for each device first. Then open **Plugins**, **Remote**, and choose **Uninstall** in the **…** menu.
 

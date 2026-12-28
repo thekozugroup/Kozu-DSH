@@ -1,11 +1,11 @@
-/** The Codex and Grok pools: what is left altogether, and each account. */
+/** The Codex and Grok pools: what is left altogether, and each account. Below them, the plans DSH itself keeps. */
 import { useEffect, useId, useState } from 'react'
 import {
   Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconPlusOutlineRegular, Modal, SegmentedControl, Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { isHttpUrl, moment } from './format.ts'
+import { isHttpUrl, moment, whole } from './format.ts'
 import type { Key, Translate } from './locales.ts'
-import { Dialog, ErrorText, failureText, Group, Loaded, Notice, Row, SwitchRow, useAction, useActionButton, WindowRow } from './parts.tsx'
+import { Dialog, ErrorText, failureText, Group, Loaded, Notice, Row, SwitchRow, useAction, useActionButton, useSource, WindowRow } from './parts.tsx'
 import { followLogin, settle, type Call, type Failure, type Sources } from './state.ts'
 import type {
   ImportCandidate, LoginFlow, Pool, PoolRule, ResetCredit, ResetTicket, SubscriptionAccount,
@@ -31,6 +31,28 @@ export function Subscriptions(props: Props) {
   )
 }
 
+/** Plans DSH sends requests to by itself, with what their provider says of them. */
+export function Plans({ t, source }: { t: Translate; source: Sources['apis'] }) {
+  const { value, error } = useSource(source)
+  return (
+    <>
+      {error !== null && <Notice alert text={failureText(t, error)} />}
+      {value?.apis.filter(({ plan }) => plan).map(({ id, name, keyLimits }) => (
+        <Group key={id} title={name} note={t('planNote')}>
+          <div className="kq-card">
+            {keyLimits?.map(window => <WindowRow key={window.id} t={t} window={window} owner={name} />)
+              ?? <Row title={t('usage')} hint={t('planUnknown')}><span className="kq-value">{t('unknown')}</span></Row>}
+          </div>
+        </Group>
+      ))}
+    </>
+  )
+}
+
+/** "1,250", or null when there is nothing to show. */
+const paid = (t: Translate, { available, amount }: SubscriptionAccount['credits']) =>
+  !available || amount === null ? null : amount === 'unlimited' ? t('unlimited') : amount > 0 && amount < 1 ? '<1' : whole(Math.round(amount))
+
 function ImportRow({ t, call, source, found, pools }: Props & { found: ImportCandidate; pools: readonly Pool[] }) {
   const { error, button } = useActionButton(t)
   const pool = pools.find(({ provider }) => provider === found.provider)
@@ -47,6 +69,7 @@ function PoolGroup({ pool, ...props }: Props & { pool: Pool }) {
   const { accounts, combined, name } = pool
   const several = accounts.length > 1
   const included = accounts.filter(account => !account.paused)
+  const credits = included.flatMap(({ credits: { available, amount } }) => available && typeof amount === 'number' ? amount : [])
   const signedOut = accounts.filter(account => account.state === 'needsLogin').length
   const [chosen, setChosen] = useState<boolean | null>(null)
   // An account that needs the user is not left folded away.
@@ -66,6 +89,7 @@ function PoolGroup({ pool, ...props }: Props & { pool: Pool }) {
           {combined.length === 0
             ? <Row title={t('usage')} hint={t('togetherUnknown')}><span className="kq-value">{t('unknown')}</span></Row>
             : combined.map(window => <WindowRow key={window.id} t={t} window={window} owner={`${name}, ${t('all')}`} />)}
+          {credits.length > 0 && <Row title={t('paidCredits')}><span className="kq-value">{whole(Math.round(credits.reduce((sum, amount) => sum + amount, 0)))}</span></Row>}
           {several && <RuleRow {...props} pool={pool} />}
         </div>
       )}
@@ -118,6 +142,7 @@ function AccountCard({ t, call, source, account, choice, onSignIn }: Props & {
   const expired = state === 'needsLogin'
   const close = () => { setOpen(null) }
   const { word, tone } = STATES[state]
+  const amount = paid(t, credits)
 
   return (
     <div className="kq-card" role="group" aria-label={name}>
@@ -133,7 +158,7 @@ function AccountCard({ t, call, source, account, choice, onSignIn }: Props & {
           onChange={next => source.change(() => call('account.pause', { id, paused: !next }))} />
       )}
       <SwitchRow t={t} title={t('credits')} label={t('creditsName', { name })} checked={credits.on}
-        hint={t(credits.available === null ? 'creditsUnknown' : credits.available ? 'creditsHint' : 'noCredits')}
+        hint={[amount !== null && t('creditsLeft', { amount }), t(credits.available === null ? 'creditsUnknown' : credits.available ? 'creditsHint' : 'noCredits')].filter(Boolean).join(' ')}
         onChange={next => source.change(() => call('account.credits', { id, on: next }))} />
       {resets === null || resets.length === 0
         ? <Row title={t('resets')}><span className="kq-value">{t(resets === null ? 'resetsUnknown' : 'noResets')}</span></Row>
@@ -219,10 +244,19 @@ function ResetDialog({ t, call, source, ticket, onClose, onUnsure }: Props & { t
 
 type Provider = Pick<Pool, 'provider' | 'name'>
 const PROVIDERS: readonly Provider[] = [{ provider: 'codex', name: 'Codex' }, { provider: 'grok', name: 'Grok' }]
+/** Plans DSH can use by itself, by the id it has for them. Claude is left out: Anthropic lets no other app offer its sign-in. */
+const PLANS = [
+  { id: 'kimi-coding', name: 'Kimi', hint: 'kimiPlan' },
+  { id: 'zai', name: 'GLM', hint: 'glmPlan' },
+  { id: 'minimax', name: 'MiniMax', hint: 'minimaxPlan' },
+  { id: 'qwen-token-plan-individual', name: 'Qwen', hint: 'qwenPlan' },
+  { id: 'github-copilot', name: 'GitHub Copilot', hint: 'copilotPlan' },
+] as const satisfies readonly { id: string; name: string; hint: Key }[]
 
-/** A button that lets the user pick a subscription and signs in to it. */
-export function AddSubscription({ className, variant, ...props }: Props & { className: string; variant: 'primary' | 'outline' }) {
-  const { t } = props
+/** A button that lets the user pick a subscription and signs in to it. `addPlan` opens DSH's form for one DSH keeps. */
+export function AddSubscription({ t, call, sources, addPlan, className, variant }: {
+  t: Translate; call: Call; sources: Sources; addPlan: (provider: string) => void; className: string; variant: 'primary' | 'outline'
+}) {
   const [adding, setAdding] = useState<Provider | 'pick' | null>(null)
   const close = () => { setAdding(null) }
   return (
@@ -236,12 +270,28 @@ export function AddSubscription({ className, variant, ...props }: Props & { clas
                 <Button variant="outline" size="sm" aria-label={`${t('signIn')}, ${each.name}`} onClick={() => { setAdding(each) }}>{t('signIn')}</Button>
               </Row>
             ))}
+            <PlanRows t={t} source={sources.apis} onAdd={provider => {
+              close()
+              addPlan(provider)
+            }} />
           </div>
         </Modal>
       )}
-      {adding !== null && adding !== 'pick' && <LoginDialog {...props} pool={adding} account={null} onClose={close} />}
+      {adding !== null && adding !== 'pick' && <LoginDialog t={t} call={call} source={sources.subscriptions} pool={adding} account={null} onClose={close} />}
     </>
   )
+}
+
+function PlanRows({ t, source, onAdd }: { t: Translate; source: Sources['apis']; onAdd: (provider: string) => void }) {
+  const { value } = useSource(source)
+  return PLANS.map(({ id, name, hint }) => (
+    <Row key={id} title={name} hint={t(hint)}>
+      {/* DSH has room for one of each, and leaves it out of its form then. */}
+      {value?.apis.some(api => api.id === id)
+        ? <span className="kq-value">{t('added')}</span>
+        : <Button variant="outline" size="sm" aria-label={`${t('add')}, ${name}`} onClick={() => { onAdd(id) }}>{t('add')}</Button>}
+    </Row>
+  ))
 }
 
 /** Signs in through the browser. Closing it stops the sign-in. */

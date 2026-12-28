@@ -523,7 +523,7 @@ test('fast mode is kept per chat, and new chats start with the latest pick', asy
 test('paid credits are used only when allowed, and only when no plan has anything left', async () => {
   const on = await pooled({ ann: [[WEEK, 100, DAY]], bob: [[WEEK, 50, 3 * DAY]] }, { credits: { has_credits: true, unlimited: false, balance: '5' } })
   const used = async options => (await on.used(options)).name
-  assert.deepEqual(on.account(await on.call('subscriptions'), 'ann').credits, { on: false, available: true })
+  assert.deepEqual(on.account(await on.call('subscriptions'), 'ann').credits, { on: false, available: true, amount: 5 })
   await assert.rejects(used({ exclude: [on.ids.bob] }), leaseCode('limited'))
   await on.start()
   await assert.rejects(used({ exclude: [on.ids.bob] }), leaseCode('limited'), 'also in the first request, before any quota is known')
@@ -541,6 +541,11 @@ test('paid credits are used only when allowed, and only when no plan has anythin
   on.upstream.usage.set('acct-ann/ann', codexUsage(on.time, [[WEEK, 100, DAY]], { credits: { has_credits: false } }))
   await on.call('subscriptions', { refresh: true })
   await assert.rejects(used({ exclude: [on.ids.bob] }), leaseCode('limited'), 'they are gone')
+  for (const [credits, amount] of [[{ has_credits: true, balance: '1249.5' }, 1249.5], [{ unlimited: true, balance: null }, 'unlimited'], [{ has_credits: true }, null]]) {
+    on.upstream.usage.set('acct-ann/ann', codexUsage(on.time, [[WEEK, 100, DAY]], { credits }))
+    on.time += 6 * MINUTE
+    assert.equal(on.account(await on.call('subscriptions', { refresh: true }), 'ann').credits.amount, amount)
+  }
 })
 
 test('a 429 rests one model for an hour at most, once, and the error says when to come back', async () => {

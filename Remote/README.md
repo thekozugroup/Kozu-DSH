@@ -108,7 +108,7 @@ Everything else is in `~/Library/Application Support/dsh-remote`.
 
 ## Update and remove
 
-To update the main Mac, uninstall the plugin in DSH, then install the new package. Devices, icons and choices are kept. To update a device, run a new command from **Add device** there. It keeps everything.
+To update the main Mac, choose **Update** in [Discover](../README.md#updates). Devices, icons and choices are kept. To update a device, run a new command from **Add device** there. It keeps everything.
 
 To remove a device, choose **Remove…** in **Settings**, **Devices**, and run `~/.local/bin/dsh-remote uninstall` on it.
 

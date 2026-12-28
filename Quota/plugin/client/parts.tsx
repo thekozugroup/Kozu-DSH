@@ -1,10 +1,10 @@
 /** The building blocks the tabs share, in DSH's own settings and plugin page styles. */
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button, IconWarningOutlineRegular, Modal, StateDot, Switch, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { level, moment, type Level } from './format.ts'
+import { dollars, level, limitDollars, moment, type Level } from './format.ts'
 import type { Key, Translate } from './locales.ts'
 import type { Failure, Snapshot, Source } from './state.ts'
-import type { QuotaWindow } from './types.ts'
+import type { KeyLimit, QuotaWindow } from './types.ts'
 
 export const failureText = (t: Translate, { code, message }: Failure): string => t(code, { message }).trim()
 
@@ -183,14 +183,14 @@ export function Meter({ label, percent, text }: { label: string; percent: number
   )
 }
 
-/** One limit of a plan: how much is used, and when it starts again. */
-export function WindowRow({ t, window, owner, prefix }: { t: Translate; window: QuotaWindow; owner: string; prefix?: string }) {
-  const { label, usedPercent, resetsAt, stale } = window
-  const used = t('used', { percent: Math.round(usedPercent) })
+/** One limit of a plan or a key: how much is used, and when it starts again. */
+export function WindowRow({ t, window, owner, prefix }: { t: Translate; window: QuotaWindow & Partial<KeyLimit>; owner: string; prefix?: string }) {
+  const { label, usedPercent, resetsAt, stale, money } = window
+  const used = money ? t('spentOfKey', { spent: dollars(money.spentUsd), limit: limitDollars(money.limitUsd) }) : t('used', { percent: Math.round(usedPercent) })
   return (
     <Row title={prefix === undefined ? label : `${prefix} · ${label}`}
       tags={<><LevelTag t={t} percent={usedPercent} />{stale && <Tag tone="neutral">{t('outOfDate')}</Tag>}</>}
-      hint={resetsAt === null || resetsAt <= Date.now() ? t('resetUnknown') : t('resetsAt', { time: moment(resetsAt) })}
+      hint={money && resetsAt === null ? t('neverResets') : resetsAt === null || resetsAt <= Date.now() ? t('resetUnknown') : t('resetsAt', { time: moment(resetsAt) })}
       below={<Meter label={`${owner}, ${label}`} percent={usedPercent} text={used} />}>
       <span className="kq-value">{used}</span>
     </Row>

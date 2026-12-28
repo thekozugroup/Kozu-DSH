@@ -15,13 +15,15 @@
 
 ## Install
 
-Quit DeepSeek Harness, then paste this into **Terminal**:
+In DeepSeek Harness, open **Plugins**, then **Discover**, and choose **Install** beside **Headline**. The first time, [add the address of these plugins](../README.md#install-inside-deepseek-harness) there.
+
+Or quit DSH and paste this into **Terminal**:
 
 ```bash
 D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugroup/Kozu-DSH.git "$D" && sh "$D/install.sh" headline
 ```
 
-[Before you install](../README.md#before-you-install) lists what your Mac needs. You can also [install it inside DSH](../README.md#install-inside-deepseek-harness).
+[Before you install](../README.md#before-you-install) lists what your Mac needs.
 
 Open DSH again. Until you choose something else, you see the DeepSeek logo.
 
@@ -60,7 +62,7 @@ For the date and time, use these parts in any order:
 
 ## Update and remove
 
-To update, run the install command again, or choose **Update** in [Discover](../README.md#install-inside-deepseek-harness). Your headline is kept.
+To update, choose **Update** beside **Headline** in [Discover](../README.md#updates). Your headline is kept.
 
 To remove it, open **Plugins**, **Headline**, and choose **Uninstall** in the **…** menu.
 

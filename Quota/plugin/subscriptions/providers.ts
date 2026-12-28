@@ -17,8 +17,8 @@ export const CALLBACKS = { codex: { host: 'localhost', path: '/auth/callback' },
 export interface Grant { access: string; refresh: string; expires: number }
 export interface Window { id: string; label: string; usedPercent: number; resetsAt: number | null; seconds: number }
 export interface Credit { id: string; title: string | null; expiresAt: number | null }
-/** `credits` are resets. `hasCredits`: there is paid credit to go on with once the plan is used up. */
-export interface Quota { plan: string | null; windows: Window[]; credits: Credit[] | null; hasCredits: boolean }
+/** `credits` are resets. `hasCredits`: there is paid credit to go on with once the plan is used up, and `paid` is how much. */
+export interface Quota { plan: string | null; windows: Window[]; credits: Credit[] | null; hasCredits: boolean; paid: number | 'unlimited' | null }
 
 type Json = Record<string, any>
 const object = (value: unknown): Json => (typeof value === 'object' && value !== null ? value as Json : {})
@@ -186,7 +186,13 @@ async function codexQuota(io: Io, access: string, account: string | null): Promi
   const plan = text(json.plan_type)
   const none = object(json.rate_limit_reset_credits).available_count === 0
   const paid = object(json.credits)
-  return { plan: plan && capital(plan), windows, hasCredits: (paid.has_credits === true || paid.unlimited === true) && paid.overage_limit_reached !== true, credits: none ? [] : await codexCredits(io, access, account).catch(() => null) }
+  return {
+    plan: plan && capital(plan), windows,
+    hasCredits: (paid.has_credits === true || paid.unlimited === true) && paid.overage_limit_reached !== true,
+    // OpenAI writes the number as text.
+    paid: paid.unlimited === true ? 'unlimited' : number(parseFloat(paid.balance)),
+    credits: none ? [] : await codexCredits(io, access, account).catch(() => null),
+  }
 }
 async function codexCredits(io: Io, access: string, account: string | null): Promise<Credit[]> {
   const answer = await ask(io, 'codex', CODEX_CREDITS, { headers: codexCreditHeaders(access, account) }, 10_000)
@@ -217,7 +223,8 @@ async function grokQuota(io: Io, access: string): Promise<Quota> {
   if (used !== null && seconds !== null && seconds > 0) windows.push(windowOf(seconds, used, end))
   const [spent, limit] = [number(object(config.used).val), number(object(config.monthlyLimit).val)]
   if (spent !== null && limit !== null && limit > 0 && windows[0]?.id !== 'monthly') windows.push(windowOf(720 * HOUR, spent / limit * 100, date(config.billingPeriodEnd)))
-  return { plan: text(json.subscriptionTier), windows, credits, hasCredits: (number(object(config.prepaidBalance).val) ?? 0) > 0 }
+  // xAI does not say what its balance is counted in, so it is not shown as an amount.
+  return { plan: text(json.subscriptionTier), windows, credits, hasCredits: (number(object(config.prepaidBalance).val) ?? 0) > 0, paid: null }
 }
 
 export const quota = (io: Io, provider: SubscriptionProvider, access: string, account: string | null) =>

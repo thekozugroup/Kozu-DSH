@@ -31,7 +31,8 @@
           ],
           "credits": {
             "on": false,
-            "available": false
+            "available": false,
+            "amount": 0
           }
         },
         {
@@ -61,7 +62,8 @@
           ],
           "credits": {
             "on": false,
-            "available": true
+            "available": true,
+            "amount": 1250
           }
         }
       ],
@@ -100,7 +102,8 @@
           "resets": null,
           "credits": {
             "on": false,
-            "available": false
+            "available": false,
+            "amount": null
           }
         }
       ],

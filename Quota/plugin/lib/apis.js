@@ -7,6 +7,7 @@
  */
 import { BlockList, isIP } from 'node:net'
 import { quotaError } from './failure.js'
+import { keyLimits } from './keys.js'
 import { sourceOf } from './limits.js'
 import { pricesAt } from './prices.js'
 
@@ -29,17 +30,21 @@ export function apis(ctx, limits) {
     })
     return {
       monthStartsAt: spend.monthStartsAt,
-      apis: (await Promise.all(configured(ctx).map(async ({ id, name, baseUrl, profile }) => {
+      apis: (await Promise.all(configured(ctx).map(async (provider) => {
+        const { id, name, baseUrl, profile } = provider
         const { spentThisMonth, monthlyLimitUsd, blocked } = spend.sources.get(sourceOf(id))
           ?? { spentThisMonth: { usd: 0, partial: false }, monthlyLimitUsd: null, blocked: null }
         const models = profile.models?.length > 0 ? profile.models : await ctx.llm.listModels(id).catch(() => [])
         return {
           id, name, baseUrl, spentThisMonth, monthlyLimitUsd, blocked,
           kind: KINDS.includes(profile.api) ? profile.api : null,
-          priced: await isPriced({ id, baseUrl }),
+          plan: await payerOf(ctx, provider) === 'subscription',
+          priced: await isPriced(ctx, provider),
+          keyLimits: await keyLimits(baseUrl, () => keyOf(ctx, provider), signal),
           models: models.map((/** @type {any} */ model) => ({ id: model.id, name: model.name || model.id })),
           hasKey: Object.keys(profile.headers ?? {}).some(header => KEY_HEADER.test(header))
-            || (!!profile.apiKeyEnv && (await ctx.credentials.describe(profile.apiKeyEnv)).configured),
+            || (!!profile.apiKeyEnv && (await ctx.credentials.describe(profile.apiKeyEnv)).configured)
+            || await signedIn(ctx, id) !== undefined,
         }
         // DSH always has its own DeepSeek services, also when nobody has set them up.
       }))).filter(api => !api.id.startsWith('deepseek-') || api.hasKey || api.monthlyLimitUsd !== null || api.spentThisMonth?.usd || api.spentThisMonth?.partial),
@@ -52,7 +57,7 @@ export function apis(ctx, limits) {
     'api.limit': async (/** @type {any} */ { id, monthlyUsd }, /** @type {AbortSignal} */ signal) => {
       const provider = configured(ctx).find(provider => provider.id === id)
       if (provider === undefined) throw quotaError('invalid', 'DeepSeek Harness has no such API')
-      if (monthlyUsd !== null && !await isPriced(provider)) throw quotaError('invalid', 'Quota does not know the prices of this API, so it cannot limit what it costs')
+      if (monthlyUsd !== null && !await isPriced(ctx, provider)) throw quotaError('invalid', 'Quota does not know the prices of this API, so it cannot limit what it costs')
       await limits.set(id, monthlyUsd, signal)
       return list(signal)
     },
@@ -73,12 +78,15 @@ export function configured({ settings, llm }) {
     const profile = settingsPath.reduce((/** @type {any} */ value, /** @type {string} */ key) => value?.[key], values.get(settingsNs)) ?? {}
     return {
       id: /** @type {string} */ (id),
-      name: /** @type {string} */ (profile.displayName || displayName || running.get(id) || id),
+      name: /** @type {string} */ (profile.displayName || NAMES.get(id) || displayName || running.get(id) || id),
       baseUrl: withoutSecrets(profile.baseURL ?? defaultBaseURL ?? (id === 'deepseek-official' ? DEEPSEEK : undefined)),
       profile,
     }
   })
 }
+
+/** The plans the page offers to add. DSH calls them by their ids. */
+const NAMES = new Map([['kimi-coding', 'Kimi'], ['zai', 'GLM'], ['minimax', 'MiniMax'], ['qwen-token-plan-individual', 'Qwen'], ['github-copilot', 'GitHub Copilot']])
 
 /** The only provider of DSH that does not tell its address. */
 const DEEPSEEK = 'https://api.deepseek.com'
@@ -109,8 +117,31 @@ export function billingOf({ id, baseUrl }) {
   return local ? 'other' : PLANS.has(id) || PLAN_ADDRESS.test(baseUrl ?? '') ? 'subscription' : 'api'
 }
 
-/** Whether a request to it has a price that can be counted: not on a plan, and not at a server or gateway of the user's own. @param {{ id: string, baseUrl: string | null }} provider */
-const isPriced = async provider => billingOf(provider) === 'api' && pricesAt(provider.baseUrl)
+/** What DSH keeps for a provider the user signed in to there. DSH refuses to look for some ids. @param {any} ctx @param {string} id */
+const signedIn = async ({ credentials }, id) => {
+  try {
+    return await credentials.readRecord(`llm-pi-ai/${id}`)
+  } catch {
+    return undefined
+  }
+}
+
+/** The key DSH uses for a provider, if there is one that works now. @param {any} ctx @param {{ id: string, profile?: any }} provider @returns {Promise<string | undefined>} */
+async function keyOf(ctx, { id, profile }) {
+  const set = profile?.apiKeyEnv && (await ctx.credentials.resolve(profile.apiKeyEnv).catch(() => undefined))?.value
+  if (set) return set
+  const { key, payload } = await signedIn(ctx, id) ?? {}
+  return key ?? (payload?.expires > Date.now() ? payload.access : undefined)
+}
+
+/** Like `billingOf`, but MiniMax has plans and paid keys at one address, so there the key tells. @param {any} ctx @param {{ id: string, baseUrl: string | null, profile?: any }} provider */
+export async function payerOf(ctx, provider) {
+  const kind = billingOf(provider)
+  return kind === 'api' && /^https:\/\/api\.minimaxi?\.(io|com)\//.test(provider.baseUrl ?? '') && (await keyOf(ctx, provider))?.startsWith('sk-cp-') ? 'subscription' : kind
+}
+
+/** Whether a request to it has a price that can be counted: not on a plan, and not at a server or gateway of the user's own. @param {any} ctx @param {{ id: string, baseUrl: string | null, profile?: any }} provider */
+const isPriced = async (ctx, provider) => await payerOf(ctx, provider) === 'api' && pricesAt(provider.baseUrl)
 
 /** @param {string | undefined} address */
 function withoutSecrets(address) {

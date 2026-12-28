@@ -180,11 +180,15 @@ function ModelsPage() {
   const { createElement: h, useEffect, useState } = require('react')
   const [ready, setReady] = useState(false)
   const [open, setOpen] = useState(false)
+  const [provider, setProvider] = useState('amazon-bedrock')
   useEffect(() => { setTimeout(() => { setReady(true) }, 60) }, [])
   const { entry, component } = slots['settings.models.footer']
   return h('div', { 'data-slot-factory': '' },
     open
-      ? h('button', { onClick: () => { setOpen(false) } }, 'Close the form of DSH')
+      ? h('div', null,
+          h('select', { 'aria-label': 'Provider', value: provider, onChange: event => { setProvider(event.target.value) } }, ['amazon-bedrock', 'zai'].map(id => h('option', { key: id, value: id }, id))),
+          h('p', null, `The form for ${provider}`),
+          h('button', { onClick: () => { setOpen(false) } }, 'Close the form of DSH'))
       : h('div', { className: 'x_addActions', style: { display: 'flex' } },
           h('button', { className: 'x_addButton', disabled: !ready, onClick: () => { setOpen(true) } }, h('svg'), 'Add model provider')),
     h(component, { t: ctx.locale.bind(entry.locale), ...entry.inject() }))

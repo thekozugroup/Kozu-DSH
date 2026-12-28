@@ -1,10 +1,10 @@
 /** What is used now, and what was used and spent over a period. */
-import { useId, type ReactNode } from 'react'
+import { Fragment, useId, type ReactNode } from 'react'
 import { SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { DailyChart, SLOTS } from './Chart.tsx'
 import { assignSlots, compact, date, level, limitPercent, moment, money, startsBefore, whole } from './format.ts'
 import type { Translate } from './locales.ts'
-import { ApiSpend } from './Apis.tsx'
+import { ApiSpend, KeyLimits } from './Apis.tsx'
 import { failureText, Group, Loaded, Notice, Row, useSource, WindowRow } from './parts.tsx'
 import type { Sources } from './state.ts'
 import type { Money, Range, SourceKind, Usage } from './types.ts'
@@ -29,24 +29,29 @@ export function Overview({ t, sources, range, onRange, slots }: {
   )
 }
 
-/** Each pool's limits, and the APIs that are near or at theirs. */
+/** Everything with a limit: the pools, and the APIs with one of Quota's or their provider's. */
 function LimitsNow({ t, sources }: { t: Translate; sources: Sources }) {
   const subscriptions = useSource(sources.subscriptions)
   const apis = useSource(sources.apis)
   const pools = subscriptions.value?.pools.filter(pool => pool.accounts.length > 0) ?? []
-  const near = apis.value?.apis.filter(api => api.blocked || level(limitPercent(api) ?? 0) !== 'ok') ?? []
+  const limited = apis.value?.apis.filter(api => api.blocked || limitPercent(api) !== null || api.keyLimits?.length) ?? []
   const old = [subscriptions, apis].find(({ error }) => error !== null)
   const time = old?.at == null ? '' : ` ${t('old', { time: moment(old.at) })}`
   return (
     <>
       {old?.error != null && <Notice alert text={failureText(t, old.error) + time} />}
-      {pools.length + near.length > 0 && (
+      {pools.length + limited.length > 0 && (
         <Group title={t('limitsNow')}>
           <div className="kq-card">
             {pools.map(pool => pool.combined.length === 0
               ? <Row key={pool.provider} title={pool.name}><span className="kq-value">{t('unknown')}</span></Row>
               : pool.combined.map(window => <WindowRow key={`${pool.provider} ${window.id}`} t={t} window={window} owner={pool.name} prefix={pool.name} />))}
-            {near.map(api => <ApiSpend key={api.id} t={t} api={api} source={sources.apis} monthStartsAt={apis.value!.monthStartsAt} />)}
+            {limited.map(api => (
+              <Fragment key={api.id}>
+                {(api.blocked || limitPercent(api) !== null) && <ApiSpend t={t} api={api} source={sources.apis} monthStartsAt={apis.value!.monthStartsAt} />}
+                <KeyLimits t={t} api={api} />
+              </Fragment>
+            ))}
           </div>
         </Group>
       )}

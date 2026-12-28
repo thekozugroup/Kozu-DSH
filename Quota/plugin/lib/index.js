@@ -5,7 +5,7 @@
  */
 import { fileURLToPath } from 'node:url'
 import { dshPath } from '@deepseek-ai/dsh-home-paths'
-import { apis, billingOf, configured, OWN } from './apis.js'
+import { apis, configured, OWN, payerOf } from './apis.js'
 import { Core } from './core.js'
 import { decisions } from './decisions.js'
 import { failed, quotaError } from './failure.js'
@@ -62,7 +62,7 @@ export function apply(ctx) {
     if (OWN.has(id)) return next()
     const counted = () => metered(next(), (usage, cutOff) => record(async () => {
       const { name, baseUrl, profile } = provider(id)
-      const kind = billingOf({ id, baseUrl })
+      const kind = await payerOf({ credentials: ctx.get('credentials') }, { id, baseUrl, profile })
       const tokens = usage && tokensOf(usage)
       const price = kind === 'other' ? null
         : await priceOf({ provider: id, baseUrl, model, inputTokens: tokens?.input, longCache: profile?.cacheRetention === 'long' })

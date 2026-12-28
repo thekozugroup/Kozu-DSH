@@ -1,11 +1,11 @@
 /** Every other provider in DSH: what it cost this month and its limit. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, IconPlusOutlineRegular, Modal, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { date, limitDollars, limitPercent, money, nextMonth, parseDollars } from './format.ts'
 import type { Translate } from './locales.ts'
-import { watchAddButton } from './ModelsPage.tsx'
+import { openForm, watchAddButton } from './ModelsPage.tsx'
 import {
-  Dialog, ErrorText, failureText, Field, Group, LevelTag, Loaded, Meter, Row, useAction, useActionButton,
+  Dialog, ErrorText, failureText, Field, Group, LevelTag, Loaded, Meter, Row, useAction, useActionButton, WindowRow,
 } from './parts.tsx'
 import type { Call, Failure, Sources } from './state.ts'
 import type { Api, Apis as ApisValue } from './types.ts'
@@ -20,16 +20,21 @@ export function Apis(props: Props) {
 function View({ value, ...props }: Props & { value: ApisValue }) {
   const { t, call, source } = props
   const [limiting, setLimiting] = useState<Api | null>(null)
+  // Plans are among the subscriptions. One with a limit from earlier still shows, for the limit to be removed.
+  const apis = value.apis.filter(({ plan, monthlyLimitUsd }) => !plan || monthlyLimitUsd !== null)
   return (
     <>
-      {value.apis.length === 0
+      {apis.length === 0
         ? <Group title={t('apis')}><p className="kq-empty">{t('noApis')}</p></Group>
         : <Group title={t('apis')} note={t('apisNote')}>
             <div className="kq-card">
-              {value.apis.map(api => (
-                <ApiSpend key={api.id} t={t} api={api} source={source} monthStartsAt={value.monthStartsAt} about>
-                  {counted(api) && <Button variant="outline" size="sm" onClick={() => { setLimiting(api) }}>{t(api.monthlyLimitUsd === null ? 'setLimit' : 'changeLimit')}</Button>}
-                </ApiSpend>
+              {apis.map(api => (
+                <Fragment key={api.id}>
+                  <ApiSpend t={t} api={api} source={source} monthStartsAt={value.monthStartsAt} about>
+                    {counted(api) && <Button variant="outline" size="sm" onClick={() => { setLimiting(api) }}>{t(api.monthlyLimitUsd === null ? 'setLimit' : 'changeLimit')}</Button>}
+                  </ApiSpend>
+                  <KeyLimits t={t} api={api} />
+                </Fragment>
               ))}
             </div>
           </Group>}
@@ -41,6 +46,10 @@ function View({ value, ...props }: Props & { value: ApisValue }) {
   )
 }
 
+/** The limits the provider itself sets on the key. */
+export const KeyLimits = ({ t, api: { name, keyLimits } }: { t: Translate; api: Api }) =>
+  keyLimits?.map(window => <WindowRow key={window.id} t={t} window={window} owner={name} prefix={name} />)
+
 export type RenderFactorySlot = (name: 'settings.section.view', props: { id: string; close: () => void }) => ReactNode
 
 /** A button that opens DSH's own Models page, at the form for a new provider. */
@@ -50,25 +59,30 @@ export function AddApi({ t, renderFactorySlot }: { t: Translate; renderFactorySl
   return (
     <>
       <Button variant="primary" size="sm" className="kq-head-button" icon={<IconPlusOutlineRegular size={14} />} onClick={() => { setOpen(true) }}>{t('addApi')}</Button>
-      {open && (
-        <Modal open onClose={close} title={t('addApi')} closeLabel={t('close')} className="kq-models">
-          <NewProvider>{renderFactorySlot('settings.section.view', { id: 'models', close })}</NewProvider>
-        </Modal>
-      )}
+      {open && <ProviderDialog title={t('addApi')} t={t} renderFactorySlot={renderFactorySlot} onClose={close} />}
     </>
   )
 }
 
-function NewProvider({ children }: { children: ReactNode }) {
+/** DSH's own Models page, at the form for a new provider. */
+export function ProviderDialog({ title, t, provider, renderFactorySlot, onClose }: {
+  title: string; t: Translate; provider?: string; renderFactorySlot: RenderFactorySlot; onClose: () => void
+}) {
+  return (
+    <Modal open onClose={onClose} title={title} closeLabel={t('close')} className="kq-models">
+      <NewProvider provider={provider}>{renderFactorySlot('settings.section.view', { id: 'models', close: onClose })}</NewProvider>
+    </Modal>
+  )
+}
+
+function NewProvider({ provider, children }: { provider: string | undefined; children: ReactNode }) {
   const page = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const stop = watchAddButton(page.current!, button => {
       // DSH enables it once it has read its settings.
       if (button.disabled) return
       stop()
-      const form = button.parentElement?.parentElement
-      button.click()
-      requestAnimationFrame(() => { form?.scrollIntoView() })
+      openForm(button, provider)
     })
     return stop
   }, [])
@@ -89,7 +103,7 @@ export function ApiSpend({ t, api, source, monthStartsAt, about = false, childre
   const spend = spent === t('unknown')
     ? limit === null ? t('spendUnknown') : t('spendUnknownLimit', { limit })
     : limit === null ? t('spentNoLimit', { spent }) : t('spentOf', { spent, limit })
-  const kind = [api.kind !== null && t(api.kind), api.baseUrl !== null && address(api.baseUrl), !api.hasKey && t('noKey')].filter(Boolean).join(' · ')
+  const kind = [api.kind !== null && t(api.kind), api.baseUrl !== null && address(api.baseUrl), !api.hasKey && t('noKey'), api.keyLimits?.length === 0 && t('noKeyLimit')].filter(Boolean).join(' · ')
   return (
     <Row title={api.name} hint={about && kind !== '' ? kind : undefined}
       tags={api.blocked ? <Tag tone="danger">{t('blocked')}</Tag> : percent !== null && <LevelTag t={t} percent={percent} />}

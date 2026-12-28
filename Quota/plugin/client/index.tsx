@@ -47,7 +47,7 @@ export function apply(ctx: Context): void {
   }, ({ size }: { size: number }) => <IconGaugeOutlineRegular size={size} />)), 'dsh-quota: sidebar row')
 
   ctx.effect(() => ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
-    name: 'settings.models.footer', id: 'quota-subscription', order: 0, locale: NS, inject: () => ({ call, source: sources.subscriptions }),
+    name: 'settings.models.footer', id: 'quota-subscription', order: 0, locale: NS, inject: () => ({ call, sources }),
   }, AddOnModelsPage)), 'dsh-quota: a subscription on the Models page')
 
   ctx.inject(['modelDirectories'], (scope) => { applyChat(scope, call, NS) })

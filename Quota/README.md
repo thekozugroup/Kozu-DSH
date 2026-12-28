@@ -15,7 +15,7 @@ This page is for developers. To install, set up and use Quota, see [its guide](.
 
 `plugin/client/types.ts` is the contract for the page. `plugin/subscriptions/contract.ts` is the contract for code that needs an account.
 
-Quota calls OpenAI and xAI itself. API keys live in DSH.
+Quota calls OpenAI and xAI itself. API keys live in DSH. So do the other plans: DSH sends their requests, and `plugin/lib/keys.js` only asks OpenRouter, Kimi, Z.ai and MiniMax how much of a key's limit is used.
 
 Parts are adapted from other MIT projects, named in `THIRD_PARTY_NOTICES.md`.
 

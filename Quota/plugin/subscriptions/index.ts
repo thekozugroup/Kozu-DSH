@@ -91,7 +91,7 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
             : pool.limitedUntil(id) > 0 ? 'limited' : 'ready',
         windows: snapshot?.windows.map(window => ({ id: window.id, label: window.label, usedPercent: window.usedPercent, resetsAt: window.resetsAt, stale: pool.isStale(id, window) })) ?? [],
         resets: resets.view(id, problem),
-        credits: { on: credits, available: snapshot?.hasCredits ?? null },
+        credits: { on: credits, available: snapshot?.hasCredits ?? null, amount: snapshot?.paid ?? null },
       }
     }))
     return {

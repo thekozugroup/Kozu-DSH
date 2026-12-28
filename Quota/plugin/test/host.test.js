@@ -38,7 +38,7 @@ test('the list of APIs is what DSH has, without its secrets', async () => {
   const { call } = dsh()
   const answer = await call('apis', {})
   for (const secret of SECRETS) assert.ok(!JSON.stringify(answer).includes(secret), secret)
-  const rest = { spentThisMonth: { usd: 0, partial: false }, monthlyLimitUsd: null, blocked: null }
+  const rest = { spentThisMonth: { usd: 0, partial: false }, monthlyLimitUsd: null, blocked: null, plan: false, keyLimits: null }
   const byId = (one, other) => one.id.localeCompare(other.id)
   assert.equal(answer.value.monthStartsAt, 5)
   assert.deepEqual(answer.value.apis.sort(byId), [

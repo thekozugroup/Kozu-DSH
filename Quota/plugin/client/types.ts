@@ -79,8 +79,8 @@ export interface SubscriptionAccount {
   windows: QuotaWindow[]
   /** null: could not be read. */
   resets: ResetCredit[] | null
-  /** Paid credits: whether Quota may use them once the plan is used up, and whether there are any (null: unknown). */
-  credits: { on: boolean; available: boolean | null }
+  /** Paid credits: whether Quota may use them once the plan is used up, whether there are any, and how many (null: unknown). */
+  credits: { on: boolean; available: boolean | null; amount: number | 'unlimited' | null }
 }
 /** A chat of DSH and the model it is set to. */
 export interface ChatModel { provider: SubscriptionProvider; model: string; chat: string }
@@ -128,6 +128,8 @@ export interface LoginFlow {
 }
 
 export type ApiKind = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai'
+/** A limit the provider sets on a key. `money`: it is on spending; otherwise it is one of a plan. */
+export interface KeyLimit extends QuotaWindow { money: { spentUsd: number; limitUsd: number } | null }
 /** Any model provider set up in DSH, apart from Quota's own Codex and Grok. One API key is one provider. */
 export interface Api {
   id: string // DSH provider id
@@ -136,6 +138,10 @@ export interface Api {
   baseUrl: string | null
   models: { id: string; name: string }[]
   hasKey: boolean
+  /** Covered by a plan, so nothing is paid per request. */
+  plan: boolean
+  /** Empty: the key has no limit. null: the provider does not say, or did not answer. */
+  keyLimits: KeyLimit[] | null
   /** DSH knows this provider's prices, so its spend can be counted and limited. False for servers and gateways of the user's own. */
   priced: boolean
   /** null: no price is known for what it was used for. Never show that as $0. */

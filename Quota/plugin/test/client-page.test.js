@@ -207,6 +207,37 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
     return [form, row, h.text(choices).includes('Codex'), h.text(choices).includes('Grok')]
   }, [true, ['Add subscription', 'Add API provider'], true, true])
 
+  check('a plan DSH keeps is chosen in the form of DSH, from the Quota page and from the Models page', { tab: 'subscriptions' }, async h => {
+    await h.press('Add subscription')
+    const added = /Kimi With a Kimi Code membership\. Added/.test(h.text(h.dialog()))
+    await h.press('Add, GLM', h.dialog())
+    await h.wait(400)
+    const chosen = h.text(h.dialog()).includes('The form for zai')
+    await h.press('Close the form of DSH')
+    await h.press('Add subscription', h.dialog())
+    await h.press('Add, GLM', [...document.querySelectorAll('[role=dialog]')].at(-1))
+    await h.wait(400)
+    return [added, chosen, h.text(h.dialog()).includes('The form for zai')]
+  }, [true, true, true])
+
+  check('every limit has a bar: of a plan, of a key, and of Quota', {}, async h => {
+    const bars = () => [...document.querySelectorAll('[role=meter]')].map(bar => [bar.getAttribute('aria-label'), bar.getAttribute('aria-valuetext')])
+    const overview = bars()
+    await h.press('Subscriptions')
+    const plan = bars().filter(([label]) => label.startsWith('Kimi'))
+    await h.press('APIs')
+    return [overview.filter(([label]) => !/^(Codex|Grok)/.test(label)), plan, bars().some(([label]) => label.startsWith('Kimi')), bars().some(([label]) => label.startsWith('OpenRouter'))]
+  }, [
+    [['Monthly limit for OpenAI main', '$41.27 of $50 this month'], ['Monthly limit for OpenAI second', 'At least $20.10 of $20 this month'], ['OpenRouter, Weekly key limit', '$84.00 of $100'], ['Kimi, 5 hours', '22% used'], ['Kimi, Weekly', '61% used']],
+    [['Kimi, 5 hours', '22% used'], ['Kimi, Weekly', '61% used']], false, true,
+  ])
+
+  check('paid credits show how many are left, together and per account', { tab: 'subscriptions' }, async h => {
+    const all = h.text(document.body).includes('Paid credits left 1,250')
+    await h.press('Show Codex accounts')
+    return [all, h.text(h.card('Work')).includes('1,250 credits left.'), h.text(h.card('Personal')).includes('credits left')]
+  }, [true, true, false])
+
   check('a failed refresh keeps the old figures and calls them old', {}, async h => {
     h.host.usage = () => { throw new Error('HTTP 502') }
     await h.press('Refresh')
