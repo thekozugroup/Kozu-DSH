@@ -5,8 +5,16 @@ import type { Choice, Store } from './io'
 /** shortcut: chats older than the last 1000 go on with the latest pick, raise it if anyone notices. */
 const KEPT = 1000
 
+/** The chat a subagent works for, whose picks it follows. Any other session is its own. */
+export function chats(ctx: { get(service: 'sessions'): { get(id: string): { header: { origin?: string; parentSession?: string } } | undefined } | undefined }) {
+  return function chatOf(session: string): string {
+    const { origin, parentSession } = ctx.get('sessions')?.get(session)?.header ?? {}
+    return origin === 'subagent' && parentSession !== undefined ? chatOf(parentSession) : session
+  }
+}
+
 export class Choices {
-  constructor(private readonly store: Store) {}
+  constructor(private readonly store: Pick<Store, 'read' | 'update'>) {}
 
   /** For a chat that has not picked anything: the latest pick of any chat, as DSH does with models. */
   of(provider: SubscriptionProvider, chat?: string): Choice {

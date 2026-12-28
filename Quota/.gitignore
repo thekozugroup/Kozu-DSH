@@ -2,6 +2,7 @@
 /dist
 /plugin/bin
 /plugin/lib/client.js
+/plugin/lib/loan.js
 /plugin/lib/subscriptions.js
 /plugin/LICENSE
 /plugin/THIRD_PARTY_NOTICES.md

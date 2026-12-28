@@ -229,6 +229,22 @@ test('the rest works when subscriptions or media cannot start', async () => {
   assert.equal((await value('subscriptions')).method, 'subscriptions')
 })
 
+test('other plugins can lend a subscription to another computer', async () => {
+  const engine = { onChange: listener => { listener() } }
+  const lend = async provider => provider === 'codex' ? { until: 5, provider } : undefined
+  globalThis.quotaTest.applySubscriptions = () => ({ engine, lend })
+  const { ctx } = dsh()
+  await ctx.started
+  const loans = ctx.get('quotaLoans')
+  const { module, ...loan } = await loans.lend('quota-codex')
+  assert.deepEqual(loan, { until: 5, data: { until: 5, provider: 'codex' } })
+  assert.match(module, /export\s*\{[^}]*\bborrow\b/)
+  assert.deepEqual([loans.providers, await loans.lend('quota-grok')], [['quota-codex', 'quota-grok'], undefined])
+  let news = 0
+  loans.onChange(() => { news++ })
+  assert.equal(news, 1)
+})
+
 test('without a page or credentials the core and the meter still run', async () => {
   const headless = dsh({ connection: null })
   assert.deepEqual(headless.ctx.channels, {})

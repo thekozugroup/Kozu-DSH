@@ -65,10 +65,13 @@ export class Logins {
     return asOwn(await this.credentials.readRecord(recordKey(id)))
   }
 
-  /** A token that should work now. Fails with needs_login, owner_running or upstream_failed. */
-  async access(account: Account): Promise<{ access: string; upstream: string | null; plan: string | null }> {
+  /**
+   * A token that should work now. Fails with needs_login, owner_running or upstream_failed.
+   * @param lasting - it is for another computer, which cannot renew it: at least half of its life should be left.
+   */
+  async access(account: Account, lasting = false): Promise<{ access: string; expires: number; upstream: string | null; plan: string | null }> {
     const { id, provider } = account
-    const known = (access: string) => ({ access, upstream: null, plan: null, ...identify(provider, access) })
+    const known = ({ access, expires }: Own) => ({ access, expires, upstream: null, plan: null, ...identify(provider, access) })
     const own = await this.own(id)
     if (own === null) {
       if (account.from === null) throw quotaError('needs_login', `Quota no longer has the login of a ${NAMES[account.provider]} account. Sign in again.`)
@@ -76,17 +79,24 @@ export class Logins {
       if (login?.id !== id || login.expires - this.io.now() < MARGIN) {
         throw quotaError('needs_login', `The login of a ${NAMES[account.provider]} account no longer works and only the Codex app may renew it. Use it there once, or sign in here.`)
       }
-      return { access: login.access, upstream: login.upstream, plan: login.plan }
+      return login
     }
     const refused = this.isRefused(own.access)
-    if (own.refresh === '' || (refused && this.io.now() - own.renewedAt < REFUSED_FOR)) {
+    const left = own.expires - this.io.now()
+    // One that was renewed early and in vain still works until its token ends.
+    const isFinal = own.refresh === ''
+    // Nothing of it is worth anything any more, whatever its date says.
+    if (isFinal && refused && own.expires > 0) {
+      await this.credentials.modifyRecord(recordKey(id), async current => asOwn(current)?.access === own.access ? asRecord({ ...own, expires: 0 }) : undefined).catch(() => {})
+    }
+    if ((isFinal && (refused || left <= RENEW_EARLY)) || (refused && this.io.now() - own.renewedAt < REFUSED_FOR)) {
       throw quotaError('needs_login', `The login of a ${NAMES[account.provider]} account has ended. Sign in again.`)
     }
-    if (!refused && own.expires - this.io.now() > RENEW_EARLY) return known(own.access)
+    if (!refused && (isFinal || left > (lasting ? Math.max(RENEW_EARLY, (own.expires - own.renewedAt) / 2) : RENEW_EARLY))) return known(own)
     try {
-      return known((await this.renew(account, own)).access)
+      return known(await this.renew(account, own))
     } catch (error: any) {
-      if (error?.code !== 'needs_login' && !refused && own.expires - this.io.now() > MARGIN) return known(own.access)
+      if (!refused && own.expires - this.io.now() > (error?.code === 'needs_login' ? RENEW_EARLY : MARGIN)) return known(own)
       throw error
     }
   }
