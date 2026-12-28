@@ -51,7 +51,7 @@
   line-height: 28px;
 }
 
-.kq-refresh {
+.kq-head-button {
   height: 32px;
   padding: 0 12px;
   border-radius: var(--dsw-radius-md);
@@ -540,6 +540,35 @@
 
 .kq-dialog {
   width: min(440px, 100%);
+}
+
+/* DSH's own Models page in a popup */
+
+.kq-models {
+  width: min(672px, 100%);
+}
+
+.kq-models-page {
+  max-height: min(600px, calc(100vh - 180px));
+  overflow-y: auto;
+}
+
+/* Beside DSH's own add button on that page, and shaped like it */
+
+.kq-beside {
+  display: contents;
+}
+
+.kq-add-row {
+  min-width: 0;
+  height: 44px;
+  flex: 1 1 0;
+  margin-right: 12px;
+  border: 1px dashed var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-xl);
+  box-shadow: none;
+  font-size: 14px;
+  gap: 6px;
 }
 
 .kq-dialog-extra {

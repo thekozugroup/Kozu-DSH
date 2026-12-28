@@ -43,7 +43,7 @@ function ImportRow({ t, call, source, found, pools }: Props & { found: ImportCan
 
 function PoolGroup({ pool, ...props }: Props & { pool: Pool }) {
   const { t } = props
-  const [login, setLogin] = useState<SubscriptionAccount | 'new' | null>(null)
+  const [login, setLogin] = useState<SubscriptionAccount | null>(null)
   const { accounts, combined, name } = pool
   const several = accounts.length > 1
   const included = accounts.filter(account => !account.paused)
@@ -53,9 +53,7 @@ function PoolGroup({ pool, ...props }: Props & { pool: Pool }) {
   const open = chosen ?? signedOut > 0
   const id = useId()
   return (
-    <Group title={name} {...pool.provider === 'grok' && accounts.length > 0 ? { note: t('grokMedia') } : {}} action={
-      <Button variant="outline" size="sm" icon={<IconPlusOutlineRegular size={13} />} onClick={() => { setLogin('new') }}>{t('addAccount')}</Button>
-    }>
+    <Group title={name} {...pool.provider === 'grok' && accounts.length > 0 ? { note: t('grokMedia') } : {}}>
       {accounts.length === 0 && <p className="kq-empty">{t('noAccounts', { name })}</p>}
       {accounts.length > 0 && included.length === 0 && <Notice text={t('noneIncluded', { name })} />}
       {accounts.length > 0 && (
@@ -78,7 +76,7 @@ function PoolGroup({ pool, ...props }: Props & { pool: Pool }) {
           ))}
         </div>
       )}
-      {login !== null && <LoginDialog {...props} pool={pool} account={login === 'new' ? null : login} onClose={() => { setLogin(null) }} />}
+      {login !== null && <LoginDialog {...props} pool={pool} account={login} onClose={() => { setLogin(null) }} />}
     </Group>
   )
 }
@@ -219,8 +217,35 @@ function ResetDialog({ t, call, source, ticket, onClose, onUnsure }: Props & { t
   )
 }
 
+type Provider = Pick<Pool, 'provider' | 'name'>
+const PROVIDERS: readonly Provider[] = [{ provider: 'codex', name: 'Codex' }, { provider: 'grok', name: 'Grok' }]
+
+/** A button that lets the user pick a subscription and signs in to it. */
+export function AddSubscription({ className, variant, ...props }: Props & { className: string; variant: 'primary' | 'outline' }) {
+  const { t } = props
+  const [adding, setAdding] = useState<Provider | 'pick' | null>(null)
+  const close = () => { setAdding(null) }
+  return (
+    <>
+      <Button variant={variant} size="sm" className={className} icon={<IconPlusOutlineRegular size={14} />} onClick={() => { setAdding('pick') }}>{t('addSubscription')}</Button>
+      {adding === 'pick' && (
+        <Modal open onClose={close} title={t('addSubscription')} closeLabel={t('close')} className="kq-dialog">
+          <div className="kq-card">
+            {PROVIDERS.map(each => (
+              <Row key={each.provider} title={each.name} hint={t(`${each.provider}Plan`)}>
+                <Button variant="outline" size="sm" aria-label={`${t('signIn')}, ${each.name}`} onClick={() => { setAdding(each) }}>{t('signIn')}</Button>
+              </Row>
+            ))}
+          </div>
+        </Modal>
+      )}
+      {adding !== null && adding !== 'pick' && <LoginDialog {...props} pool={adding} account={null} onClose={close} />}
+    </>
+  )
+}
+
 /** Signs in through the browser. Closing it stops the sign-in. */
-function LoginDialog({ t, call, source, pool, account, onClose }: Props & { pool: Pool; account: SubscriptionAccount | null; onClose: () => void }) {
+function LoginDialog({ t, call, source, pool, account, onClose }: Props & { pool: Provider; account: SubscriptionAccount | null; onClose: () => void }) {
   const [attempt, setAttempt] = useState(0)
   const [flow, setFlow] = useState<LoginFlow | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)

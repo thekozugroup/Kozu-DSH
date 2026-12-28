@@ -3,6 +3,7 @@ import { IconGaugeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/c
 import { applyChat } from './Chat.tsx'
 import { en, type Translate } from './locales.ts'
 import { applyMedia } from './media/index.tsx'
+import { AddOnModelsPage } from './ModelsPage.tsx'
 import { Page } from './Page.tsx'
 import './quota.css'
 import { createSources, refreshShown, type Call } from './state.ts'
@@ -44,6 +45,10 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist', id: PANEL, order: 20, label: () => t('title'), locale: NS,
   }, ({ size }: { size: number }) => <IconGaugeOutlineRegular size={size} />)), 'dsh-quota: sidebar row')
+
+  ctx.effect(() => ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
+    name: 'settings.models.footer', id: 'quota-subscription', order: 0, locale: NS, inject: () => ({ call, source: sources.subscriptions }),
+  }, AddOnModelsPage)), 'dsh-quota: a subscription on the Models page')
 
   ctx.inject(['modelDirectories'], (scope) => { applyChat(scope, call, NS) })
 

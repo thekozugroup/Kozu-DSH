@@ -142,14 +142,16 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
   }, ['true', 'true', true])
 
   check('a sign-in opens the browser and reports its end', { tab: 'subscriptions' }, async h => {
-    await h.press('Add account')
+    await h.press('Add subscription')
+    await h.press('Sign in, Grok')
     await h.wait(2500)
-    return [h.sent('window.open'), h.sent('login.status').length, h.text(h.dialog()).includes('You are signed in.')]
-  }, [['https://auth.example.com/start'], 1, true])
+    return [h.sent('login.start'), h.sent('window.open'), h.sent('login.status').length, h.text(h.dialog()).includes('You are signed in.')]
+  }, [[{ provider: 'grok' }], ['https://auth.example.com/start'], 1, true])
 
   check('closing a sign-in cancels it', { tab: 'subscriptions' }, async h => {
     h.host['login.status'] = () => h.ok({ flowId: 'f1', url: 'https://auth.example.com/start', state: 'waiting', message: null })
-    await h.press('Add account')
+    await h.press('Add subscription')
+    await h.press('Sign in, Codex')
     await h.press('Cancel', h.dialog())
     await h.wait(400)
     return [h.dialog() === null, h.sent('login.cancel').length]
@@ -191,8 +193,19 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
     const before = h.text(document.body).includes('Added in Settings')
     h.listeners['llm/adapters-updated']()
     await h.wait(200)
-    return [before, h.text(document.body).includes('Added in Settings'), h.text(document.body).includes('Add APIs in Settings → Models.')]
-  }, [false, true, true])
+    return [before, h.text(document.body).includes('Added in Settings')]
+  }, [false, true])
+
+  check('an API is added in the form of DSH, and a subscription left of its button', { tab: 'apis' }, async h => {
+    await h.press('Add API provider')
+    await h.wait(300)
+    const form = h.text(h.dialog()).includes('Close the form of DSH')
+    await h.press('Close the form of DSH')
+    const row = [...h.dialog().querySelectorAll('.x_addActions button')].map(h.labelOf)
+    await h.press('Add subscription', h.dialog())
+    const choices = [...document.querySelectorAll('[role=dialog]')].at(-1)
+    return [form, row, h.text(choices).includes('Codex'), h.text(choices).includes('Grok')]
+  }, [true, ['Add subscription', 'Add API provider'], true, true])
 
   check('a failed refresh keeps the old figures and calls them old', {}, async h => {
     h.host.usage = () => { throw new Error('HTTP 502') }

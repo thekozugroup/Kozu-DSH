@@ -175,11 +175,26 @@ window.harness = {
   sent: method => calls.filter(([name]) => name === method).map(([, params]) => params),
 }
 
+/** DSH's own Models page, as far as Quota touches it: its add button works once the settings are read. */
+function ModelsPage() {
+  const { createElement: h, useEffect, useState } = require('react')
+  const [ready, setReady] = useState(false)
+  const [open, setOpen] = useState(false)
+  useEffect(() => { setTimeout(() => { setReady(true) }, 60) }, [])
+  const { entry, component } = slots['settings.models.footer']
+  return h('div', { 'data-slot-factory': '' },
+    open
+      ? h('button', { onClick: () => { setOpen(false) } }, 'Close the form of DSH')
+      : h('div', { className: 'x_addActions', style: { display: 'flex' } },
+          h('button', { className: 'x_addButton', disabled: !ready, onClick: () => { setOpen(true) } }, h('svg'), 'Add model provider')),
+    h(component, { t: ctx.locale.bind(entry.locale), ...entry.inject() }))
+}
+
 async function show() {
   const { entry, component } = slots.main
   const React = require('react')
   require('react-dom/client').createRoot(document.getElementById('root'))
-    .render(React.createElement(component, { t: ctx.locale.bind(entry.locale), ...entry.inject() }))
+    .render(React.createElement(component, { t: ctx.locale.bind(entry.locale), ...entry.inject(), renderFactorySlot: () => React.createElement(ModelsPage) }))
   await wait(200)
   if (query.tab) await press(words.quota[query.tab])
   for (const name of query.press?.split('|') ?? []) await press(name)

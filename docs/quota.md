@@ -38,10 +38,10 @@ Open DSH again. **Quota** is now in the sidebar.
 
 ### 1. Add your subscriptions
 
-Open **Quota**, then **Subscriptions**.
+1. Open **Quota**, then **Subscriptions**, and choose **Add subscription**.
+2. Choose **Sign in** beside Codex or Grok, and sign in in your browser.
 
-- **Codex is already signed in on this Mac?** It is listed under **Found on this Mac**. Choose **Import**.
-- **Any other account:** choose **Add account** beside Codex or Grok, and sign in in your browser. Do this once for each account.
+Do this once for each account. If the Codex app on this Mac is signed in, that account is listed under **Found on this Mac**: choose **Import** to use it as it is.
 
 ### 2. Decide how accounts are shared
 
@@ -61,7 +61,12 @@ A chat stays on its account while it can. Switch off **Use this account** to lea
 
 ### 3. Add your API keys
 
-Add them in DSH itself, under **Settings**, **Models**. They then show up in Quota under **APIs**. Choose **Set limit** beside one to stop it at an amount for each month.
+1. Open **Quota**, then **APIs**, and choose **Add API provider**. This opens DSH's own form.
+2. Pick the provider, enter its key, and choose **Apply**.
+3. Choose **Set limit** beside it to stop it at an amount for each month.
+
+> [!TIP]
+> Both buttons are also in DSH under **Settings**, **Models**.
 
 <div align="center">
   <img src="images/quota-apis.png" alt="The APIs tab with monthly limits, with sample data" width="760" />

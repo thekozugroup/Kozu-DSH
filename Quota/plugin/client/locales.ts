@@ -69,7 +69,10 @@ export const en = {
   other: 'Local or gateway',
 
   // Subscriptions
-  addAccount: 'Add account',
+  addSubscription: 'Add subscription',
+  codexPlan: 'With a ChatGPT plan that includes Codex.',
+  grokPlan: 'With a plan from xAI.',
+  signIn: 'Sign in',
   addAccountTo: 'Add a {name} account',
   noAccounts: 'No {name} accounts yet.',
   all: 'All',
@@ -145,7 +148,7 @@ export const en = {
   // APIs
   apisNote: 'Spend is an estimate and covers DeepSeek Harness only. Use of the same key in other apps is not seen. Servers and gateways of your own have no known prices, so they have no spend or limit here.',
   noApis: 'No APIs yet.',
-  addApis: 'Add APIs in Settings → Models. They show up here.',
+  addApi: 'Add API provider',
   noKey: 'No key',
   spentOf: '{spent} of {limit} this month',
   spentNoLimit: '{spent} this month',

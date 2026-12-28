@@ -1,8 +1,9 @@
 /** Every other provider in DSH: what it cost this month and its limit. */
-import { useState, type ReactNode } from 'react'
-import { Button, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Button, IconPlusOutlineRegular, Modal, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { date, limitDollars, limitPercent, money, nextMonth, parseDollars } from './format.ts'
 import type { Translate } from './locales.ts'
+import { watchAddButton } from './ModelsPage.tsx'
 import {
   Dialog, ErrorText, failureText, Field, Group, LevelTag, Loaded, Meter, Row, useAction, useActionButton,
 } from './parts.tsx'
@@ -21,11 +22,9 @@ function View({ value, ...props }: Props & { value: ApisValue }) {
   const [limiting, setLimiting] = useState<Api | null>(null)
   return (
     <>
-      {/* shortcut: words, not a button; DSH lets only its sidebar launcher open Settings. Link it when a page can. */}
       {value.apis.length === 0
-        ? <Group title={t('apis')}><p className="kq-empty">{t('noApis')} {t('addApis')}</p></Group>
+        ? <Group title={t('apis')}><p className="kq-empty">{t('noApis')}</p></Group>
         : <Group title={t('apis')} note={t('apisNote')}>
-            <p className="kq-hint">{t('addApis')}</p>
             <div className="kq-card">
               {value.apis.map(api => (
                 <ApiSpend key={api.id} t={t} api={api} source={source} monthStartsAt={value.monthStartsAt} about>
@@ -40,6 +39,40 @@ function View({ value, ...props }: Props & { value: ApisValue }) {
       )}
     </>
   )
+}
+
+export type RenderFactorySlot = (name: 'settings.section.view', props: { id: string; close: () => void }) => ReactNode
+
+/** A button that opens DSH's own Models page, at the form for a new provider. */
+export function AddApi({ t, renderFactorySlot }: { t: Translate; renderFactorySlot: RenderFactorySlot }) {
+  const [open, setOpen] = useState(false)
+  const close = () => { setOpen(false) }
+  return (
+    <>
+      <Button variant="primary" size="sm" className="kq-head-button" icon={<IconPlusOutlineRegular size={14} />} onClick={() => { setOpen(true) }}>{t('addApi')}</Button>
+      {open && (
+        <Modal open onClose={close} title={t('addApi')} closeLabel={t('close')} className="kq-models">
+          <NewProvider>{renderFactorySlot('settings.section.view', { id: 'models', close })}</NewProvider>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function NewProvider({ children }: { children: ReactNode }) {
+  const page = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const stop = watchAddButton(page.current!, button => {
+      // DSH enables it once it has read its settings.
+      if (button.disabled) return
+      stop()
+      const form = button.parentElement?.parentElement
+      button.click()
+      requestAnimationFrame(() => { form?.scrollIntoView() })
+    })
+    return stop
+  }, [])
+  return <div ref={page} className="kq-models-page">{children}</div>
 }
 
 /** Servers and gateways of the user's own have no prices, so no spend and no limit either. One set earlier still shows, to be removed. */
