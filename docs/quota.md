@@ -31,7 +31,7 @@ In DeepSeek Harness, open **Plugins**, then **Discover**, and choose **Install**
 Or quit DSH and paste this into **Terminal**:
 
 ```bash
-D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugroup/Kozu-DSH.git "$D" && sh "$D/install.sh" quota
+curl -fsSL https://raw.githubusercontent.com/thekozugroup/Kozu-DSH/plugins/install.sh | sh -s quota
 ```
 
 [Before you install](../README.md#before-you-install) lists what your Mac needs.

@@ -40,8 +40,7 @@
 ## Before you install
 
 - **DeepSeek Harness 0.4.0-rc.1 or later** in the Applications folder, opened at least once.
-- **Git.** If your Mac does not have it, macOS offers to install it the first time it is needed.
-- **Access to this repository.** While it is private, sign in to GitHub on your Mac first. With the [GitHub command line tool](https://cli.github.com), run `gh auth login`, choose **HTTPS**, and answer yes when it asks to sign Git in.
+- **Git.** If your Mac does not have it, macOS offers to install it the first time it is needed. Then try again.
 
 > [!NOTE]
 > Plugins run on your Mac with your permissions. Install only plugins from people you trust.
@@ -72,7 +71,7 @@ You add the address once. It lists every plugin here, and new ones as they come.
 Quit DeepSeek Harness, open **Terminal**, and paste this:
 
 ```bash
-D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugroup/Kozu-DSH.git "$D" && sh "$D/install.sh"
+curl -fsSL https://raw.githubusercontent.com/thekozugroup/Kozu-DSH/plugins/install.sh | sh
 ```
 
 Open DeepSeek Harness again. The plugins are on, and each guide above says what to set up.
@@ -86,7 +85,7 @@ Quit DeepSeek Harness, then paste the command of the plugin into **Terminal**.
 <br />
 
 ```bash
-D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugroup/Kozu-DSH.git "$D" && sh "$D/install.sh" quota
+curl -fsSL https://raw.githubusercontent.com/thekozugroup/Kozu-DSH/plugins/install.sh | sh -s quota
 ```
 
 Next: [set up Quota](docs/quota.md#set-up).
@@ -98,7 +97,7 @@ Next: [set up Quota](docs/quota.md#set-up).
 <br />
 
 ```bash
-D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugroup/Kozu-DSH.git "$D" && sh "$D/install.sh" headline
+curl -fsSL https://raw.githubusercontent.com/thekozugroup/Kozu-DSH/plugins/install.sh | sh -s headline
 ```
 
 Next: [set up Headline](docs/headline.md#set-up).
@@ -110,7 +109,7 @@ Next: [set up Headline](docs/headline.md#set-up).
 <br />
 
 ```bash
-D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugroup/Kozu-DSH.git "$D" && sh "$D/install.sh" remote
+curl -fsSL https://raw.githubusercontent.com/thekozugroup/Kozu-DSH/plugins/install.sh | sh -s remote
 ```
 
 Next: [set up Remote](docs/remote.md#set-up).
