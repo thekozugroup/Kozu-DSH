@@ -426,7 +426,7 @@ fn device_code(state: &StateDir, config: &Config) -> Result<String> {
 }
 
 fn print_code(state: &StateDir, config: &Config) -> Result<()> {
-    say!("In DeepSeek Harness on your main computer, open Settings, Devices, Add device, and paste this code.");
+    say!("In DeepSeek Harness on your main computer, open Remote in the sidebar, choose Add device, and paste this code.");
     say!("It works once, for {} minutes:\n", PAIRING_LIFETIME.as_secs() / 60);
     say!("{}\n", device_code(state, config)?);
     Ok(())

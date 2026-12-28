@@ -4,7 +4,8 @@
  *
  * Projects and threads of other devices are already in DSH's own lists, see
  * federation.js. What is left for this file is to say where each of them is, to
- * offer the devices when a project is made, and a settings page to manage them.
+ * offer the devices when a project is made, and a page to manage them, which
+ * opens from the sidebar and is also in the settings.
  */
 window.__ModuleLoader__.load({
   id: '@kozu/dsh-remote',
@@ -17,6 +18,8 @@ window.__ModuleLoader__.load({
     } = require('@deepseek-ai/dsh-client-ui-primitives/client')
 
     const NS = 'dshRemote'
+    /** Its page, and the row in the sidebar that opens it. */
+    const PANEL = 'dsh-remote'
     const CHANNEL = '/dsh-remote'
     const DEFAULT_ICON = 'dsw-icon-followsystem-outline-regular'
     /** Shown first in the picker, with names that say what they look like. */
@@ -38,6 +41,7 @@ window.__ModuleLoader__.load({
     const READING_MS = 60
 
     const en = {
+      panel: 'Remote',
       nav: 'Devices',
       title: 'Devices',
       intro: 'Run workspaces on your other Macs. Their sessions appear in the sidebar next to the ones on this Mac.',
@@ -355,7 +359,7 @@ window.__ModuleLoader__.load({
         h(Problem, { error: isTaken && !exists ? { message: t('takenByFile') } : state.error })))
     }
 
-    // ---- Settings page ----
+    // ---- Devices page ----
 
     /** One action of the Host half, with its progress and its failure. */
     function useRequest(request, action) {
@@ -392,14 +396,16 @@ window.__ModuleLoader__.load({
     const SYSTEMS = { macos: 'macOS', linux: 'Linux' }
     const list = (names, locale) => new Intl.ListFormat(locale, { type: 'conjunction' }).format(names)
 
-    function DevicesPage({ useRemoteDevices, useLocale, request, copy, notify, onRemoved, t }) {
+    /** `panel`: as a page of its own instead of a section of the settings. */
+    function DevicesPage({ panel = false, useRemoteDevices, useLocale, request, copy, notify, onRemoved, t }) {
       const state = useRemoteDevices(value => value)
       const locale = useLocale(value => value.active)
       const [adding, setAdding] = useState(false)
       const shared = state.providers.filter(provider => provider.shared).map(provider => provider.name)
       const kept = state.providers.filter(provider => !provider.shared).map(provider => provider.name)
       return h('section', { className: 'kdr-page' },
-        h('header', { className: 'kdr-head' }, h('h3', null, t('title')), h('p', { className: 'kdr-intro' }, t('intro'))),
+        h('header', { className: 'kdr-head', 'data-window-drag': panel || undefined },
+          panel ? h('h1', null, t('panel')) : h('h3', null, t('title')), h('p', { className: 'kdr-intro' }, t('intro'))),
         state.problem !== undefined && h(Notice, null, state.problem),
         !state.known && h('p', { className: 'kdr-hint', role: 'status' }, t('loading')),
         state.devices.length > 0 && h('ul', { className: 'kdr-list' },
@@ -411,6 +417,8 @@ window.__ModuleLoader__.load({
           shared.length > 0 && kept.length > 0 && ` ${t('kept', { providers: list(kept, locale) })}`),
         adding && h(AddDialog, { useRemoteDevices, locale, request, copy, onClose: () => { setAdding(false) }, t }))
     }
+
+    const RemotePage = props => h('div', { className: 'kdr-panel' }, h(DevicesPage, { ...props, panel: true }))
 
     /**
      * A device that was away when it was removed keeps what it has. This is not
@@ -947,9 +955,10 @@ window.__ModuleLoader__.load({
       for (const hole of ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow']) {
         add(hole, { priority: -10, inject: () => ({ hooks, request }) }, NewProject)
       }
-      add('settings.section', {
-        id: 'dsh-remote', order: 25, label: () => t('nav'), inject: () => ({ hooks: { ...hooks, locale: ctx.locale }, request, copy, notify, onRemoved }),
-      }, DevicesPage)
+      const manage = () => ({ hooks: { ...hooks, locale: ctx.locale }, request, copy, notify, onRemoved })
+      add('main', { key: PANEL, inject: manage }, RemotePage)
+      add('sidebar.panellist', { id: PANEL, order: 30, label: () => t('panel') }, ({ size }) => h(Glyph, { symbol: DEFAULT_ICON, size }))
+      add('settings.section', { id: 'dsh-remote', order: 25, label: () => t('nav'), inject: manage }, DevicesPage)
       add('settings.section.icon', { id: 'dsh-remote' }, () => h(Glyph, { symbol: 'dsw-icon-followsystem-outline-medium', size: 16 }))
       ctx.effect(() => ctx.contextMenus.register({
         id: 'dsh-remote.device', target: 'workspace', order: 50,
@@ -985,9 +994,15 @@ body:has(.kdr-said) > [role="alert"]:not(:has(.kdr-said)) { margin-top: calc(var
 body:has(.kdr-said[data-instead]) > [role="alert"]:not(:has(.kdr-said)) { display: none; }
 
 .kdr-page { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 720px; min-width: 0; color: var(--dsw-alias-label-primary); }
-.kdr-page p, .kdr-page h3, .kdr-body p, .kdr-field p, .kdr-before { margin: 0; }
+.kdr-page p, .kdr-page h1, .kdr-page h3, .kdr-body p, .kdr-field p, .kdr-before { margin: 0; }
 .kdr-head { display: flex; flex-direction: column; gap: 6px; }
 .kdr-head h3 { font-size: 16px; line-height: 24px; font-weight: 500; }
+/* The frame of DSH's own pages, see its Plugins page. */
+.kdr-panel { --kdr-inset: clamp(24px, 4vw, 48px); --dsh-scrollbar-width: 9px; --dsh-scrollbar-thumb-border: 2px; height: 100%; overflow: auto; scrollbar-gutter: stable; background: var(--dsw-alias-bg-base); }
+.kdr-panel > .kdr-page { box-sizing: border-box; max-width: calc(960px + 2 * var(--kdr-inset)); margin: 0 auto; padding: 0 var(--kdr-inset) 48px; }
+.kdr-panel .kdr-head { padding-top: 28px; }
+[data-platform="darwin"] .kdr-panel .kdr-head { padding-top: calc(28px + var(--dsh-frame-top-clearance, 0px)); }
+.kdr-head h1 { font-size: 20px; line-height: 28px; font-weight: 500; }
 .kdr-intro { font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
 .kdr-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 .kdr-before { margin-bottom: 12px; }

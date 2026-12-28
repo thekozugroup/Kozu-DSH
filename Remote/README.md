@@ -21,9 +21,9 @@ The package has two parts: the plugin for the main Mac, and `dsh-remote`, a smal
 
 To install the published version, follow the [guide](https://github.com/thekozugroup/Kozu-DSH/blob/main/docs/remote.md). To build it yourself:
 
-1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.2.0.tgz`.
+1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.2.1.tgz`.
 2. In DSH, open **Plugins**, **Add plugin**. Enter the full path of that file, then choose **Install** and **Enable now**. Leave the file where it is: DSH reads it again when it repairs its plugins, for example after another one failed to install.
-3. Open **Settings**, **Devices**, **Add device**, and copy the command.
+3. Open **Remote** in the sidebar, choose **Add device**, and copy the command.
 4. Run it in Terminal on the other Mac.
 5. Back in DSH, pick an icon.
 
@@ -110,7 +110,7 @@ Everything else is in `~/Library/Application Support/dsh-remote`.
 
 To update the main Mac, uninstall the plugin in DSH, then install the new package. Devices, icons and choices are kept. To update a device, run a new command from **Add device** there. It keeps everything.
 
-To remove a device, choose **Remove…** in **Settings**, **Devices**, and run `~/.local/bin/dsh-remote uninstall` on it.
+To remove a device, choose **Remove…** in its menu on the **Remote** page, and run `~/.local/bin/dsh-remote uninstall` on it.
 
 ## Linux
 
@@ -125,7 +125,7 @@ Not tested. The command from **Add device** is for Macs only, so build the progr
 | `src/hub` | The main Mac's end of the connections. The plugin starts it |
 | `src/child/hosted.mjs` | A plugin for the DSH of a device: the providers that work only on the main Mac |
 | `plugin/lib/index.js` | Host half of the plugin. It merges the devices into the DSH of the main Mac |
-| `plugin/lib/client.js` | Page half: icons, dialogs, the Devices page |
+| `plugin/lib/client.js` | Page half: icons, dialogs, the Remote page |
 | `tests/e2e` | Whole days with real DSH hosts, in a temporary folder, with a model that belongs to the tests |
 
 ```sh
