@@ -63,7 +63,11 @@ A device has no provider keys. Its requests go through the main Mac, so its sess
 
 To let a device go on alone, open **Remote** and turn on **Keep working while … is offline** for it. This copies your provider keys to a file there that only your account can read. Turn it off to delete them.
 
-Models from a sign-in, such as the Codex and Grok models of [Quota](quota.md), always need the main Mac.
+For the Codex and Grok models of [Quota](quota.md), the device gets a pass that ends by itself, after 5 to 10 days for Codex and 3 to 6 hours for Grok. The page shows until when. Then its sessions wait for the main Mac, because only that can renew a sign-in. If Quota follows the login of the Codex app, the pass may end sooner. Quota does not count what a device uses while it is alone.
+
+This needs Remote 0.4.0 and Quota 0.3.2. The passes are only for the subscriptions that the question named. After you add another one, or if you turned this on with an older version, turn it off and on again.
+
+Models from another sign-in, such as a DeepSeek account, always need the main Mac.
 
 ### On the device
 

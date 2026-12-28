@@ -2,9 +2,11 @@
 //!
 //! DSH here is configured with loopback addresses only. For each request this
 //! decides whether it goes through a Parent, which keeps the credentials, or
-//! straight to the provider. If only a Parent can help and all are away, a
-//! request waits a while and then fails in a way DSH retries, so a thread
-//! pauses instead of ending. It ends when nobody offers the provider any more.
+//! straight to the provider. While no Parent is there, DSH here may get what
+//! one of them lent for the provider, and calls it itself. If only a Parent can
+//! help and all are away, a request waits a while and then fails in a way DSH
+//! retries, so a thread pauses instead of ending. It ends when nobody offers
+//! the provider any more.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -27,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use crate::child::supplies::Offer;
 use crate::identity::Fingerprint;
 use crate::paths::random_hex;
-use crate::proto::{Failure, HttpHead, KeyPlace, Provider, Request as LinkRequest, Upstream, read_reply, write_json};
+use crate::proto::{Failure, HttpHead, KeyPlace, Loan, Provider, Request as LinkRequest, Upstream, read_reply, write_json};
 use crate::transport::Opener;
 use crate::upstream::{AnyBody, ProviderRequest, Providers, UNREACHED, full, headers_of, receive_body, response_from, send_body};
 
@@ -46,6 +48,8 @@ const LOOK_AGAIN: Duration = if cfg!(test) { Duration::from_millis(200) } else {
 /// How long a way on which a provider could not be reached is avoided. Finding
 /// out again may cost a request many seconds.
 const DETOUR: Duration = Duration::from_secs(300);
+/// With this header, a request names a loan that did not work for it, by its `until`.
+const REFUSED_LOAN: &str = "x-dsh-remote-refused-loan";
 /// The code of a request that will never succeed.
 const GONE: &str = "dshRemote/provider";
 
@@ -79,6 +83,8 @@ enum Way {
     Own(Upstream),
     /// Through a Parent.
     Through(Fingerprint, Opener),
+    /// Not at all: DSH here calls the provider itself, with this.
+    Lent(Loan),
 }
 
 /// A way to a provider that may be open or shut.
@@ -88,6 +94,8 @@ enum Tried {
     Own(String),
     /// To this provider, through a Parent.
     Through(Fingerprint, String),
+    /// To this provider, with the loan of this `until`.
+    Lent(String, u64),
 }
 
 impl Way {
@@ -95,6 +103,7 @@ impl Way {
         match self {
             Self::Own(upstream) => Tried::Own(upstream.base_url.clone()),
             Self::Through(parent, _) => Tried::Through(*parent, provider.to_owned()),
+            Self::Lent(loan) => Tried::Lent(provider.to_owned(), loan.until),
         }
     }
 }
@@ -129,7 +138,7 @@ impl Relay {
         let offers = self.shared.offers.borrow().clone();
         let mut paused = Vec::new();
         for offer in offers {
-            if self.shared.way_now(&offer).await.is_none() {
+            if self.shared.way_now(&offer, false).await.is_none() {
                 paused.push(offer.provider.id);
             }
         }
@@ -211,7 +220,11 @@ impl Shared {
     async fn pass(&self, request: Request<Incoming>, key_place: KeyPlace) -> Result<Response<AnyBody>> {
         let target = request.uri().path_and_query().map(ToString::to_string).unwrap_or_default();
         let (id, target) = split(&target).ok_or_else(|| Failure::new(GONE, "No provider is named in this address"))?;
-        let way = self.way(&id).await?;
+        let refused = request.headers().get(REFUSED_LOAN).and_then(|value| value.to_str().ok()?.parse().ok());
+        if let Some(until) = refused {
+            self.tried().insert(Tried::Lent(id.clone(), until), (Instant::now(), false));
+        }
+        let way = self.way(&id, refused.is_some()).await?;
         let tried = way.tried(&id);
         self.take(way, id, target, request, key_place).await.inspect_err(|error| {
             if Failure::from_error(error).code == UNREACHED {
@@ -242,11 +255,20 @@ impl Shared {
                 let head: HttpHead = read_reply(&mut answer.read).await?;
                 response_from(&head, receive_body(answer))
             }
+            Way::Lent(loan) => {
+                // DSH reads no answer before it has sent the whole conversation.
+                let mut body = request.into_body();
+                while let Some(part) = http_body_util::BodyExt::frame(&mut body).await {
+                    part?;
+                }
+                Ok(json_response(StatusCode::CONFLICT, serde_json::to_string(&loan)?))
+            }
         }
     }
 
-    /// The best way to a provider that is open now.
-    async fn way_now(&self, offer: &Offer) -> Option<Way> {
+    /// The best way to a provider that is open now. A loan may work for one
+    /// thread and not for another, so only who was refused goes without.
+    async fn way_now(&self, offer: &Offer, was_refused: bool) -> Option<Way> {
         let parents: Vec<Way> = {
             let links = self.links.borrow();
             offer.sources.iter().filter_map(|source| Some(Way::Through(source.parent, live(&links, source.parent)?.clone()))).collect()
@@ -265,7 +287,8 @@ impl Shared {
                 return Some(Way::Own(upstream.clone()));
             }
         }
-        best
+        let is_open = |loan: &&Loan| !was_refused || self.known(&Tried::Lent(offer.provider.id.clone(), loan.until), DETOUR).is_none();
+        offer.sources.iter().filter_map(|source| source.loan.as_ref()).find(is_open).map(|loan| Way::Lent(loan.clone())).or(best)
     }
 
     async fn is_here(&self, upstream: &Upstream) -> bool {
@@ -288,7 +311,7 @@ impl Shared {
     }
 
     /// The best way to a provider, waiting while there is none.
-    async fn way(&self, id: &str) -> Result<Way> {
+    async fn way(&self, id: &str, was_refused: bool) -> Result<Way> {
         let deadline = Instant::now() + PATIENCE;
         let mut missing_since = None;
         let (mut offers, mut links) = (self.offers.subscribe(), self.links.subscribe());
@@ -298,7 +321,7 @@ impl Shared {
             links.borrow_and_update();
             let (until, failure) = match offer {
                 Some(offer) => {
-                    if let Some(way) = self.way_now(&offer).await {
+                    if let Some(way) = self.way_now(&offer, was_refused).await {
                         return Ok(way);
                     }
                     missing_since = None;
@@ -363,8 +386,11 @@ impl<R: tokio::io::AsyncRead + Unpin, T> tokio::io::AsyncRead for Joined<R, T> {
 
 /// An error in the shape OpenAI- and Anthropic-style clients both read.
 fn refusal(status: StatusCode, kind: &str, message: &str) -> Response<AnyBody> {
-    let body = serde_json::json!({ "type": "error", "error": { "type": kind, "code": kind, "message": message } });
-    let mut response = Response::new(full(body.to_string()));
+    json_response(status, serde_json::json!({ "type": "error", "error": { "type": kind, "code": kind, "message": message } }).to_string())
+}
+
+fn json_response(status: StatusCode, body: String) -> Response<AnyBody> {
+    let mut response = Response::new(full(body));
     *response.status_mut() = status;
     response.headers_mut().insert(CONTENT_TYPE, hyper::header::HeaderValue::from_static("application/json"));
     response
@@ -427,10 +453,14 @@ mod tests {
     }
 
     async fn ask(relay: &Relay, provider: &Provider) -> String {
+        ask_with(relay, provider, "", "").await
+    }
+
+    async fn ask_with(relay: &Relay, provider: &Provider, headers: &str, body: &str) -> String {
         let mut socket = tokio::net::TcpStream::connect(relay.address).await.unwrap();
         let path = relay.base_url(provider).split_once(&relay.address.to_string()).unwrap().1.to_owned();
-        let request = format!("GET {path}/answers HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {}\r\nconnection: close\r\n\r\n", relay.key());
-        socket.write_all(request.as_bytes()).await.unwrap();
+        let headers = format!("{headers}authorization: Bearer {}\r\ncontent-length: {}\r\nconnection: close\r\n", relay.key(), body.len());
+        socket.write_all(format!("GET {path}/answers HTTP/1.1\r\nhost: x\r\n{headers}\r\n{body}").as_bytes()).await.unwrap();
         let mut answer = String::new();
         tokio::time::timeout(Duration::from_secs(5), socket.read_to_string(&mut answer)).await.unwrap().unwrap();
         answer
@@ -550,6 +580,41 @@ mod tests {
         assert!(ask(&relay, &provider).await.starts_with("HTTP/1.1 503"));
         assert!(ask(&relay, &provider).await.contains("through the parent"));
         assert!(relay.paused().await.is_empty());
+    }
+
+    /// A provider that only DSH on the Parent can call, and what that lent.
+    fn lent(until: u64) -> serde_json::Value {
+        json!({ "id": "gateway", "adapter": "hosted", "profile": {}, "loan": { "until": until, "data": "borrowed" } })
+    }
+
+    #[tokio::test]
+    async fn without_a_parent_dsh_here_gets_the_loan_unless_it_was_refused() {
+        let offers = offered(&lent(1));
+        let relay = relay_for(offers.clone()).await;
+        let provider = &offers[0].provider;
+        assert!(relay.paused().await.is_empty());
+        // Whoever sends a long conversation must get to the answer.
+        let answer = ask_with(&relay, provider, "", &"x".repeat(8 << 20)).await;
+        assert!(answer.starts_with("HTTP/1.1 409") && answer.contains("borrowed"), "{answer}");
+
+        // Waiting is better than one that does not work, until there is a new one.
+        let refused = format!("{REFUSED_LOAN}: 1\r\n");
+        let renewed = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(ask(&relay, provider).await.contains(r#""until":1,"#), "it still works for others");
+            relay.replace(offered(&lent(2)));
+        };
+        let (answer, ()) = tokio::join!(ask_with(&relay, provider, &refused, ""), renewed);
+        assert!(answer.contains(r#""until":2,"#), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_parent_that_works_comes_before_its_loan() {
+        let (relay, provider) = relay_with_parent(&lent(1), &[true, false]).await;
+        for expected in ["HTTP/1.1 200", "HTTP/1.1 503", "HTTP/1.1 409"] {
+            let answer = ask(&relay, &provider).await;
+            assert!(answer.starts_with(expected), "{answer}");
+        }
     }
 
     #[tokio::test]

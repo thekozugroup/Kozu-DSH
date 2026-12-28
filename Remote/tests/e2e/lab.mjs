@@ -210,7 +210,7 @@ export class Lab {
     lab.temporary = join(lab.folder, 'tmp')
     lab.plugin = join(lab.folder, 'plugin')
     await mkdir(lab.temporary)
-    await cp(PLUGIN, lab.plugin, { recursive: true, filter: path => !path.startsWith(join(PLUGIN, 'bin')) })
+    await cp(PLUGIN, lab.plugin, { recursive: true, dereference: true, filter: path => !path.startsWith(join(PLUGIN, 'bin')) })
     // What is on a device here is also on this Mac, and would count as its own.
     await writeFile(join(lab.plugin, 'lib', 'here.js'), 'export const isHere = async () => false\n')
     await mkdir(join(lab.plugin, 'bin'))

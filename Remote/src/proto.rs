@@ -132,12 +132,33 @@ pub struct Provider {
     /// device should keep working without the Parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<Upstream>,
+    /// The same for a hosted provider, for as long as it lasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loan: Option<Loan>,
     /// The provider's host name. DSH reads vendors out of a provider's address
     /// and asks each one a little differently, so the relay keeps the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     /// DSH's description of the provider (models, protocol), without address or credentials.
     pub profile: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What the plugin that serves a hosted provider lends to a Child, which then
+/// calls the provider itself while no Parent can.
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+pub struct Loan {
+    /// How long every thread can use it, in milliseconds since 1970. Another
+    /// loan has another one.
+    pub until: u64,
+    /// For `child/hosted.mjs`. It includes credentials.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
+}
+
+impl std::fmt::Debug for Loan {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Loan").field("until", &self.until).finish_non_exhaustive()
+    }
 }
 
 /// The providers a Parent offers its Children, and what is chosen there.
