@@ -35,13 +35,18 @@ const PATIENCE: Duration = Duration::from_secs(60 * 60);
 /// Far more than `setup` prints.
 const MAX_OUTPUT: u64 = 1024 * 1024;
 
-const OPTIONS: [&str; 8] = [
-    "ConnectTimeout=20",
-    // Notices when the device goes away in the middle of a download.
-    "ServerAliveInterval=15",
+const OPTIONS: [&str; 11] = [
+    // Behind a jump host, this also runs while the person answers for that one.
+    "ConnectTimeout=60",
+    // Notices when the device goes away. Together ten minutes, because this also
+    // ends the wait for a person who has to allow the login somewhere else.
+    "ServerAliveInterval=30",
+    "ServerAliveCountMax=20",
     // What a person set for their own sessions would get in the way.
     "RemoteCommand=none",
     "ControlMaster=no",
+    "ControlPersist=no",
+    "BatchMode=no",
     "ClearAllForwardings=yes",
     "ForwardAgent=no",
     "PermitLocalCommand=no",
@@ -53,13 +58,14 @@ const OPTIONS: [&str; 8] = [
 const HERE: &str = "dsh-remote-meets ";
 /// Runs in whatever shell the person has there, so it has no quote inside. The
 /// home folder, because programs in `/tmp` may not be allowed to run. The size
-/// comes first: the rest of the input is the program.
-const VISIT: &str = r#"sh -c 'echo "dsh-remote-meets $(uname -sm)"; read -r size main && d=$(mktemp -d "$HOME/.dsh-remote.XXXXXX") && trap "rm -rf \"$d\"" EXIT && head -c "$size" >"$d/dsh-remote" && chmod 755 "$d/dsh-remote" && "$d/dsh-remote" setup --yes --main "$main"'"#;
+/// comes first: the rest of the input is the program. If the line is cut, half a
+/// program must not run.
+const VISIT: &str = r#"sh -c 'echo "dsh-remote-meets $(uname -sm)"; read -r size main && d=$(mktemp -d "$HOME/.dsh-remote.XXXXXX") && leave() { rm -rf "$d"; } && trap leave EXIT && head -c "$size" >"$d/dsh-remote" && [ "$(wc -c <"$d/dsh-remote")" -eq "$size" ] && chmod 755 "$d/dsh-remote" && "$d/dsh-remote" setup --yes --main "$main"'"#;
 
 /// One device on its way. The page follows it like a guest with an invitation,
 /// so both count their numbers together.
 pub struct Visit {
-    destination: String,
+    destination: Destination,
     shown: Mutex<Shown>,
     /// Where the answer to the open question goes.
     asked: Mutex<Option<(u64, oneshot::Sender<String>)>>,
@@ -98,6 +104,7 @@ struct Question {
 struct Asked {
     text: String,
     /// `none`: it only wants to say something and does not wait for an answer.
+    /// `confirm`: may it do something?
     kind: String,
 }
 
@@ -105,9 +112,9 @@ struct Asked {
 pub async fn set_up(hub: &Arc<Hub>, address: &str) -> Result<Value> {
     let invitation = hub.next_question.fetch_add(1, Ordering::Relaxed);
     let address = address.trim().to_owned();
-    let destination = destination(&address)?;
+    let destination = Destination::parse(&address)?;
     let visit = Arc::new(Visit {
-        shown: Mutex::new(Shown { invitation, name: host_of(&destination), address, ..Shown::default() }),
+        shown: Mutex::new(Shown { invitation, name: shown_name(&destination.host), address, ..Shown::default() }),
         destination,
         asked: Mutex::default(),
         stop: CancellationToken::new(),
@@ -176,10 +183,14 @@ impl Visit {
         let questions = UnixListener::bind(&socket).context("cannot listen for what ssh asks")?;
         let mut ssh = Command::new("ssh")
             .args(OPTIONS.iter().flat_map(|option| ["-o", *option]))
-            .args(["-T", "--", &self.destination, VISIT])
+            .arg("-T")
+            .args(self.destination.arguments())
+            .arg(VISIT)
             .env("SSH_ASKPASS", std::env::current_exe()?)
             .env("SSH_ASKPASS_REQUIRE", "force")
             .env(SOCKET, &socket)
+            // ssh sets it only for some questions.
+            .env_remove("SSH_ASKPASS_PROMPT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -219,7 +230,7 @@ impl Visit {
         while let Some(line) = lines.next_segment().await? {
             let line = String::from_utf8_lossy(&line);
             let line = line.trim();
-            if let Some(kind) = line.strip_prefix(HERE)
+            if let Some((_, kind)) = line.split_once(HERE)
                 && let Some(mut input) = input.take()
             {
                 let (system, arch) = kind.split_once(' ').unwrap_or((kind, ""));
@@ -251,7 +262,7 @@ impl Visit {
             if line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
                 bail!(
                     "the SSH key of {} is another one than before. If the device was installed again, remove the old key with \"ssh-keygen -R\" in a terminal. If not, something else may answer in its place",
-                    self.destination
+                    self.destination.target
                 );
             }
             // Good news, and advice for whoever runs the server.
@@ -281,7 +292,7 @@ impl Visit {
             let id = hub.next_question.fetch_add(1, Ordering::Relaxed);
             let (sender, answer) = oneshot::channel();
             *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, sender));
-            let confirm = text.contains("(yes/no");
+            let confirm = kind == "confirm" || text.contains("(yes/no");
             self.show(hub, |shown| shown.question = Some(Question { id, text, confirm })).await;
             let text = answer.await?;
             self.show(hub, |shown| shown.question = None).await;
@@ -292,7 +303,7 @@ impl Visit {
 
     /// The host that ssh connects to, whatever name the person has for it.
     async fn host(&self) -> Option<String> {
-        let output = Command::new("ssh").args(["-G", "--", &self.destination]).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output();
+        let output = Command::new("ssh").arg("-G").args(self.destination.arguments()).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output();
         let output = tokio::time::timeout(Duration::from_secs(5), output).await.ok()?.ok()?;
         let host = String::from_utf8_lossy(&output.stdout).lines().find_map(|line| line.strip_prefix("hostname "))?.trim().to_owned();
         Some(if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host })
@@ -336,26 +347,50 @@ pub fn ask(socket: &OsStr) -> ExitCode {
     if printed.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// What a person typed, as ssh takes it: `name@host`, a name from
-/// `~/.ssh/config`, or either with a port.
-fn destination(typed: &str) -> Result<String> {
-    // Copied from a terminal.
-    let typed = typed.strip_prefix("ssh ").unwrap_or(typed).trim();
-    // ssh would take it for an option.
-    if typed.is_empty() || typed.starts_with('-') || typed.contains(|character: char| character.is_whitespace() || character.is_control()) {
-        bail!(Failure::new("dshRemote/ssh-address", "Enter it as you would after ssh in a terminal, for example name@192.168.1.20 or name@host:2222"));
-    }
-    let host = typed.rsplit_once('@').map_or(typed, |(_, host)| host);
-    let has_port = host.rsplit_once(':').is_some_and(|(host, port)| (!host.contains(':') || host.ends_with(']')) && port.parse::<u16>().is_ok());
-    Ok(if has_port && !typed.starts_with("ssh://") { format!("ssh://{typed}") } else { typed.to_owned() })
+/// Where a person wants to go, as ssh takes it.
+#[derive(Debug, PartialEq)]
+struct Destination {
+    options: Vec<String>,
+    /// `name@host`, or a name from `~/.ssh/config`.
+    target: String,
+    host: String,
 }
 
-/// What to call the device until it says its name.
-fn host_of(destination: &str) -> String {
-    let host = destination.strip_prefix("ssh://").unwrap_or(destination);
-    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-    let host = host.rsplit_once(':').filter(|(host, _)| !host.contains(':') || host.ends_with(']')).map_or(host, |(host, _)| host);
-    shown_name(host)
+impl Destination {
+    /// Takes `name@host`, a name from `~/.ssh/config`, either with a port, and
+    /// the whole command as people copy it from a terminal or a web page.
+    fn parse(typed: &str) -> Result<Self> {
+        let refused =
+            || Failure::new("dshRemote/ssh-address", "Enter it as you would after ssh in a terminal, for example name@192.168.1.20 or name@host:2222");
+        let mut words = typed.split_whitespace().peekable();
+        words.next_if_eq(&"ssh");
+        let (mut options, mut target) = (Vec::new(), None);
+        while let Some(word) = words.next() {
+            match word {
+                "-p" | "-i" => options.extend([word.to_owned(), words.next().ok_or_else(refused)?.to_owned()]),
+                // Any other option could make ssh run something here.
+                _ if word.starts_with('-') || word.contains(char::is_control) || target.is_some() => bail!(refused()),
+                _ => target = Some(word),
+            }
+        }
+        let target = target.ok_or_else(refused)?;
+        let target = target.strip_prefix("ssh://").map_or(target, |target| target.trim_end_matches('/'));
+        let (name, host) = target.rsplit_once('@').map_or((None, target), |(name, host)| (Some(name), host));
+        let (host, port) = match host.rsplit_once(':') {
+            Some((host, port)) if (!host.contains(':') || host.ends_with(']')) && port.parse::<u16>().is_ok() => (host, Some(port)),
+            _ => (host, None),
+        };
+        let host = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
+        if host.is_empty() || name == Some("") {
+            bail!(refused());
+        }
+        options.extend(port.into_iter().flat_map(|port| ["-p".to_owned(), port.to_owned()]));
+        Ok(Self { options, target: name.map_or_else(|| host.to_owned(), |name| format!("{name}@{host}")), host: host.to_owned() })
+    }
+
+    fn arguments(&self) -> impl Iterator<Item = &str> {
+        self.options.iter().map(String::as_str).chain(["--", &self.target])
+    }
 }
 
 /// A line from elsewhere, made fit to be shown.
@@ -366,36 +401,51 @@ fn clean(line: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
     fn an_address_reaches_ssh_as_it_was_meant() {
-        for (typed, wanted, name) in [
-            ("attic", "attic", "attic"),
-            (" me@10.0.0.7 ", "me@10.0.0.7", "10.0.0.7"),
-            ("ssh me@studio.local", "me@studio.local", "studio.local"),
-            ("me@host:2222", "ssh://me@host:2222", "host"),
-            ("ssh://me@host:2222", "ssh://me@host:2222", "host"),
-            ("me@fe80::1", "me@fe80::1", "fe80::1"),
-            ("[fe80::1]:22", "ssh://[fe80::1]:22", "[fe80::1]"),
+        for (typed, wanted, host) in [
+            ("attic", "-- attic", "attic"),
+            (" me@10.0.0.7 ", "-- me@10.0.0.7", "10.0.0.7"),
+            ("ssh me@studio.local", "-- me@studio.local", "studio.local"),
+            ("me@host:2222", "-p 2222 -- me@host", "host"),
+            ("ssh://me@host:2222/", "-p 2222 -- me@host", "host"),
+            ("ssh -i ~/keys/cloud.pem -p 2222 me@host", "-i ~/keys/cloud.pem -p 2222 -- me@host", "host"),
+            ("ssh me@host -p 2222", "-p 2222 -- me@host", "host"),
+            ("me@fe80::1", "-- me@fe80::1", "fe80::1"),
+            ("me@[fe80::1]:22", "-p 22 -- me@fe80::1", "fe80::1"),
         ] {
-            let reached = destination(typed.trim()).unwrap();
-            assert_eq!((reached.as_str(), host_of(&reached).as_str()), (wanted, name), "{typed}");
+            let reached = Destination::parse(typed).unwrap();
+            assert_eq!((reached.arguments().collect::<Vec<_>>().join(" ").as_str(), reached.host.as_str()), (wanted, host), "{typed}");
         }
-        for bad in ["", "ssh ", "-oProxyCommand=evil", "ssh -oProxyCommand=evil", "host -p 22", "a\nb"] {
-            assert!(destination(bad).is_err(), "{bad:?}");
+        for bad in ["", "ssh ", "@host", "me@", "-oProxyCommand=evil", "ssh -o ProxyCommand=evil host", "host -p", "host command", "a\u{7}b"] {
+            assert!(Destination::parse(bad).is_err(), "{bad:?}");
         }
     }
 
+    /// What every account's shell makes of the visit, if that much of the
+    /// program arrives.
+    fn visit(shell: &str, home: &Path, program: &str, size: usize) -> (String, Option<i32>) {
+        let mut visit = std::process::Command::new(shell).args(["-c", VISIT]).env("HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        visit.stdin.take().unwrap().write_all(format!("{size} main\n{program}").as_bytes()).unwrap();
+        let done = visit.wait_with_output().unwrap();
+        (String::from_utf8_lossy(&done.stdout).into_owned(), done.status.code())
+    }
+
     #[test]
-    fn every_shell_understands_the_visit() {
-        let line = VISIT.strip_prefix("sh -c '").unwrap().strip_suffix('\'').unwrap();
-        assert!(!line.contains('\''), "a quote would end it early");
-        assert!(line.contains(HERE.trim_end()));
-        for shell in ["/bin/sh", "/bin/zsh", "/bin/bash", "/bin/tcsh"].into_iter().filter(|shell| std::path::Path::new(shell).exists()) {
-            let checked = std::process::Command::new(shell).args(["-c", &VISIT.replace("; read", "; exit 7; read")]).output().unwrap();
-            assert!(String::from_utf8_lossy(&checked.stdout).starts_with(HERE), "{shell}");
-            assert_eq!(checked.status.code(), Some(7), "{shell}: {}", String::from_utf8_lossy(&checked.stderr));
+    fn every_shell_runs_the_whole_program_or_nothing() {
+        const PROGRAM: &str = "#!/bin/sh\necho \"ran $*\"\nexit 7\n";
+        for shell in ["/bin/sh", "/bin/zsh", "/bin/bash", "/bin/dash", "/bin/tcsh"].into_iter().filter(|shell| Path::new(shell).exists()) {
+            let home = tempfile::Builder::new().prefix("a home").tempdir().unwrap();
+            let (said, code) = visit(shell, home.path(), PROGRAM, PROGRAM.len());
+            assert!(said.starts_with(HERE) && said.ends_with("\nran setup --yes --main main\n"), "{shell}: {said}");
+            assert_eq!(code, Some(7), "{shell}");
+            let (said, code) = visit(shell, home.path(), PROGRAM, PROGRAM.len() + 1);
+            assert_eq!((said.lines().count(), code), (1, Some(1)), "{shell}: {said}");
+            assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0, "{shell} left something behind");
         }
     }
 }

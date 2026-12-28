@@ -151,7 +151,8 @@ fn without_harness(mut environment: Environment) -> Environment {
 
 async fn ask_shell() -> Result<Environment> {
     const MARK: &str = "--dsh-remote-environment--";
-    let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+    let shell =
+        std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/sh" }.into());
     let output = tokio::time::timeout(
         Duration::from_secs(20),
         Command::new(&shell)

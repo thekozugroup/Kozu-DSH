@@ -16,7 +16,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::child::install::{self, command_name};
 use crate::child::layout::{Layout, Tools};
-use crate::child::login::Service;
+use crate::child::login::{self, Service};
 use crate::child::projects::{Projects, check_root, default_root};
 use crate::child::{outside, service, supplies};
 use crate::config::{self, Config, PAIRING_LIFETIME, TrustedParent};
@@ -258,6 +258,9 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
     let state = StateDir::child()?;
     if let Some(main) = options.main {
         not_the_main_computer(&state, main)?;
+        if service.is_none() {
+            bail!("this Linux does not use systemd, so nothing here could start dsh-remote. The README of dsh-remote tells how to set it up by hand");
+        }
     }
     let before = Config::load(&state)?;
     let mut config = match before.clone() {
@@ -324,10 +327,7 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
             service.install(&program, &layout.logs)?;
             wait_until_ready(&state)?;
         }
-        None => say!(
-            "This system does not start dsh-remote by itself. Keep this running, for example as a systemd user service:\n\n  {} serve\n",
-            program.display()
-        ),
+        None => say!("This system does not start dsh-remote by itself, because it does not use systemd. Keep this running:\n\n  {} serve\n", program.display()),
     }
     say!("  Name       {}", config.name);
     say!("  Projects   {}", config.projects_root.display());
@@ -341,6 +341,9 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
         }
         say!("- Closing the lid of a laptop still puts it to sleep, and its threads wait.");
         say!("- After a restart, threads go on once somebody has logged in on this Mac.\n");
+    }
+    for advice in login::advice() {
+        say!("- {advice}\n");
     }
     let path = runtime()?.block_on(person_environment()).into_iter().find(|(name, _)| name == "PATH");
     if !install::is_on_path(path.as_ref().map(|(_, value)| value.as_os_str())) {
@@ -422,7 +425,7 @@ fn describe_rules(layout: &Layout) -> Result<String> {
 }
 
 fn confirm_download(yes: bool) -> Result<()> {
-    say!("Its command-line version needs about 700 MB, in a folder that only dsh-remote uses. It comes from nodejs.org and npmjs.com.");
+    say!("Its command-line version needs up to 1 GB, in a folder that only dsh-remote uses. It comes from nodejs.org and npmjs.com.");
     if yes {
         return Ok(());
     }
@@ -632,6 +635,9 @@ fn doctor() -> Result<ExitCode> {
         Some(machine::addresses(config.listen, config.port)).filter(|list| !list.is_empty()).map(|list| list.join(", ")).context("this device has no network"),
     );
     check("rules for threads", describe_rules(&layout));
+    for advice in login::advice() {
+        check("this system", Err(anyhow::anyhow!("{advice}")));
+    }
     check(
         "downloads of threads",
         Ok(format!("{} in {}. Delete them with: {} clean --apply", size(tree_size(&layout.cache)), layout.cache.display(), command_name())),

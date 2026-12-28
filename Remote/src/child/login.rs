@@ -76,13 +76,23 @@ impl Service {
             }
             Manager::Systemd => {
                 write_private(&self.file, unit(program, state.as_deref()).as_bytes())?;
-                // Otherwise it ends with the last login, also one over SSH. If
-                // this is not allowed here, the main computer says so.
-                let _ = run("loginctl", &["enable-linger", &user()]);
+                if !self.outlives_logins() {
+                    let _ = run("loginctl", &["enable-linger", &user()]).or_else(|_| run("sudo", &["-n", "loginctl", "enable-linger", &user()]));
+                }
                 systemctl(&["daemon-reload"])?;
                 systemctl(&["enable", UNIT])?;
                 systemctl(&["restart", UNIT]).context("cannot start the service").map(drop)
             }
+        }
+    }
+
+    /// Whether it goes on when nobody is logged in any more. systemd ends the
+    /// services of a user with the last login, also one over SSH, unless that
+    /// user may linger. A Mac needs somebody who is logged in on its screen.
+    pub fn outlives_logins(&self) -> bool {
+        match self.manager {
+            Manager::Launchd { .. } => true,
+            Manager::Systemd => !run("loginctl", &["show-user", &user(), "--property=Linger", "--value"]).is_ok_and(|answer| answer.trim() == "no"),
         }
     }
 
@@ -134,6 +144,33 @@ impl Service {
         }
         Ok(())
     }
+}
+
+/// What a person has to do on this device so that it works, or keeps working.
+/// Always empty on a Mac.
+pub fn advice() -> Vec<String> {
+    let mut advice = Vec::new();
+    if Service::new().ok().flatten().is_some_and(|service| !service.outlives_logins()) {
+        advice.push(format!(
+            "dsh-remote stops as soon as nobody is logged in on this device. To keep it running, enter this there: sudo loginctl enable-linger {}",
+            user()
+        ));
+    }
+    if cfg!(target_os = "linux") && !can_confine() {
+        let install = ["apt", "dnf", "zypper"].into_iter().find(|tool| Path::new("/usr/bin").join(tool).exists());
+        advice.push(format!(
+            "Threads cannot run commands on this device, because Linux gives DeepSeek Harness no way to confine them here. Enter this there, and then restart DeepSeek Harness: {}",
+            install.map_or_else(|| "install bubblewrap".to_owned(), |tool| format!("sudo {tool} install bubblewrap"))
+        ));
+    }
+    advice
+}
+
+/// Whether DSH can keep commands inside their project. It uses either of these,
+/// and without them it runs none.
+fn can_confine() -> bool {
+    std::fs::read_to_string("/sys/kernel/security/lsm").is_ok_and(|names| names.split(',').any(|name| name.trim() == "landlock"))
+        || run("bwrap", &["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent", "--", "true"]).is_ok()
 }
 
 fn user() -> String {

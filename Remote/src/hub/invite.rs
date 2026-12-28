@@ -1,10 +1,13 @@
 //! Invites a new device with one command to paste into its terminal.
 //!
-//! The command fetches this very program from here over plain HTTP, which is
-//! safe because the command itself carries the program's SHA-256. The program
-//! then joins over the usual encrypted link, pinned to our key.
+//! The command fetches this very program from here over plain HTTP, or its
+//! build for another system. That is safe because the command itself carries
+//! the program's SHA-256. The program then joins over the usual encrypted link,
+//! pinned to our key.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -22,7 +25,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{PAIRING_LIFETIME, now, shown_name};
-use crate::hub::Hub;
+use crate::hub::{Hub, program_for};
 use crate::identity::Fingerprint;
 use crate::machine;
 use crate::paths::random_hex;
@@ -30,7 +33,13 @@ use crate::proto::{Failure, PairingCode, Request, read_json, refuse, reply};
 use crate::transport::{Acceptor, Door, Link, Place, Stream};
 use crate::upstream::full;
 
-const PROGRAM: &str = "/dsh-remote";
+/// The kinds of computers that can join: the name of the program here, what
+/// `uname -sm` says there, and what checks a digest there.
+const KINDS: [((&str, &str), &str, &str); 3] = [
+    (("Darwin", "arm64"), "Darwin*", "shasum -a 256"),
+    (("Linux", "x86_64"), "\"Linux x86_64\"", "sha256sum"),
+    (("Linux", "aarch64"), "\"Linux aarch64\"", "sha256sum"),
+];
 /// A TLS connection starts with this byte, and no HTTP request does.
 const TLS_HANDSHAKE: u8 = 0x16;
 /// How long a device that came may take to get ready. It may have to download
@@ -46,7 +55,8 @@ pub struct Invitation {
     id: u64,
     acceptor: Acceptor,
     secret: String,
-    program: Bytes,
+    /// By their digests, under which the command asks for them.
+    programs: Arc<HashMap<String, PathBuf>>,
     here: SocketAddr,
     addresses: Vec<String>,
     command: String,
@@ -77,8 +87,15 @@ pub async fn offer(hub: &Arc<Hub>, again: bool) -> Result<Value> {
 
 impl Invitation {
     async fn new(hub: &Hub, here: SocketAddr) -> Result<Self> {
-        let program = tokio::fs::read(std::env::current_exe()?).await.context("cannot read this program")?;
-        let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(&program));
+        let (mut programs, mut kinds) = (HashMap::new(), Vec::new());
+        for ((system, arch), pattern, check) in KINDS {
+            // A copy that somebody built may have only its own.
+            let Ok(file) = program_for(system, arch) else { continue };
+            let program = tokio::fs::read(&file).await.context("cannot read dsh-remote")?;
+            let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(&program));
+            kinds.push((pattern, digest.clone(), check));
+            programs.insert(format!("/{digest}"), file);
+        }
         let secret = random_hex(16)?;
         let addresses = machine::addresses(here.ip(), here.port());
         if addresses.is_empty() {
@@ -89,9 +106,9 @@ impl Invitation {
             id: hub.next_question.fetch_add(1, Ordering::Relaxed),
             acceptor: Acceptor::new(&hub.identity)?,
             secret,
-            program: program.into(),
+            programs: programs.into(),
             here,
-            command: command(&addresses, &digest, &code.encode(PairingCode::INVITE)?),
+            command: command(&addresses, &kinds, &code.encode(PairingCode::INVITE)?),
             addresses,
             expires_at: AtomicU64::new(now() + PAIRING_LIFETIME.as_secs()),
             guest: Mutex::default(),
@@ -166,16 +183,19 @@ impl Invitation {
         self.receive(hub, key, link).await
     }
 
-    /// Give this program to a device that does not have it yet.
+    /// Give a device the program for its system.
     async fn hand_out(&self, socket: TcpStream) -> Result<()> {
-        let program = self.program.clone();
-        let service = service_fn(move |request: HttpRequest<Incoming>| {
-            let found = request.method() == hyper::Method::GET && request.uri().path() == PROGRAM;
-            let mut response = Response::new(full(if found { program.clone() } else { Bytes::new() }));
-            if !found {
-                *response.status_mut() = StatusCode::NOT_FOUND;
+        let service = service_fn(|request: HttpRequest<Incoming>| {
+            let programs = self.programs.clone();
+            async move {
+                let file = programs.get(request.uri().path()).filter(|_| request.method() == hyper::Method::GET);
+                let Some(file) = file else {
+                    let mut response = Response::new(full(Bytes::new()));
+                    *response.status_mut() = StatusCode::NOT_FOUND;
+                    return Ok(response);
+                };
+                std::io::Result::Ok(Response::new(full(tokio::fs::read(file).await?)))
             }
-            async move { Ok::<_, std::convert::Infallible>(response) }
         });
         hyper::server::conn::http1::Builder::new().keep_alive(false).serve_connection(TokioIo::new(socket), service).await?;
         Ok(())
@@ -236,12 +256,14 @@ impl Invitation {
 /// digests and codes are made of letters, digits and `.:-_`. The code goes
 /// through a private file: everyone on a computer can read the arguments of its
 /// programs.
-fn command(addresses: &[String], digest: &str, code: &str) -> String {
+fn command(addresses: &[String], kinds: &[(&str, String, &str)], code: &str) -> String {
+    let kinds: String = kinds.iter().map(|(pattern, digest, check)| format!("{pattern}) set -- {digest} {check};; ")).collect();
+    // In the home folder: programs in /tmp may not be allowed to run.
     format!(
-        "([ \"$(uname)\" = Darwin ] || {{ echo \"This command is for Macs. The README of dsh-remote tells how to set up Linux.\" >&2; exit 1; }}; \
-         echo \"Fetching dsh-remote...\"; d=$(mktemp -d) && trap 'rm -rf \"$d\"' EXIT && f=\"$d/dsh-remote\" && \
-         for a in {}; do curl -fs --connect-timeout 4 -o \"$f\" \"http://$a{PROGRAM}\" && break; done; \
-         echo \"{digest}  $f\" | shasum -a 256 -c - >/dev/null 2>&1 || {{ echo \"This command is no longer valid, or the other computer cannot be reached from here.\" >&2; exit 1; }}; \
+        "(case \"$(uname -sm)\" in {kinds}*) echo \"There is no dsh-remote for this computer.\" >&2; exit 1;; esac; s=$1; shift; \
+         echo \"Fetching dsh-remote...\"; d=$(mktemp -d \"$HOME/.dsh-remote.XXXXXX\") && trap 'rm -rf \"$d\"' EXIT && f=\"$d/dsh-remote\" && \
+         for a in {}; do {{ curl -fs --connect-timeout 4 -o \"$f\" \"http://$a/$s\" || wget -q -T 4 -O \"$f\" \"http://$a/$s\"; }} 2>/dev/null && break; done; \
+         echo \"$s  $f\" | \"$@\" -c - >/dev/null 2>&1 || {{ echo \"This command is no longer valid, or the other computer cannot be reached from here.\" >&2; exit 1; }}; \
          chmod 755 \"$f\" && printf %s {code} >\"$d/code\" && \"$f\" join --code-file \"$d/code\")",
         addresses.join(" ")
     )
@@ -252,9 +274,13 @@ fn command(addresses: &[String], digest: &str, code: &str) -> String {
 mod tests {
     use super::*;
 
+    fn kinds(digest: &str) -> Vec<(&'static str, String, &'static str)> {
+        KINDS.map(|(_, pattern, check)| (pattern, digest.to_owned(), check)).into()
+    }
+
     #[test]
     fn the_command_is_one_line_a_shell_accepts() {
-        let line = command(&["100.64.0.1:5000".into(), "laptop.local:5000".into()], &"ab".repeat(32), "dshi1-abc_DEF");
+        let line = command(&["100.64.0.1:5000".into(), "laptop.local:5000".into()], &kinds(&"ab".repeat(32)), "dshi1-abc_DEF");
         assert_eq!(line.lines().count(), 1);
         for shell in ["/bin/sh", "/bin/zsh", "/bin/bash"] {
             let checked = std::process::Command::new(shell).args(["-n", "-c", &line]).output().unwrap();
@@ -269,10 +295,10 @@ mod tests {
         let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(program));
         let source = dir.path().join("source");
         std::fs::write(&source, program).unwrap();
-        let line = command(&["127.0.0.1:9".into()], &digest, "dshi1-x").replace("curl -fs", &format!("cp {} \"$f\"; true", source.display()));
+        let line = command(&["127.0.0.1:9".into()], &kinds(&digest), "dshi1-x").replace("curl -fs", &format!("cp {} \"$f\"; true", source.display()));
         for shell in ["/bin/sh", "/bin/zsh", "/bin/bash"] {
             let folder = tempfile::tempdir().unwrap();
-            let ran = std::process::Command::new(shell).args(["-c", &line]).env("TMPDIR", folder.path()).output().unwrap();
+            let ran = std::process::Command::new(shell).args(["-c", &line]).env("HOME", folder.path()).output().unwrap();
             let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
             assert_eq!((printed.lines().last(), ran.status.code()), (Some("join --code-file dshi1-x"), Some(7)), "{shell}");
             assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "{shell} left something behind");
@@ -282,9 +308,9 @@ mod tests {
     #[test]
     fn a_program_with_another_digest_never_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let line = command(&["127.0.0.1:9".into()], &"00".repeat(32), "dshi1-x").replace("curl -fs", "echo '#!/bin/sh' >\"$f\" ; true");
+        let line = command(&["127.0.0.1:9".into()], &kinds(&"00".repeat(32)), "dshi1-x").replace("curl -fs", "echo '#!/bin/sh' >\"$f\" ; true");
         for shell in ["/bin/sh", "/bin/zsh", "/bin/bash"] {
-            let ran = std::process::Command::new(shell).args(["-c", &line]).env("TMPDIR", dir.path()).output().unwrap();
+            let ran = std::process::Command::new(shell).args(["-c", &line]).env("HOME", dir.path()).output().unwrap();
             assert_eq!(ran.status.code(), Some(1), "{shell}");
             assert!(String::from_utf8_lossy(&ran.stderr).contains("no longer valid"), "{shell}");
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{shell} left something behind");

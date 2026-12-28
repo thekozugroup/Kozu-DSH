@@ -63,7 +63,14 @@ pub fn leave() -> Result<()> {
 
 /// This command once more.
 fn again(stage: &str) -> Result<Command> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let program = std::env::current_exe()?;
+    let mut command = Command::new(&program);
+    if stage == OUTSIDE && cfg!(target_os = "linux") {
+        // systemd ends all that the service or a terminal of DSH ever started,
+        // unless it knows it as something of its own.
+        command = Command::new("systemd-run");
+        command.args(["--user", "--scope", "--quiet", "--collect", "--"]).arg(program);
+    }
     command.args(std::env::args_os().skip(1)).env(VARIABLE, stage);
     Ok(command)
 }

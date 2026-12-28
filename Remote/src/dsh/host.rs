@@ -344,8 +344,12 @@ async fn stop_leftover(pid_file: &Path, overlay: &Path, patience: Duration) {
     let Ok(text) = std::fs::read_to_string(pid_file) else { return };
     let Some(pid) = text.trim().parse().ok().and_then(Pid::from_raw) else { return };
     let is_ours = || async {
-        let output = Command::new("/bin/ps").args(["-ww", "-o", "command=", "-p", text.trim()]).output().await;
-        output.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(&*overlay.to_string_lossy()))
+        let command = if cfg!(target_os = "linux") {
+            tokio::fs::read(format!("/proc/{}/cmdline", text.trim())).await
+        } else {
+            Command::new("/bin/ps").args(["-ww", "-o", "command=", "-p", text.trim()]).output().await.map(|output| output.stdout)
+        };
+        command.is_ok_and(|command| String::from_utf8_lossy(&command).contains(&*overlay.to_string_lossy()))
     };
     if is_ours().await {
         tracing::warn!("stopping a DSH host that an earlier run left behind");

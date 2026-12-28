@@ -9,9 +9,8 @@ pub fn name() -> String {
 }
 
 fn host_name() -> Option<String> {
-    let output = Command::new("/bin/hostname").output().ok()?;
-    let name = String::from_utf8(output.stdout).ok()?;
-    let name = name.trim().split('.').next()?.to_owned();
+    let system = rustix::system::uname();
+    let name = system.nodename().to_str().ok()?.split('.').next()?.to_owned();
     (!name.is_empty()).then_some(name)
 }
 

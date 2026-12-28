@@ -23,6 +23,7 @@ use crate::child::awake;
 use crate::child::guard;
 use crate::child::install;
 use crate::child::layout::{Layout, PROFILE, Reach};
+use crate::child::login;
 use crate::child::projects::{Projects, check_root};
 use crate::child::relay::{Links, Relay};
 use crate::child::supplies::Supplies;
@@ -207,6 +208,7 @@ fn device_info(config: &Config, fingerprint: Fingerprint, host: &Host) -> Result
         home: home()?.to_string_lossy().into_owned(),
         projects_root: config.projects_root.to_string_lossy().into_owned(),
         host_generation: status.generation,
+        advice: login::advice(),
     })
 }
 
@@ -258,6 +260,10 @@ impl Service {
                 tracing::error!(error, "cannot update the files DSH reads");
             }
             problem = found;
+            // The person may just have done it.
+            if !self.device.borrow().advice.is_empty() {
+                self.publish();
+            }
         }
     }
 

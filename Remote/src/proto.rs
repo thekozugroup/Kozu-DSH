@@ -78,6 +78,9 @@ pub struct DeviceInfo {
     pub projects_root: String,
     /// Changes whenever the DSH host restarts.
     pub host_generation: u64,
+    /// What a person has to do there so that it keeps working.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advice: Vec<String>,
 }
 
 /// One project folder on a device.

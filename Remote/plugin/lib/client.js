@@ -104,11 +104,11 @@ window.__ModuleLoader__.load({
       addTitle: 'Add device',
       sshBody: 'Enter what you type after “ssh” in a terminal to get to the other Mac or Linux computer. {computer} installs dsh-remote there and connects it.',
       sshAddress: 'SSH address',
-      sshHint: 'A name from your ~/.ssh/config works too. Another port goes at the end, as in name@host:2222.',
+      sshHint: 'A name from your ~/.ssh/config works too, and so does a whole command like ssh -p 2222 name@host.',
       sshSetUp: 'Set up',
       sshGoing: 'Setting up {name}. This can take a few minutes, and goes on if you close this.',
       sshConnecting: 'Connecting…',
-      sshTrust: 'This Mac has never connected to {name} over SSH. Continue only if you expect this device at that address. To be sure, compare the fingerprint with its own.',
+      sshTrust: 'This Mac has not connected to this address before. Continue only if you expect your device there. To be sure, compare the fingerprint with its own.',
       sshTrustConfirm: 'Trust and continue',
       sshSecret: 'This goes to ssh once and is not saved.',
       sshContinue: 'Continue',
@@ -553,6 +553,7 @@ window.__ModuleLoader__.load({
           { name, there: device.version, here: state.version, reason: device.updateProblem })),
         device.dshVersion !== undefined && device.dshVersion !== state.dshVersion
           && h(Notice, null, t('harness', { name, there: device.dshVersion, here: state.dshVersion })),
+        device.advice?.map(advice => h(Notice, { key: advice }, advice)),
         h('div', { className: 'kdr-setting' },
           h('div', { className: 'kdr-text' },
             h('span', { className: 'kdr-label' }, t('trust', { computer })),
@@ -699,6 +700,8 @@ window.__ModuleLoader__.load({
     /** What ssh asks: whether to trust a new device, or for a password. */
     function Question({ guest, request, t }) {
       const { id, text, confirm } = guest.question
+      // There are others that only want a yes, for example about a key in the agent.
+      const isNew = text.includes('authenticity of host')
       const [answer, setAnswer] = useState('')
       const [reply, state] = useRequest(request, 'reply')
       const field = useId()
@@ -708,12 +711,12 @@ window.__ModuleLoader__.load({
       }
       return h('form', { className: 'kdr-field', onSubmit: send },
         confirm
-          ? h(Fragment, null, h('p', null, t('sshTrust', { name: guest.name })), h('pre', { className: 'kdr-command', tabIndex: 0 }, text))
+          ? h(Fragment, null, isNew && h('p', null, t('sshTrust')), h('pre', { className: 'kdr-command', tabIndex: 0 }, text))
           : h(Fragment, null, h('label', { htmlFor: field }, text),
               h(Input, { id: field, className: 'kdr-wide', type: 'password', value: answer, autoFocus: true, autoComplete: 'off', onChange: (event) => { setAnswer(event.target.value) } }),
               h('p', { className: 'kdr-hint' }, t('sshSecret'))),
         h(Problem, { error: state.error }),
-        h('div', { className: 'kdr-foot' }, h(Button, { type: 'submit', variant: 'primary', disabled: state.busy }, t(confirm ? 'sshTrustConfirm' : 'sshContinue'))))
+        h('div', { className: 'kdr-foot' }, h(Button, { type: 'submit', variant: 'primary', disabled: state.busy }, t(isNew ? 'sshTrustConfirm' : 'sshContinue'))))
     }
 
     /** Waits for the device that follows its command, or gets its code. */

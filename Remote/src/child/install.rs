@@ -2,6 +2,7 @@
 //! when there is none.
 
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -24,6 +25,10 @@ const NODE_ARCHIVES: [(&str, &str, &str, &str); 4] = [
     ("linux", "aarch64", "linux-arm64", "261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8"),
     ("linux", "x86_64", "linux-x64", "061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2"),
 ];
+
+/// What an install needs: the downloads, npm's copy of them, and an earlier DSH
+/// that stays until the new one is complete.
+const ROOM: u64 = 2_000_000_000;
 
 /// The running program, on its way to where it stays. It is read at the start:
 /// what fetched it may delete it as soon as the service stops.
@@ -128,8 +133,7 @@ pub fn command_name() -> &'static str {
     if is_on_path(std::env::var_os("PATH").as_deref()) { "dsh-remote" } else { "~/.local/bin/dsh-remote" }
 }
 
-/// Install a DSH that only this program uses, or replace it. Needs about
-/// 700 MB. `ready` runs right before an earlier one goes: a service may still
+/// Install a DSH that only this program uses, or replace it. `ready` runs right before an earlier one goes: a service may still
 /// use it.
 pub fn install_dsh(layout: &Layout, ready: impl FnOnce() -> Result<()>) -> Result<()> {
     let (_, _, platform, digest) = NODE_ARCHIVES
@@ -137,6 +141,10 @@ pub fn install_dsh(layout: &Layout, ready: impl FnOnce() -> Result<()>) -> Resul
         .find(|(system, arch, ..)| *system == std::env::consts::OS && *arch == std::env::consts::ARCH)
         .context("there is no DSH for this kind of machine")?;
     clear_leftovers(layout)?;
+    let free = rustix::fs::statvfs(&layout.cache).map_or(u64::MAX, |disk| disk.f_bavail * disk.f_frsize);
+    if free < ROOM {
+        bail!("there is too little room on this device: DeepSeek Harness needs {} GB while it is installed", ROOM / 1_000_000_000);
+    }
     // Built next to the final place, so a broken download never replaces a working one.
     let (fresh, old) = beside(layout);
     let built = build_dsh(layout, &fresh, platform, digest).and_then(|()| ready());
@@ -168,7 +176,7 @@ fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Res
     let archive = fresh.join("node.tar.gz");
     let name = format!("node-v{NODE_VERSION}-{platform}");
     say!("Downloading Node.js {NODE_VERSION}…");
-    execute(Command::new("curl").args(["-fsSL", "--retry", "3", "-o"]).arg(&archive).arg(format!("https://nodejs.org/dist/v{NODE_VERSION}/{name}.tar.gz")))?;
+    download(&format!("https://nodejs.org/dist/v{NODE_VERSION}/{name}.tar.gz"), &archive)?;
     let actual = data_encoding::HEXLOWER.encode(&Sha256::digest(std::fs::read(&archive)?));
     if actual != digest {
         bail!("the Node.js download is not what nodejs.org published; nothing was installed");
@@ -177,8 +185,10 @@ fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Res
     std::fs::rename(fresh.join(&name), fresh.join("node"))?;
     std::fs::remove_file(&archive)?;
 
-    say!("Installing DeepSeek Harness {DSH_VERSION}…");
     let node = fresh.join("node/bin/node");
+    execute(Command::new(&node).arg("--version").stdout(Stdio::null()))
+        .context("Node.js does not run here. On Linux, DeepSeek Harness needs a 64-bit system with glibc 2.28 or later")?;
+    say!("Installing DeepSeek Harness {DSH_VERSION}…");
     execute(
         Command::new(&node)
             .arg(fresh.join("node/lib/node_modules/npm/bin/npm-cli.js"))
@@ -196,11 +206,21 @@ fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Res
     )
 }
 
+/// Some Linux systems come with only one of the two programs.
+fn download(address: &str, file: &Path) -> Result<()> {
+    let with = |program: &str, options: &[&str]| execute(Command::new(program).args(options).arg(file).arg(address));
+    match with("curl", &["-fsSL", "--retry", "3", "-o"]) {
+        Err(error) if error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound) => with("wget", &["-q", "-O"]),
+        done => done,
+    }
+}
+
 fn execute(command: &mut Command) -> Result<()> {
     let name = command.get_program().to_string_lossy().into_owned();
-    let status = command.stdin(Stdio::null()).status().with_context(|| format!("cannot run {name}"))?;
-    if !status.success() {
-        bail!("{name} failed ({status})");
+    let output = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().with_context(|| format!("cannot run {name}"))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        bail!("{name} failed ({}): {}", output.status, said.split_whitespace().collect::<Vec<_>>().join(" "));
     }
     Ok(())
 }

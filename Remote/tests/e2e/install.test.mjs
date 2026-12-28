@@ -97,7 +97,7 @@ test('one command sets a new device up and connects it', async (context) => {
   await online()
   id = (await device()).id
   assert.deepEqual((await day.laptop.state()).guests.map(guest => [guest.invitation, guest.device]), [[invitation, id]])
-  assert.deepEqual(await readdir(day.lab.temporary).then(names => names.filter(name => name.startsWith('tmp.'))), [], 'the download is gone')
+  assert.deepEqual((await readdir(home)).filter(name => name.startsWith('.dsh-remote')), [], 'the download is gone')
   // It worked once.
   await assert.rejects(shell(command), error => error.code === 1 && /no longer valid/.test(error.stderr))
 })
@@ -168,7 +168,7 @@ test('SSH sets it up again and keeps everything', async () => {
   assert.equal(added, id)
   assert.equal(settings(), before)
   assert.deepEqual((await day.laptop.state()).devices.map(device => device.id), [id])
-  assert.deepEqual((await readdir(home, { recursive: false })).filter(name => name.startsWith('.dsh-remote')), [], 'the download is gone')
+  assert.deepEqual((await readdir(home)).filter(name => name.startsWith('.dsh-remote')), [], 'the download is gone')
   assert.ok(!(await day.laptop.log()).includes('open sesame'))
 })
 

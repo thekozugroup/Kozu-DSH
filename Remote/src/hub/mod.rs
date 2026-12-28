@@ -539,6 +539,7 @@ mod tests {
                 home: "/home".into(),
                 projects_root: "/projects".into(),
                 host_generation: 1,
+                advice: Vec::new(),
             };
             Self { key, listener: TcpListener::bind("127.0.0.1:0").await.unwrap(), info }
         }
