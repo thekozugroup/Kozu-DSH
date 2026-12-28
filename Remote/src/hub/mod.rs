@@ -4,8 +4,10 @@
 pub mod device;
 pub mod invite;
 pub mod pipe;
+pub mod ssh;
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -17,10 +19,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::now;
-use crate::hub::device::{Device, Record, ask, dial};
+use crate::config::{now, shown_name};
+use crate::hub::device::{Device, Record, ask, dial, known_addresses};
 use crate::hub::invite::Invitation;
 use crate::hub::pipe::{Output, kind};
+use crate::hub::ssh::Visit;
 use crate::identity::{Fingerprint, Identity, is_own};
 use crate::machine;
 use crate::paths::StateDir;
@@ -31,6 +34,24 @@ use crate::upstream::{ProviderRequest, Providers, head_of, receive_body_and, sen
 const DEVICES_FILE: &str = "devices.json";
 /// Bytes of one stream that may wait in the plugin before its device has to wait, too.
 const WINDOW: u32 = 1024 * 1024;
+
+/// This program for another kind of computer, as `uname` or the device itself
+/// calls it. The package has one file for every Mac, and one for each Linux.
+pub fn program_for(system: &str, arch: &str) -> Result<PathBuf> {
+    let own = std::env::current_exe()?;
+    // Another computer says what it is, so nothing of that gets into a path.
+    let (system, arch, file) = match (system, arch) {
+        ("macos" | "Darwin", _) => ("macos", std::env::consts::ARCH, "dsh-remote"),
+        ("linux" | "Linux", "x86_64" | "amd64") => ("linux", "x86_64", "dsh-remote-linux-x86_64"),
+        ("linux" | "Linux", "aarch64" | "arm64") => ("linux", "aarch64", "dsh-remote-linux-aarch64"),
+        _ => bail!(Failure::new("dshRemote/no-program", format!("There is no dsh-remote for {} computers", shown_name(&format!("{system} {arch}"))))),
+    };
+    let program = if (system, arch) == (std::env::consts::OS, std::env::consts::ARCH) { own } else { own.with_file_name(file) };
+    if !program.is_file() {
+        bail!(Failure::new("dshRemote/no-program", format!("The program for {system} {arch} computers is missing in this copy of dsh-remote")));
+    }
+    Ok(program)
+}
 
 /// A message from the plugin on channel 0.
 #[derive(Deserialize)]
@@ -49,6 +70,22 @@ enum Command {
         id: u64,
         #[serde(default)]
         again: bool,
+    },
+    /// Set the device at this SSH address up.
+    SetUp {
+        id: u64,
+        address: String,
+    },
+    /// The person's answer to a question of ssh.
+    Reply {
+        invitation: u64,
+        question: u64,
+        text: String,
+    },
+    /// Give up a device that is being set up.
+    GiveUp {
+        id: u64,
+        invitation: u64,
     },
     Retry {
         device: String,
@@ -113,6 +150,8 @@ pub struct Hub {
     next_question: AtomicU64,
     providers: Providers,
     invitation: tokio::sync::Mutex<Option<Arc<Invitation>>>,
+    /// Devices that are being set up over SSH.
+    visits: Mutex<HashMap<u64, Arc<Visit>>>,
     /// Writes to the device list happen one after the other.
     saving: tokio::sync::Mutex<()>,
 }
@@ -137,6 +176,7 @@ where
         next_question: AtomicU64::new(1),
         providers: Providers::new()?,
         invitation: tokio::sync::Mutex::default(),
+        visits: Mutex::default(),
         saving: tokio::sync::Mutex::default(),
     });
     let devices: Vec<_> = records.into_iter().map(|record| Arc::new(Device::new(record))).collect();
@@ -191,6 +231,10 @@ impl Hub {
         self.channels.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn visits(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<Visit>>> {
+        self.visits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn device(&self, id: &str) -> Result<Arc<Device>> {
         match self.devices().get(id) {
             Some(device) => Ok(device.clone()),
@@ -225,9 +269,12 @@ impl Hub {
     fn obey(self: Arc<Self>, command: Command) {
         tokio::spawn(async move {
             let (id, outcome): (u64, Result<Value>) = match command {
-                Command::Pair { id, code } => (id, self.pair(&code).await),
+                Command::Pair { id, code } => (id, self.spend(&code).await),
                 Command::Forget { id, device } => (id, self.forget(&device).await),
                 Command::Invite { id, again } => (id, invite::offer(&self, again).await),
+                Command::SetUp { id, address } => (id, ssh::set_up(&self, &address).await),
+                Command::GiveUp { id, invitation } => (id, ssh::give_up(&self, invitation).await),
+                Command::Reply { invitation, question, text } => return ssh::answer(&self, invitation, question, text),
                 Command::Log { text } => return tracing::warn!(target: "plugin", "{text}"),
                 Command::Retry { device } => {
                     if let Ok(device) = self.device(&device) {
@@ -256,18 +303,28 @@ impl Hub {
         });
     }
 
+    /// A person typed this pairing code.
+    async fn spend(self: &Arc<Self>, code: &str) -> Result<Value> {
+        self.pair(PairingCode::decode(PairingCode::DEVICE, code).map_err(|error| Failure::new("dshRemote/pairing-code", format!("{error:#}")))?).await
+    }
+
     /// Spend a device's pairing code and stay connected from then on.
-    pub async fn pair(self: &Arc<Self>, code: &str) -> Result<Value> {
-        let code = PairingCode::decode(PairingCode::DEVICE, code).map_err(|error| Failure::new("dshRemote/pairing-code", format!("{error:#}")))?;
+    pub async fn pair(self: &Arc<Self>, code: PairingCode) -> Result<Value> {
         if is_own(&self.state.root().with_file_name("child"), code.fingerprint) {
             bail!(Failure::new("dshRemote/pairing-code", "This code belongs to this Mac"));
         }
         let link = dial(&self.identity, code.fingerprint, &code.addresses).await.map_err(|error| {
-            Failure::new("dshRemote/unreachable", format!("Cannot reach the device ({error:#}). Check that both are on the same network or tailnet"))
+            Failure::new(
+                "dshRemote/unreachable",
+                format!(
+                    "Cannot reach the device ({error:#}). Both have to be in the same network or tailnet, and no firewall on the device may block port {}",
+                    code.port().unwrap_or("of dsh-remote")
+                ),
+            )
         })?;
         let request = Request::Pair { secret: code.secret, parent: ParentInfo { name: self.name.clone() } };
         let welcome: Welcome = ask(&link, &request).await?;
-        let addresses = if welcome.addresses.is_empty() { code.addresses } else { welcome.addresses };
+        let addresses = known_addresses(welcome.addresses, &code.addresses);
         let device = Arc::new(Device::new(Record { fingerprint: code.fingerprint, addresses, info: welcome.device, paired_at: now() }));
         let snapshot = serde_json::to_value(device.snapshot())?;
         self.start(device);

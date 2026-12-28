@@ -21,7 +21,7 @@ The package has two parts: the plugin for the main Mac, and `dsh-remote`, a smal
 
 To install the published version, follow the [guide](https://github.com/thekozugroup/Kozu-DSH/blob/main/docs/remote.md). To build it yourself:
 
-1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.2.1.tgz`.
+1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.3.0.tgz`.
 2. In DSH, open **Plugins**, **Add plugin**. Enter the full path of that file, then choose **Install** and **Enable now**. Leave the file where it is: DSH reads it again when it repairs its plugins, for example after another one failed to install.
 3. Open **Remote** in the sidebar, choose **Add device**, and copy the command.
 4. Run it in Terminal on the other Mac.
@@ -134,6 +134,6 @@ cargo test
 cargo build && DSH_REMOTE_PROGRAM="$PWD/target/debug/dsh-remote" node --test tests/e2e/*.test.mjs
 ```
 
-The end-to-end tests need the DSH app. `install.test.mjs` starts a login service for about a minute, and refuses to run on a Mac where `dsh-remote` is installed.
+The end-to-end tests need the DSH app. `install.test.mjs` starts a login service for about a minute, and refuses to run on a Mac where `dsh-remote` is installed. It tests updates only if `DSH_REMOTE_OLDER` names a build with a lower version number.
 
 DSH has no public interface for this, so a new version of DSH can break it. After an update, run the end-to-end tests: they use the installed app. The versions that the plugin accepts are in `plugin/package.json` under `engines`, and the oldest one for devices, which is also the one they download, is in `src/dsh/runtime.rs`.

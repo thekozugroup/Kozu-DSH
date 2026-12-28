@@ -36,13 +36,13 @@ export async function asked(events) {
 
 /** A Parent called "laptop" and a device called "Studio", running but not yet paired. */
 export class Day {
-  static async begin({ device = true } = {}) {
+  static async begin({ device = true, variables = {} } = {}) {
     const day = new Day()
     day.lab = await Lab.open()
     try {
       day.model = await day.lab.model(KEY)
       ;[day.laptop, day.studio] = await Promise.all([
-        day.lab.parent('laptop', rows(day.model), { DEEPSEEK_API_KEY: KEY }).then(parent => parent.start()),
+        day.lab.parent('laptop', rows(day.model), { DEEPSEEK_API_KEY: KEY, ...variables }).then(parent => parent.start()),
         device ? day.lab.child('Studio').then(child => child.start()) : undefined,
       ])
     } catch (error) {

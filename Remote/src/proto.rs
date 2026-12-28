@@ -286,6 +286,10 @@ pub enum Request {
     SetRules { rules: Rules },
     /// Parent to Child: restart the DSH host.
     RestartHost,
+    /// Parent to Child: here is a newer dsh-remote. Followed by the program,
+    /// which the Child reads once no thread works. Only a failure is answered,
+    /// because the new program ends the link.
+    Update,
     /// Parent to Child: forget this Parent.
     Unpair,
     /// Child to Parent: one HTTP request to an AI provider, bodies as in `Fetch`.
@@ -479,6 +483,11 @@ impl PairingCode {
             bail!("this pairing code names no address");
         }
         Ok(code)
+    }
+
+    /// The port of the first address. A device has the same on all of them.
+    pub fn port(&self) -> Option<&str> {
+        self.addresses.first()?.rsplit_once(':').map(|(_, port)| port)
     }
 }
 

@@ -1,18 +1,18 @@
-//! Puts dsh-remote on this device for good: the program, a service that starts
-//! at login, and a DSH of its own when there is none.
+//! Puts dsh-remote on this device for good: the program, and a DSH of its own
+//! when there is none.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 use crate::child::layout::Layout;
+use crate::child::login::Service;
 use crate::child::outside;
 use crate::dsh::runtime::DSH_VERSION;
-use crate::paths::{HOME_ENV, home, private_dir, remove_tree, write_atomic, write_private};
+use crate::paths::{home, private_dir, remove_tree, write_atomic};
 use crate::say::say;
 
 /// What the DSH of this version runs on.
@@ -24,8 +24,6 @@ const NODE_ARCHIVES: [(&str, &str, &str, &str); 4] = [
     ("linux", "aarch64", "linux-arm64", "261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8"),
     ("linux", "x86_64", "linux-x64", "061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2"),
 ];
-
-const LABEL: &str = "kozu.dsh-remote";
 
 /// The running program, on its way to where it stays. It is read at the start:
 /// what fetched it may delete it as soon as the service stops.
@@ -74,9 +72,44 @@ pub fn newer_program() -> Result<Option<PathBuf>> {
     if !installed.is_file() || is_same(&installed, &std::env::current_exe()?.canonicalize()?) {
         return Ok(None);
     }
-    let output = Command::new(&installed).arg("--version").stdin(Stdio::null()).output();
-    let theirs = output.ok().and_then(|output| version(String::from_utf8_lossy(&output.stdout).split_whitespace().last()?));
-    Ok((theirs > version(env!("CARGO_PKG_VERSION"))).then_some(installed))
+    Ok((version_of(&installed) > version(env!("CARGO_PKG_VERSION"))).then_some(installed))
+}
+
+fn version_of(program: &Path) -> Option<[u64; 3]> {
+    let output = Command::new(program).arg("--version").stdin(Stdio::null()).output().ok()?;
+    version(String::from_utf8_lossy(&output.stdout).split_whitespace().last()?)
+}
+
+/// Whether a dsh-remote of this version is older than the running one.
+pub fn is_older(other: &str) -> bool {
+    version(other) < version(env!("CARGO_PKG_VERSION"))
+}
+
+/// Let the program in `file`, which a main computer sent, set this device up
+/// again. It waits until no thread works, and then ends the service that called
+/// this. So this returns only if something is wrong.
+pub async fn hand_over_to(file: &Path) -> Result<()> {
+    if !Service::new()?.is_some_and(|service| service.is_loaded()) {
+        bail!("this device does not start dsh-remote by itself, so nobody can replace it from afar");
+    }
+    if firewall_is_on() {
+        bail!("the firewall of this Mac is on, and it asks on its screen before a new program may take connections");
+    }
+    if version_of(file).context("the new program does not run on this device")? <= version(env!("CARGO_PKG_VERSION")).context("no version")? {
+        bail!("the new program is not newer");
+    }
+    let mut setup = tokio::process::Command::new(file);
+    setup.args(["setup", "--yes", "--when-idle"]).env(outside::VARIABLE, outside::INSIDE);
+    let output = setup.stdin(Stdio::null()).kill_on_drop(true).output().await?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    let reason = said.lines().rfind(|line| !line.trim().is_empty()).unwrap_or("it ended without a word");
+    bail!("{}", reason.strip_prefix("dsh-remote: ").unwrap_or(reason))
+}
+
+/// It knows a program by its content, unless a company signed it.
+fn firewall_is_on() -> bool {
+    let asked = Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw").arg("--getglobalstate").stdin(Stdio::null()).output();
+    asked.is_ok_and(|output| !String::from_utf8_lossy(&output.stdout).contains("disabled"))
 }
 
 fn version(text: &str) -> Option<[u64; 3]> {
@@ -93,150 +126,6 @@ pub fn is_on_path(path: Option<&OsStr>) -> bool {
 /// What a person types to run this program.
 pub fn command_name() -> &'static str {
     if is_on_path(std::env::var_os("PATH").as_deref()) { "dsh-remote" } else { "~/.local/bin/dsh-remote" }
-}
-
-/// The login service of this device.
-pub struct Service {
-    plist: PathBuf,
-    domain: String,
-}
-
-impl Service {
-    /// Nothing on systems where this program cannot set one up.
-    pub fn new() -> Result<Option<Self>> {
-        if !cfg!(target_os = "macos") {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            plist: home()?.join("Library/LaunchAgents").join(format!("{LABEL}.plist")),
-            domain: format!("gui/{}", rustix::process::getuid().as_raw()),
-        }))
-    }
-
-    pub fn is_installed(&self) -> bool {
-        self.plist.is_file()
-    }
-
-    pub fn is_loaded(&self) -> bool {
-        self.launchctl(&["print", &self.target()]).is_ok()
-    }
-
-    fn target(&self) -> String {
-        format!("{}/{LABEL}", self.domain)
-    }
-
-    /// Start `program` now and at every login, replacing an earlier version.
-    pub fn install(&self, program: &Path, logs: &Path) -> Result<()> {
-        let folder = self.plist.parent().context("the service has no folder")?;
-        std::fs::create_dir_all(folder)?;
-        private_dir(logs)?;
-        self.stop()?;
-        write_private(&self.plist, plist(program, logs, std::env::var(HOME_ENV).ok().as_deref()).as_bytes())?;
-        // launchd may still be putting the earlier one away.
-        let mut last = None;
-        for _ in 0..20 {
-            match self.launchctl(&["bootstrap", &self.domain, &self.plist.to_string_lossy()]) {
-                Ok(()) => return Ok(()),
-                Err(error) => last = Some(error),
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        Err(last.unwrap_or_else(|| anyhow::anyhow!("launchd did not answer"))).context("cannot start the service. Is someone logged in on this Mac's screen?")
-    }
-
-    /// Stop the service until the next login. Running threads are saved first.
-    pub fn stop(&self) -> Result<()> {
-        if !self.is_loaded() {
-            return Ok(());
-        }
-        outside::say_goodbye()?;
-        // Fails while launchd waits for the service to end, which is fine.
-        let _ = self.launchctl(&["bootout", &self.target()]);
-        for _ in 0..120 {
-            if !self.is_loaded() {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        bail!("the service did not stop")
-    }
-
-    pub fn start(&self) -> Result<()> {
-        if !self.is_installed() {
-            bail!("the service is not installed. Run: {} setup", command_name());
-        }
-        if self.is_loaded() {
-            return self.launchctl(&["kickstart", &self.target()]);
-        }
-        self.launchctl(&["bootstrap", &self.domain, &self.plist.to_string_lossy()])
-    }
-
-    pub fn remove(&self) -> Result<()> {
-        self.stop()?;
-        match std::fs::remove_file(&self.plist) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error).context("cannot remove the service"),
-            _ => Ok(()),
-        }
-    }
-
-    fn launchctl(&self, arguments: &[&str]) -> Result<()> {
-        let output = Command::new("/bin/launchctl").args(arguments).stdin(Stdio::null()).output()?;
-        if !output.status.success() {
-            bail!("launchctl {}: {}", arguments[0], String::from_utf8_lossy(&output.stderr).trim());
-        }
-        Ok(())
-    }
-}
-
-fn plist(program: &Path, logs: &Path, state: Option<&str>) -> String {
-    let text = |value: &str| value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let path = |value: &Path| text(&value.to_string_lossy());
-    let environment = state.map_or_else(String::new, |state| {
-        format!("  <key>EnvironmentVariables</key>\n  <dict>\n    <key>{HOME_ENV}</key>\n    <string>{}</string>\n  </dict>\n", text(state))
-    });
-    // Interactive: macOS slows background services down, and with them every
-    // build a thread starts. The file limit is for the same builds; launchd's
-    // own is 256.
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>{LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{program}</string>
-    <string>serve</string>
-  </array>
-{environment}  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ProcessType</key>
-  <string>Interactive</string>
-  <key>ExitTimeOut</key>
-  <integer>25</integer>
-  <key>SoftResourceLimits</key>
-  <dict>
-    <key>NumberOfFiles</key>
-    <integer>65536</integer>
-  </dict>
-  <key>HardResourceLimits</key>
-  <dict>
-    <key>NumberOfFiles</key>
-    <integer>65536</integer>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>/dev/null</string>
-  <key>StandardErrorPath</key>
-  <string>{errors}</string>
-</dict>
-</plist>
-"#,
-        program = path(program),
-        errors = path(&logs.join("launchd.log")),
-    )
 }
 
 /// Install a DSH that only this program uses, or replace it. Needs about
@@ -347,17 +236,5 @@ mod tests {
         let path = std::env::join_paths(["/bin".into(), folder]).unwrap();
         assert!(is_on_path(Some(&path)));
         assert!(!is_on_path(Some(OsStr::new("/bin:/usr/bin"))) && !is_on_path(None));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_accepts_the_service_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("service.plist");
-        std::fs::write(&file, plist(Path::new("/a & b/<c>"), Path::new("/logs"), Some("/state & more"))).unwrap();
-        let checked = Command::new("/usr/bin/plutil").arg("-lint").arg(&file).output().unwrap();
-        assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stdout));
-        let read = Command::new("/usr/bin/plutil").args(["-extract", "ProgramArguments.0", "raw"]).arg(&file).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "/a & b/<c>");
     }
 }

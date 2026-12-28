@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::child::awake;
 use crate::child::guard;
+use crate::child::install;
 use crate::child::layout::{Layout, PROFILE, Reach};
 use crate::child::projects::{Projects, check_root};
 use crate::child::relay::{Links, Relay};
@@ -30,7 +32,7 @@ use crate::dsh::host::{Host, Setup};
 use crate::identity::{Fingerprint, Identity};
 use crate::log::LogFile;
 use crate::machine;
-use crate::paths::{StateDir, home};
+use crate::paths::{StateDir, home, write_atomic};
 use crate::proto::{
     CallAnswer, DeviceInfo, Event, Failure, HEARTBEAT, HostState, LINK_TIMEOUT, MAX_PAYLOAD, PROTOCOL, Project, Request, Welcome, read_frame, read_json,
     refuse, reply, tag, write_frame, write_json, write_tagged,
@@ -109,6 +111,8 @@ struct Service {
     running: watch::Receiver<usize>,
     /// Two reports at once could end with the older one.
     publishing: Mutex<()>,
+    /// Several Parents may bring a new version at the same time.
+    updating: tokio::sync::Mutex<()>,
 }
 
 /// Run the service until `stop` is cancelled.
@@ -122,6 +126,7 @@ pub async fn run(state: StateDir, stop: CancellationToken) -> Result<()> {
     let acceptor = Acceptor::new(&identity)?;
     let layout = Layout::new(&state)?;
     layout.prepare(&config.projects_root)?;
+    let _ = std::fs::remove_file(new_program(&layout));
 
     let address = SocketAddr::new(config.listen, config.port);
     let listener = TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
@@ -170,6 +175,7 @@ pub async fn run(state: StateDir, stop: CancellationToken) -> Result<()> {
         links,
         running,
         publishing: Mutex::default(),
+        updating: tokio::sync::Mutex::default(),
     });
     tokio::spawn(awake::follow(host, count, stay_awake, stop.clone()));
     tokio::spawn(service.clone().follow_state(stop.clone()));
@@ -179,6 +185,11 @@ pub async fn run(state: StateDir, stop: CancellationToken) -> Result<()> {
     // The host saves running work before it ends.
     let _ = host_task.await;
     Ok(())
+}
+
+/// Where a newer dsh-remote is until it has installed itself.
+fn new_program(layout: &Layout) -> PathBuf {
+    layout.run.join("dsh-remote")
 }
 
 fn device_info(config: &Config, fingerprint: Fingerprint, host: &Host) -> Result<DeviceInfo> {
@@ -443,6 +454,7 @@ impl Service {
                 self.host.restart();
                 to_raw(&())
             }
+            Request::Update => self.update(&mut read).await.and_then(|()| to_raw(&())),
             // Good news only once its keys are gone as well.
             Request::Unpair => config::distrust(&self.state, key).and_then(|_| self.supply(|_| {})).and_then(|()| to_raw(&())),
             Request::Join { .. } | Request::Upstream { .. } => Err(Failure::new("dshRemote/forbidden", "a Child does not offer this").into()),
@@ -464,6 +476,21 @@ impl Service {
         config::rename(&self.state, key, name)?;
         self.links.send_modify(|links| links.entry(key).or_default().push(opener.clone()));
         Ok(self.welcome())
+    }
+
+    /// Make room for the newer version that a Parent brings. If that works, this
+    /// service ends before this does.
+    async fn update(&self, read: &mut ReadHalf<Stream>) -> Result<()> {
+        let _one = self.updating.lock().await;
+        // The Parent sends no more than fits in between until this reads.
+        self.running.clone().wait_for(|running| *running == 0).await?;
+        let program = read_frame(read, MAX_PAYLOAD).await?.context("the program is missing")?;
+        let file = new_program(&self.layout);
+        write_atomic(&file, &program, 0o700)?;
+        tracing::info!("a main computer brings a newer dsh-remote");
+        let outcome = install::hand_over_to(&file).await;
+        let _ = std::fs::remove_file(&file);
+        outcome.inspect_err(|error| tracing::error!(error = format!("{error:#}"), "cannot update dsh-remote"))
     }
 
     async fn events(

@@ -14,15 +14,16 @@ use tokio::net::TcpSocket;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use crate::child::install::{self, Service, command_name};
+use crate::child::install::{self, command_name};
 use crate::child::layout::{Layout, Tools};
+use crate::child::login::Service;
 use crate::child::projects::{Projects, check_root, default_root};
 use crate::child::{outside, service, supplies};
 use crate::config::{self, Config, PAIRING_LIFETIME, TrustedParent};
 use crate::dsh::runtime::{DSH_VERSION, NotInstalled, Runtime, login_environment, own_environment};
-use crate::hub;
 use crate::hub::device::{ask, dial};
-use crate::identity::{Identity, is_own};
+use crate::hub::{self, ssh};
+use crate::identity::{Fingerprint, Identity, is_own};
 use crate::log::LogFile;
 use crate::machine;
 use crate::paths::{StateDir, home, remove_tree, tree_size};
@@ -122,9 +123,19 @@ struct SetupOptions {
     /// Do not ask before downloading DeepSeek Harness
     #[arg(short, long)]
     yes: bool,
+    /// The main computer that runs this from afar
+    #[arg(long, hide = true, value_name = "FINGERPRINT")]
+    main: Option<Fingerprint>,
+    /// Interrupt nothing that runs here
+    #[arg(long, hide = true)]
+    when_idle: bool,
 }
 
 pub fn main() -> ExitCode {
+    // ssh starts this program to ask something, with nothing but the text.
+    if let Some(socket) = std::env::var_os(ssh::SOCKET) {
+        return ssh::ask(&socket);
+    }
     let cli = Cli::parse();
     match run(cli.command) {
         Ok(code) => code,
@@ -245,6 +256,9 @@ fn setup(options: SetupOptions) -> Result<StateDir> {
 
 fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir> {
     let state = StateDir::child()?;
+    if let Some(main) = options.main {
+        not_the_main_computer(&state, main)?;
+    }
     let before = Config::load(&state)?;
     let mut config = match before.clone() {
         Some(config) => config,
@@ -287,6 +301,9 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
     let part = || -> Result<()> {
         if !service.is_some_and(Service::is_loaded) {
             return Ok(());
+        }
+        while options.when_idle && service::status(&state)?.is_some_and(|status| status.running > 0) {
+            std::thread::sleep(Duration::from_secs(2));
         }
         if has_moved && outside::is_outside() {
             print_code(&state, &config)?;
@@ -372,10 +389,9 @@ fn find_or_install_dsh(config: &Config, layout: &Layout, yes: bool, ready: impl 
 }
 
 fn wait_until_ready(state: &StateDir) -> Result<()> {
-    show!("Starting");
+    say!("Starting DeepSeek Harness…");
     let waiting = Instant::now();
     loop {
-        show!(".");
         std::thread::sleep(Duration::from_secs(1));
         match service::status(state)?.map(|status| status.host) {
             Some(HostState::Ready) => break,
@@ -384,7 +400,15 @@ fn wait_until_ready(state: &StateDir) -> Result<()> {
             _ => {}
         }
     }
-    say!(" ready.\n");
+    say!("Ready.\n");
+    Ok(())
+}
+
+/// Each computer is one or the other.
+fn not_the_main_computer(state: &StateDir, main: Fingerprint) -> Result<()> {
+    if is_own(&state.root().with_file_name("parent"), main) {
+        bail!("this is your main computer. Choose the one that should become its device");
+    }
     Ok(())
 }
 
@@ -439,9 +463,7 @@ fn join(code: &str, options: SetupOptions) -> Result<()> {
     }
     let invitation = PairingCode::decode(PairingCode::INVITE, code)?;
     let state = StateDir::child()?;
-    if is_own(&state.root().with_file_name("parent"), invitation.fingerprint) {
-        bail!("this is your main computer. Run the command on the Mac that should become its device");
-    }
+    not_the_main_computer(&state, invitation.fingerprint)?;
     let identity = Arc::new(Identity::load_or_create(&state)?);
     let name = options.name.clone().or(Config::load(&state)?.map(|config| config.name)).unwrap_or_else(machine::name);
     let knock = |code: Option<String>| -> Result<String> {

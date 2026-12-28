@@ -44,7 +44,7 @@ window.__ModuleLoader__.load({
       panel: 'Remote',
       nav: 'Devices',
       title: 'Devices',
-      intro: 'Run workspaces on your other Macs. Their sessions appear in the sidebar next to the ones on this Mac.',
+      intro: 'Run workspaces on your other computers. Their sessions appear in the sidebar next to the ones on this Mac.',
       add: 'Add device',
       loading: 'Loading devices…',
       runsOn: 'On {name}',
@@ -80,12 +80,13 @@ window.__ModuleLoader__.load({
       trustTitle: 'Copy your provider keys to {name}?',
       trustBody: 'They are stored in a file that only your account on {name} can read. Anything that runs there as you can use them. Turn this off to delete them from {name}.',
       trustConfirm: 'Copy keys',
-      updateThere: '{name} runs dsh-remote {there}, and this Mac {here}. To update it, run the command from “Add device” there.',
+      updateThere: '{name} still runs dsh-remote {there}. It gets {here} from this Mac by itself, once no session works there. If it does not, set it up again with “Add device”.',
+      updateFailed: 'Could not update dsh-remote on {name} from {there} to {here}: {reason}. Set it up again with “Add device”.',
       updateHere: '{name} runs dsh-remote {there}, and this Mac {here}. Update the plugin on this Mac.',
       harness: '{name} runs DeepSeek Harness {there}, and this Mac {here}. If its sessions look wrong here, update the older one. An update on {name} takes effect once no session works there.',
       shared: 'Your devices can use {providers}.',
       kept: 'Only this Mac can use {providers}.',
-      noneShared: 'Your devices cannot use any of your AI providers yet. Set one up under Models.',
+      noneShared: 'Your devices cannot use any of your AI providers yet. Set one up in Settings, under Models.',
       removeTitle: 'Remove {name}?',
       removeBody: 'Its workspaces and sessions leave this sidebar. Everything stays on {name}, but sessions that still work there stop.',
       removeOffline: 'Its workspaces and sessions leave this sidebar. Everything stays on {name}. It is offline and does not hear of this, so you get a command to run there.',
@@ -101,9 +102,27 @@ window.__ModuleLoader__.load({
       searchIcons: 'Search icons',
       noIcons: 'No icon matches',
       addTitle: 'Add device',
-      addCommand: 'On the other Mac, open Terminal and run this command. It installs dsh-remote and connects it to {computer}. Both Macs have to be in the same network, or in the same tailnet.',
+      sshBody: 'Enter what you type after “ssh” in a terminal to get to the other Mac or Linux computer. {computer} installs dsh-remote there and connects it.',
+      sshAddress: 'SSH address',
+      sshHint: 'A name from your ~/.ssh/config works too. Another port goes at the end, as in name@host:2222.',
+      sshSetUp: 'Set up',
+      sshGoing: 'Setting up {name}. This can take a few minutes, and goes on if you close this.',
+      sshConnecting: 'Connecting…',
+      sshTrust: 'This Mac has never connected to {name} over SSH. Continue only if you expect this device at that address. To be sure, compare the fingerprint with its own.',
+      sshTrustConfirm: 'Trust and continue',
+      sshSecret: 'This goes to ssh once and is not saved.',
+      sshContinue: 'Continue',
+      sshStop: 'Cancel setup',
+      sshAgain: 'Try again',
+      sshWaits: 'Waiting for your answer',
+      sshFailed: 'Could not be set up',
+      sshShow: 'Show',
+      sshDismiss: 'Dismiss',
+      byCommand: 'Use a command instead',
+      bySsh: 'Use SSH instead',
+      addCommand: 'On the other computer, open a terminal and run this command. It installs dsh-remote and connects it to {computer}. Both have to be in the same network, or in the same tailnet.',
       addPreparing: 'Preparing the command…',
-      addWaiting: 'Waiting for the other Mac. The command works once, until {time}, also after you close this.',
+      addWaiting: 'Waiting for the other computer. The command works once, until {time}, also after you close this.',
       addFollowed: 'Setting up {name}. This can take a few minutes.',
       addExpired: 'This command no longer works.',
       addAgain: 'New command',
@@ -400,22 +419,30 @@ window.__ModuleLoader__.load({
     function DevicesPage({ panel = false, useRemoteDevices, useLocale, request, copy, notify, onRemoved, t }) {
       const state = useRemoteDevices(value => value)
       const locale = useLocale(value => value.active)
-      const [adding, setAdding] = useState(false)
+      /** The dialog, and the device on its way that it shows. */
+      const [adding, setAdding] = useState()
+      const heading = useRef(null)
+      const removed = (device, value) => {
+        onRemoved(device, value)
+        keepFocus(heading)
+      }
+      const visits = state.guests.filter(guest => guest.address !== undefined && guest.device === undefined)
       const shared = state.providers.filter(provider => provider.shared).map(provider => provider.name)
       const kept = state.providers.filter(provider => !provider.shared).map(provider => provider.name)
       return h('section', { className: 'kdr-page' },
         h('header', { className: 'kdr-head', 'data-window-drag': panel || undefined },
-          panel ? h('h1', null, t('panel')) : h('h3', null, t('title')), h('p', { className: 'kdr-intro' }, t('intro'))),
+          panel ? h('h1', { ref: heading, tabIndex: -1 }, t('panel')) : h('h3', { ref: heading, tabIndex: -1 }, t('title')), h('p', { className: 'kdr-intro' }, t('intro'))),
         state.problem !== undefined && h(Notice, null, state.problem),
         !state.known && h('p', { className: 'kdr-hint', role: 'status' }, t('loading')),
-        state.devices.length > 0 && h('ul', { className: 'kdr-list' },
-          state.devices.map(device => h(DeviceCard, { key: device.id, device, state, locale, request, notify, onRemoved, t }))),
-        state.known && state.problem === undefined && h('button', { type: 'button', className: 'kdr-add', onClick: () => { setAdding(true) } },
+        state.devices.length + visits.length > 0 && h('ul', { className: 'kdr-list' },
+          state.devices.map(device => h(DeviceCard, { key: device.id, device, state, locale, request, notify, onRemoved: removed, t })),
+          visits.map(guest => h(VisitCard, { key: guest.invitation, guest, request, onOpen: () => { setAdding({ visit: guest.invitation }) }, t }))),
+        state.known && state.problem === undefined && h('button', { type: 'button', className: 'kdr-add', onClick: () => { setAdding({}) } },
           h(IconPlusOutlineRegular, { size: 14 }), t('add')),
         state.known && state.problem === undefined && h('p', { className: 'kdr-hint' },
           t(shared.length > 0 ? 'shared' : 'noneShared', { providers: list(shared, locale) }),
           shared.length > 0 && kept.length > 0 && ` ${t('kept', { providers: list(kept, locale) })}`),
-        adding && h(AddDialog, { useRemoteDevices, locale, request, copy, onClose: () => { setAdding(false) }, t }))
+        adding !== undefined && h(AddDialog, { ...adding, useRemoteDevices, locale, request, copy, onClose: () => { setAdding(undefined) }, t }))
     }
 
     const RemotePage = props => h('div', { className: 'kdr-panel' }, h(DevicesPage, { ...props, panel: true }))
@@ -445,6 +472,27 @@ window.__ModuleLoader__.load({
       return at !== -1 && left[at] < right[at]
     }
 
+    /** DSH gives the focus back when a dialog closes, unless what had it is gone. */
+    function keepFocus(ref) {
+      setTimeout(() => { if (document.activeElement === document.body) ref.current?.focus() })
+    }
+
+    /** A device that is being set up over SSH, or could not be. */
+    function VisitCard({ guest, request, onOpen, t }) {
+      const [giveUp, state] = useRequest(request, 'giveUp')
+      const { error, question, step } = guest
+      const failed = error !== undefined
+      return h('li', { className: 'kdr-card' },
+        h('div', { className: 'kdr-row' },
+          h('div', { className: 'kdr-text' },
+            h('div', { className: 'kdr-name' }, h('span', null, guest.name),
+              h('span', { className: 'kdr-state' }, h(StateDot, { state: failed ? 'error' : question === undefined ? 'ongoing' : 'warning' }),
+                h('span', null, failed ? t('sshFailed') : question === undefined ? step ?? t('sshConnecting') : t('sshWaits')))),
+            h('p', { className: 'kdr-hint' }, error ?? guest.address)),
+          failed && h(Button, { size: 'sm', variant: 'outline', disabled: state.busy, onClick: () => { void giveUp({ invitation: guest.invitation }) } }, t('sshDismiss')),
+          h(Button, { size: 'sm', variant: 'outline', onClick: onOpen }, t(failed ? 'sshAgain' : 'sshShow'))))
+    }
+
     function trustText({ trusted, keys }) {
       if (trusted) return keys === 'stored' ? 'trustOn' : 'trustSoon'
       return keys === undefined ? 'trustOff' : 'trustLeft'
@@ -459,7 +507,10 @@ window.__ModuleLoader__.load({
       const { name } = device
       const { computer } = state
       const [setTrust, trusting] = useRequest(request, 'trust')
-      const close = useCallback(() => { setDialog(undefined) }, [])
+      const close = useCallback(() => {
+        setDialog(undefined)
+        keepFocus(more)
+      }, [])
       const act = (id) => {
         setMenu(false)
         if (id === 'restart') {
@@ -497,8 +548,9 @@ window.__ModuleLoader__.load({
               { id: 'remove', label: t('remove'), danger: true },
             ],
           })),
-        device.version !== state.version
-          && h(Notice, null, t(isOlder(device.version, state.version) ? 'updateThere' : 'updateHere', { name, there: device.version, here: state.version })),
+        device.version !== state.version && h(Notice, null, t(
+          !isOlder(device.version, state.version) ? 'updateHere' : device.updateProblem === undefined ? 'updateThere' : 'updateFailed',
+          { name, there: device.version, here: state.version, reason: device.updateProblem })),
         device.dshVersion !== undefined && device.dshVersion !== state.dshVersion
           && h(Notice, null, t('harness', { name, there: device.dshVersion, here: state.dshVersion })),
         h('div', { className: 'kdr-setting' },
@@ -581,22 +633,104 @@ window.__ModuleLoader__.load({
       h(IconPicker, { value: icon.value, onChange: icon.choose, t }), h(Problem, { error: icon.error }))
     }
 
-    /** Waits for the device that follows its command, or gets its code, and then asks for the device's icon. */
-    function AddDialog({ useRemoteDevices, locale, request, copy, onClose, t }) {
+    /** Sets a device up, and then asks for its icon. `visit`: one that is on its way already. */
+    function AddDialog({ visit, useRemoteDevices, locale, request, copy, onClose, t }) {
       const devices = useRemoteDevices(state => state.devices)
       const guests = useRemoteDevices(state => state.guests)
       const computer = useRemoteDevices(state => state.computer)
+      const [byCommand, setByCommand] = useState(false)
+      const [invitation, follow] = useState(visit)
+      const [paired, setPaired] = useState()
+      const guest = guests.find(({ invitation: id }) => id === invitation)
+      const added = paired ?? guest?.device
+      const device = devices.find(({ id }) => id === added)
+      const icon = useIcon(device, request)
+      // One dialog for all steps, so it does not close and open in between.
+      const frame = { open: true, onClose, closeLabel: t('close'), backdropBlur: false, className: 'kdr-dialog' }
+      if (device !== undefined) {
+        return h(Modal, { ...frame, title: t('addedTitle', { name: device.name }), footer: h(Button, { variant: 'primary', onClick: onClose }, t('done')) },
+          h('div', { className: 'kdr-body' }, h('p', null, t('addedBody')),
+            h(IconPicker, { value: icon.value, onChange: icon.choose, t }), h(Problem, { error: icon.error })))
+      }
+      const onSwitch = () => {
+        follow(undefined)
+        setByCommand(!byCommand)
+      }
+      return h(Modal, { ...frame, title: t('addTitle') },
+        h(byCommand ? ByCommand : BySsh, { guest, computer, locale, request, copy, follow, onPaired: setPaired, onSwitch, t }))
+    }
+
+    /** This Mac goes there over SSH and does all of it. */
+    function BySsh({ guest, computer, request, follow, onSwitch, t }) {
+      const [address, setAddress] = useState(guest?.address ?? '')
+      const [setUp, starting, forget] = useRequest(request, 'setUp')
+      const [giveUp] = useRequest(request, 'giveUp')
+      const field = useId()
+      const failure = guest?.error
+      const stop = () => {
+        follow(undefined)
+        void giveUp({ invitation: guest.invitation })
+      }
+      const start = async (event) => {
+        event.preventDefault()
+        if (guest !== undefined) stop()
+        follow((await setUp({ address }))?.invitation)
+      }
+      if (guest !== undefined && failure === undefined) {
+        return h('div', { className: 'kdr-body' },
+          h('p', null, t('sshGoing', { name: guest.name })),
+          h('p', { className: 'kdr-hint kdr-state', role: 'status' }, h(StateDot, { state: 'ongoing' }), h('span', null, guest.step ?? t('sshConnecting'))),
+          guest.question !== undefined && h(Question, { key: guest.question.id, guest, request, t }),
+          h('div', { className: 'kdr-foot' }, h(Button, { variant: 'outline', onClick: stop }, t('sshStop'))))
+      }
+      return h('form', { className: 'kdr-body', onSubmit: start },
+        h('p', null, t('sshBody', { computer })),
+        h('div', { className: 'kdr-field' },
+          h('label', { htmlFor: field }, t('sshAddress')),
+          h(Input, { id: field, className: 'kdr-wide', value: address, placeholder: 'name@192.168.1.20', 'data-modal-autofocus': '', autoComplete: 'off', autoCapitalize: 'off', spellCheck: false,
+            onChange: (event) => { setAddress(event.target.value); forget() } }),
+          h('p', { className: 'kdr-hint' }, t('sshHint')),
+          h(Problem, { error: starting.error ?? (failure === undefined ? undefined : { message: failure }) })),
+        h('div', { className: 'kdr-foot' },
+          h(Button, { variant: 'outline', onClick: onSwitch }, t('byCommand')),
+          h(Button, { type: 'submit', variant: 'primary', disabled: starting.busy || address.trim() === '' }, t(failure === undefined ? 'sshSetUp' : 'sshAgain'))))
+    }
+
+    /** What ssh asks: whether to trust a new device, or for a password. */
+    function Question({ guest, request, t }) {
+      const { id, text, confirm } = guest.question
+      const [answer, setAnswer] = useState('')
+      const [reply, state] = useRequest(request, 'reply')
+      const field = useId()
+      const send = (event) => {
+        event.preventDefault()
+        void reply({ invitation: guest.invitation, question: id, text: confirm ? 'yes' : answer })
+      }
+      return h('form', { className: 'kdr-field', onSubmit: send },
+        confirm
+          ? h(Fragment, null, h('p', null, t('sshTrust', { name: guest.name })), h('pre', { className: 'kdr-command', tabIndex: 0 }, text))
+          : h(Fragment, null, h('label', { htmlFor: field }, text),
+              h(Input, { id: field, className: 'kdr-wide', type: 'password', value: answer, autoFocus: true, autoComplete: 'off', onChange: (event) => { setAnswer(event.target.value) } }),
+              h('p', { className: 'kdr-hint' }, t('sshSecret'))),
+        h(Problem, { error: state.error }),
+        h('div', { className: 'kdr-foot' }, h(Button, { type: 'submit', variant: 'primary', disabled: state.busy }, t(confirm ? 'sshTrustConfirm' : 'sshContinue'))))
+    }
+
+    /** Waits for the device that follows its command, or gets its code. */
+    function ByCommand({ guest, computer, locale, request, copy, follow, onPaired, onSwitch, t }) {
       const [invite, inviting] = useRequest(request, 'invite')
       const [pair, pairing, forget] = useRequest(request, 'pair')
       const [invitation, setInvitation] = useState()
       const [ended, setEnded] = useState()
-      const [paired, setPaired] = useState()
       const [code, setCode] = useState('')
       const field = useId()
       // Without `again`, a command that nobody used yet is shown once more.
-      const start = useCallback(async (again) => { setInvitation(await invite({ again })) }, [invite])
+      const start = useCallback(async (again) => {
+        const made = await invite({ again })
+        setInvitation(made)
+        follow(made?.invitation)
+      }, [invite, follow])
       useEffect(() => { void start(false) }, [start])
-      const guest = invitation === undefined ? undefined : guests.find(({ invitation: id }) => id === invitation.invitation)
       const followed = guest !== undefined
       useEffect(() => {
         if (invitation === undefined) return undefined
@@ -607,43 +741,33 @@ window.__ModuleLoader__.load({
         return () => { clearTimeout(timer) }
       }, [invitation, followed])
       const expired = invitation !== undefined && ended === invitation
-      const added = paired ?? guest?.device
-      const device = devices.find(({ id }) => id === added)
-      const icon = useIcon(device, request)
       const connect = async (event) => {
         event.preventDefault()
         const made = await pair({ code })
-        if (made !== undefined) setPaired(made.device)
-      }
-      // One dialog for both steps, so it does not close and open in between.
-      const frame = { open: true, onClose, closeLabel: t('close'), backdropBlur: false, className: 'kdr-dialog' }
-      if (device !== undefined) {
-        return h(Modal, { ...frame, title: t('addedTitle', { name: device.name }), footer: h(Button, { variant: 'primary', onClick: onClose }, t('done')) },
-          h('div', { className: 'kdr-body' }, h('p', null, t('addedBody')),
-            h(IconPicker, { value: icon.value, onChange: icon.choose, t }), h(Problem, { error: icon.error })))
+        if (made !== undefined) onPaired(made.device)
       }
       const until = invitation === undefined ? '' : new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(invitation.expiresAt * 1000)
-      return h(Modal, { ...frame, title: t('addTitle') },
-        h('div', { className: 'kdr-body' },
-          h('p', null, t('addCommand', { computer })),
-          h(Problem, { error: inviting.error }),
-          invitation === undefined && inviting.busy && h('p', { className: 'kdr-hint', role: 'status' }, t('addPreparing')),
-          invitation !== undefined && !expired && h(Fragment, null,
-            h('pre', { className: 'kdr-command', tabIndex: 0 }, h('code', null, invitation.command)),
-            h('div', { className: 'kdr-line' },
-              h('p', { className: 'kdr-hint kdr-state', role: 'status' }, h(StateDot, { state: 'ongoing' }),
-                h('span', null, followed ? t('addFollowed', { name: guest.name }) : t('addWaiting', { time: until }))),
-              h(CopyButton, { text: invitation.command, copy, t }))),
-          (expired || inviting.error !== undefined) && h('div', { className: 'kdr-line' },
-            h('p', { className: 'kdr-hint' }, expired ? t('addExpired') : ''),
-            h(Button, { size: 'sm', variant: 'outline', disabled: inviting.busy, onClick: () => { void start(true) } }, t('addAgain'))),
-          h('form', { className: 'kdr-field kdr-code', onSubmit: connect },
-            h('label', { htmlFor: field, className: 'kdr-hint' }, t('addCode')),
-            h('div', { className: 'kdr-line' },
-              h(Input, { id: field, className: 'kdr-wide', value: code, placeholder: t('code'), autoComplete: 'off', spellCheck: false,
-                onChange: (event) => { setCode(event.target.value); forget() } }),
-              h(Button, { type: 'submit', variant: 'outline', className: 'kdr-connect', disabled: pairing.busy || code.trim() === '' }, t('connect'))),
-            h(Problem, { error: pairing.error }))))
+      return h('div', { className: 'kdr-body' },
+        h('p', null, t('addCommand', { computer })),
+        h(Problem, { error: inviting.error }),
+        invitation === undefined && inviting.busy && h('p', { className: 'kdr-hint', role: 'status' }, t('addPreparing')),
+        invitation !== undefined && !expired && h(Fragment, null,
+          h('pre', { className: 'kdr-command', tabIndex: 0 }, h('code', null, invitation.command)),
+          h('div', { className: 'kdr-line' },
+            h('p', { className: 'kdr-hint kdr-state', role: 'status' }, h(StateDot, { state: 'ongoing' }),
+              h('span', null, followed ? t('addFollowed', { name: guest.name }) : t('addWaiting', { time: until }))),
+            h(CopyButton, { text: invitation.command, copy, t }))),
+        (expired || inviting.error !== undefined) && h('div', { className: 'kdr-line' },
+          h('p', { className: 'kdr-hint' }, expired ? t('addExpired') : ''),
+          h(Button, { size: 'sm', variant: 'outline', disabled: inviting.busy, onClick: () => { void start(true) } }, t('addAgain'))),
+        h('form', { className: 'kdr-field kdr-code', onSubmit: connect },
+          h('label', { htmlFor: field, className: 'kdr-hint' }, t('addCode')),
+          h('div', { className: 'kdr-line' },
+            h(Input, { id: field, className: 'kdr-wide', value: code, placeholder: t('code'), autoComplete: 'off', spellCheck: false,
+              onChange: (event) => { setCode(event.target.value); forget() } }),
+            h(Button, { type: 'submit', variant: 'outline', className: 'kdr-connect', disabled: pairing.busy || code.trim() === '' }, t('connect'))),
+          h(Problem, { error: pairing.error })),
+        h('div', { className: 'kdr-foot' }, h(Button, { variant: 'outline', onClick: onSwitch }, t('bySsh'))))
     }
 
     function CopyButton({ text, copy, t }) {
@@ -1003,6 +1127,8 @@ body:has(.kdr-said[data-instead]) > [role="alert"]:not(:has(.kdr-said)) { displa
 .kdr-panel .kdr-head { padding-top: 28px; }
 [data-platform="darwin"] .kdr-panel .kdr-head { padding-top: calc(28px + var(--dsh-frame-top-clearance, 0px)); }
 .kdr-head h1 { font-size: 20px; line-height: 28px; font-weight: 500; }
+.kdr-head h1, .kdr-head h3 { outline: none; }
+@media (max-width: 767px) { .kdr-panel { --kdr-inset: 20px; } }
 .kdr-intro { font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
 .kdr-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 .kdr-before { margin-bottom: 12px; }
@@ -1024,8 +1150,9 @@ body:has(.kdr-said[data-instead]) > [role="alert"]:not(:has(.kdr-said)) { displa
 .kdr-danger { background: var(--dsw-alias-state-error-primary); }
 .kdr-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 88%, black); }
 
-.kdr-body { display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
+.kdr-body { display: flex; flex-direction: column; gap: 12px; margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
 .kdr-dialog { width: min(480px, 100%); }
+.kdr-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .kdr-field { display: flex; flex-direction: column; gap: 6px; margin: 0; }
 .kdr-field > label:not(.kdr-hint) { font-size: 13px; line-height: 20px; }
 .kdr-options + .kdr-field { margin-top: 16px; }

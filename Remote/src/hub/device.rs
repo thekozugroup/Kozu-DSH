@@ -11,8 +11,9 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::child::install::is_older;
 use crate::config::shown_name;
-use crate::hub::Hub;
+use crate::hub::{Hub, program_for};
 use crate::identity::{Fingerprint, Identity};
 use crate::proto::{DeviceInfo, Event, Failure, LINK_TIMEOUT, PROTOCOL, ParentInfo, Request, Welcome, read_json, read_reply, write_frame, write_json};
 use crate::transport::{Link, Opener, Stream, connect};
@@ -47,12 +48,16 @@ pub struct Snapshot {
     /// Why it is offline, when there is more to say than that.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Failure>,
+    /// Why it cannot get this version of dsh-remote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_problem: Option<Failure>,
 }
 
 pub struct Device {
     pub fingerprint: Fingerprint,
     record: Mutex<Record>,
     problem: Mutex<Option<Failure>>,
+    update_problem: Mutex<Option<Failure>>,
     link: watch::Sender<Option<Opener>>,
     retry: Notify,
     pub stop: CancellationToken,
@@ -65,6 +70,7 @@ impl Device {
             fingerprint: record.fingerprint,
             record: Mutex::new(record),
             problem: Mutex::default(),
+            update_problem: Mutex::default(),
             link: watch::Sender::default(),
             retry: Notify::new(),
             stop: CancellationToken::new(),
@@ -83,6 +89,7 @@ impl Device {
             info: record.info,
             addresses: record.addresses,
             problem: self.problem.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            update_problem: self.update_problem.lock().unwrap_or_else(PoisonError::into_inner).clone(),
         }
     }
 
@@ -164,12 +171,40 @@ impl Device {
                 tokio::spawn(hub.clone().serve_child(self.fingerprint, stream));
             }
         };
+        let updating = async {
+            let problem = match self.bring_up_to_date(&opener).await {
+                Ok(()) => None,
+                Err(error) => {
+                    tracing::warn!(device = self.fingerprint.id(), error = format!("{error:#}"), "cannot update dsh-remote there");
+                    // Anything else is the end of the link, maybe because it worked.
+                    error.downcast::<Failure>().ok()
+                }
+            };
+            *self.update_problem.lock().unwrap_or_else(PoisonError::into_inner) = problem;
+            hub.report(self).await;
+            std::future::pending::<()>().await;
+        };
         let ended: Result<()> = tokio::select! {
             ended = watching => ended,
+            () = updating => Ok(()),
             () = serving => Err(anyhow!("the connection closed")),
             () = self.stop.cancelled() => Err(anyhow!("it was removed")),
         };
         ended.err().unwrap_or_else(|| anyhow!("the connection closed"))
+    }
+
+    /// Give the device this version of dsh-remote if its own is older. If that
+    /// works, the link ends before this does.
+    async fn bring_up_to_date(&self, opener: &Opener) -> Result<()> {
+        let info = self.record().info;
+        if !is_older(&info.version) {
+            return Ok(());
+        }
+        let program = tokio::fs::read(program_for(&info.platform, &info.arch)?).await?;
+        let mut stream = opener.open().await?;
+        write_json(&mut stream, &Request::Update).await?;
+        write_frame(&mut stream, &program).await?;
+        read_reply(&mut stream).await
     }
 
     /// The same failure, worded for a person at this computer.
@@ -213,7 +248,7 @@ impl Device {
 
 /// Where a device is now, then where it was before. It may have greeted before
 /// its tailnet was up, and need just that address once it leaves the house.
-fn known_addresses(mut now: Vec<String>, before: &[String]) -> Vec<String> {
+pub fn known_addresses(mut now: Vec<String>, before: &[String]) -> Vec<String> {
     for address in before {
         if !now.contains(address) {
             now.push(address.clone());

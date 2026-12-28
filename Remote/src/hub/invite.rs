@@ -209,10 +209,11 @@ impl Invitation {
         let mut guest = json!({ "invitation": self.id, "name": shown_name(name.as_deref().unwrap_or_default()) });
         let is_ready = code.is_some();
         if let Some(code) = code {
-            if PairingCode::decode(PairingCode::DEVICE, &code)?.fingerprint != key {
+            let code = PairingCode::decode(PairingCode::DEVICE, &code)?;
+            if code.fingerprint != key {
                 bail!(Failure::new("dshRemote/pairing-refused", "The device answered for another one"));
             }
-            guest["device"] = hub.pair(&code).await?["id"].take();
+            guest["device"] = hub.pair(code).await?["id"].take();
         }
         hub.output.control(&json!({ "event": "invited", "guest": guest })).await?;
         Ok(is_ready)
