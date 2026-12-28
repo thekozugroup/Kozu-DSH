@@ -100,6 +100,19 @@
       "name": "@kozu/dsh-remote",
       "versions": [
         {
+          "version": "0.3.0",
+          "publishTimestamp": 1798442744,
+          "engines": {
+            "dsh": ">=0.4.0-rc.1 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/thekozugroup/Kozu-DSH",
+            "commit": "d1f6fd58b776daf34a34347aa3c859867076e40d",
+            "path": "dsh-remote"
+          }
+        },
+        {
           "version": "0.2.0",
           "publishTimestamp": 1798429971,
           "engines": {
@@ -114,7 +127,7 @@
         }
       ],
       "title": "Remote",
-      "description": "Run workspaces on your other Macs and work with them from here.",
+      "description": "Run workspaces on your other Macs and Linux computers, and work with them from here.",
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNGQ2YmZlIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cmVjdCB4PSIyLjgiIHk9IjQiIHdpZHRoPSIxMi40IiBoZWlnaHQ9IjguNiIgcng9IjEuNiIvPgogIDxwYXRoIGQ9Ik02LjYgMTZoNC44TTkgMTIuNlYxNiIvPgogIDxyZWN0IHg9IjEzLjYiIHk9IjEwLjYiIHdpZHRoPSI3LjYiIGhlaWdodD0iOS40IiByeD0iMS41IiBmaWxsPSIjZmZmIi8+CiAgPHBhdGggZD0iTTE2IDE3LjJoMi44Ii8+Cjwvc3ZnPgo="
     }
   ]
