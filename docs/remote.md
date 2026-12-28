@@ -1,21 +1,21 @@
 <div align="center">
   <img src="../Remote/plugin/icon.svg" width="96" height="96" alt="Remote" />
   <h1>Remote</h1>
-  <p>Workspaces on your other Macs, inside DeepSeek Harness.</p>
+  <p>Workspaces on your other computers, inside DeepSeek Harness.</p>
   <a href="#install">Install</a> · <a href="#set-up">Set up</a> · <a href="#use">Use</a> · <a href="#good-to-know">Good to know</a> · <a href="../README.md">All plugins</a>
 </div>
 
 <br />
 
-**Remote** runs workspaces on your other Macs and shows them in the sidebar of DeepSeek Harness (DSH) on your main Mac, next to the local ones. The agent, its commands and all files are on the other Mac. Approvals, questions, changes, files and terminals work as they do in a local session.
+**Remote** runs workspaces on your other Macs and Linux computers and shows them in the sidebar of DeepSeek Harness (DSH) on your main Mac, next to the local ones. The agent, its commands and all files are on the other computer. Approvals, questions, changes, files and terminals work as they do in a local session.
 
 ## What you need
 
 | | |
 | --- | --- |
 | **Main Mac** | The one you sit at. It has the DSH app and this plugin |
-| **Devices** | Your other Macs, with Apple silicon or an Intel processor. You install nothing on them beforehand. A device without the DSH app asks whether to download DSH's command-line version, about 700 MB |
-| **Network** | All Macs in the same network, or in the same [Tailscale](https://tailscale.com) network, which works from anywhere |
+| **Devices** | Your other Macs, with Apple silicon or an Intel processor, and 64-bit Linux computers, for example with Ubuntu, Debian, Fedora or Raspberry Pi OS. You install nothing on them beforehand. A device without the DSH app downloads DSH's command-line version, up to 1 GB |
+| **Network** | All computers in the same network, or in the same [Tailscale](https://tailscale.com) network, which works from anywhere |
 
 ## Install
 
@@ -31,18 +31,23 @@ D=$(mktemp -d) && git clone -q --depth 1 -b plugins https://github.com/thekozugr
 
 [Before you install](../README.md#before-you-install) lists what your Mac needs.
 
+**Remote** is then in the sidebar of DSH.
+
 ## Set up
 
 Do this once for each device.
 
-1. On the main Mac, open **Settings**, **Devices**, and choose **Add device**.
-2. Copy the command, and run it in **Terminal** on the other Mac. It works once, for 15 minutes.
-3. Back in DSH, choose an icon for the device, then **Done**.
+1. In the sidebar of DSH on the main Mac, open **Remote**, and choose **Add device**.
+2. Enter the SSH address of the other computer, for example `name@192.168.1.20`, and choose **Set up**. A name from your `~/.ssh/config` works too, and so does a whole command like `ssh -p 2222 name@host`.
+3. Answer what SSH asks, for example for the password. It is not saved. If macOS asks whether DeepSeek Harness may find devices on your local network, allow it.
+4. Choose an icon for the device, then **Done**.
 
-The device now connects by itself each time you log in there.
+The device is now in the list, and connects by itself from now on: a Mac each time you log in there, a Linux computer each time it starts.
+
+A Mac takes SSH once **Remote Login** is on in its System Settings, under **General**, **Sharing**. Without SSH, choose **Use a command instead**, and run that command in a terminal on the other computer. It works once, for 15 minutes.
 
 > [!IMPORTANT]
-> A connected main Mac can do everything on the device that you can do there. Connect only your own Macs.
+> A connected main Mac can do everything on the device that you can do there. Connect only your own computers.
 
 ## Use
 
@@ -56,13 +61,13 @@ Removing a workspace from the sidebar keeps its folder.
 
 A device has no provider keys. Its requests go through the main Mac, so its sessions wait while that Mac sleeps or DSH is closed, and go on by themselves afterwards.
 
-To let a device go on alone, turn on **Keep working while … is offline** for it in **Settings**, **Devices**. This copies your provider keys to a file there that only your account can read. Turn it off to delete them.
+To let a device go on alone, open **Remote** and turn on **Keep working while … is offline** for it. This copies your provider keys to a file there that only your account can read. Turn it off to delete them.
 
 Models from a sign-in, such as the Codex and Grok models of [Quota](quota.md), always need the main Mac.
 
 ### On the device
 
-These commands are for **Terminal** on the device:
+These commands are for a terminal on the device:
 
 | Command | What it does |
 | --- | --- |
@@ -74,7 +79,8 @@ These commands are for **Terminal** on the device:
 ## Good to know
 
 - **The connection is direct and encrypted.** There is no account and no server in between.
-- **A device stays awake** while it is plugged in, and always while a session works. Closing the lid of a laptop still puts it to sleep.
+- **A Mac stays awake** while it is plugged in, and always while a session works. Closing the lid of a laptop still puts it to sleep. A Linux computer follows its own settings.
+- **A Linux computer may need a command first**, for example so that sessions go on after you log out there. The **Remote** page then shows it.
 - **Web search** on a device needs `DEEPSEEK_API_KEY` in the login shell there.
 - **MCP servers, skills and other plugins** of the main Mac are not on a device.
 - **Files of a device** cannot be shown in Finder on the main Mac.
@@ -85,15 +91,16 @@ These commands are for **Terminal** on the device:
 | You see | Do this |
 | --- | --- |
 | **Offline** | Check that the device is on, logged in, and in the same network. Then choose **Connect again** in its **…** menu |
+| **Could not be set up** | The page shows what SSH said. Check that `ssh name@host` works in Terminal on the main Mac, then choose **Try again** |
 | **This command no longer works** | Choose **New command**. Each one works once, for 15 minutes |
 | A session on a device waits | Open DSH on the main Mac, or answer the question or approval that it asks for |
 | Anything else | Run `~/.local/bin/dsh-remote doctor` on the device |
 
 ## Update and remove
 
-To update the main Mac, choose **Update** beside **Remote** in [Discover](../README.md#updates). Devices, icons and choices are kept. To update a device, run a new command from **Add device** there.
+To update the main Mac, choose **Update** beside **Remote** in [Discover](../README.md#updates). Devices, icons and choices are kept. Each device then updates itself, once no session works there. If one cannot, the **Remote** page says why.
 
-To remove a device, choose **Remove…** in **Settings**, **Devices**, and run `~/.local/bin/dsh-remote uninstall` on it. Its project folders stay. To remove Remote, do this for each device first. Then open **Plugins**, **Remote**, and choose **Uninstall** in the **…** menu.
+To remove a device, choose **Remove…** in its **…** menu on the **Remote** page, and run `~/.local/bin/dsh-remote uninstall` on it. Its project folders stay. To remove Remote, do this for each device first. Then open **Plugins**, **Remote**, and choose **Uninstall** in the **…** menu.
 
 ---
 

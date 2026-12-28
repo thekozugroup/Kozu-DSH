@@ -218,7 +218,7 @@ fn synced_by(path: &Path, home: &Path) -> Option<&'static str> {
         ("Library/Mobile Documents", "iCloud Drive"),
         ("Library/CloudStorage", "a cloud storage app"),
     ] {
-        if inside.starts_with(folder) {
+        if cfg!(target_os = "macos") && inside.starts_with(folder) {
             return Some(service);
         }
     }
@@ -322,9 +322,10 @@ mod tests {
     #[test]
     fn synced_folders_are_refused() {
         let home = Path::new("/Users/someone");
-        for path in ["Documents/x", "Desktop", "Library/Mobile Documents/com~apple~CloudDocs/x", "Library/CloudStorage/Box/x", "Dropbox (Work)/x"] {
-            assert!(synced_by(&home.join(path), home).is_some(), "{path}");
+        for path in ["Documents/x", "Desktop", "Library/Mobile Documents/com~apple~CloudDocs/x", "Library/CloudStorage/Box/x"] {
+            assert_eq!(synced_by(&home.join(path), home).is_some(), cfg!(target_os = "macos"), "{path}");
         }
+        assert_eq!(synced_by(&home.join("Dropbox (Work)/x"), home), Some("dropbox"));
         for path in ["Developer/DSH", "Documentsx"] {
             assert_eq!(synced_by(&home.join(path), home), None, "{path}");
         }
@@ -344,8 +345,8 @@ mod tests {
     fn a_link_into_a_synced_folder_is_seen_through() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
-        fs::create_dir(home.join("Documents")).unwrap();
-        std::os::unix::fs::symlink(home.join("Documents"), home.join("Code")).unwrap();
+        fs::create_dir(home.join("Dropbox")).unwrap();
+        std::os::unix::fs::symlink(home.join("Dropbox"), home.join("Code")).unwrap();
         assert!(synced_by(&real_path(&home.join("Code/new/project")), &home).is_some());
     }
 }

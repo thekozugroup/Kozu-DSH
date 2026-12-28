@@ -1,19 +1,22 @@
-//! Puts dsh-remote on this device for good: the program, a service that starts
-//! at login, and a DSH of its own when there is none.
+//! Puts dsh-remote on this device for good: the program, and a DSH of its own
+//! when there is none.
 
 use std::ffi::OsStr;
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 use crate::child::layout::Layout;
+use crate::child::login::Service;
 use crate::child::outside;
 use crate::dsh::runtime::DSH_VERSION;
-use crate::paths::{HOME_ENV, home, private_dir, remove_tree, write_atomic, write_private};
+use crate::paths::{home, private_dir, remove_tree, write_atomic};
 use crate::say::say;
+use crate::start::{one_at_a_time, output};
 
 /// What the DSH of this version runs on.
 const NODE_VERSION: &str = "24.22.3";
@@ -25,7 +28,9 @@ const NODE_ARCHIVES: [(&str, &str, &str, &str); 4] = [
     ("linux", "x86_64", "linux-x64", "061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2"),
 ];
 
-const LABEL: &str = "kozu.dsh-remote";
+/// What an install needs: the downloads, npm's copy of them, and an earlier DSH
+/// that stays until the new one is complete.
+const ROOM: u64 = 2_000_000_000;
 
 /// The running program, on its way to where it stays. It is read at the start:
 /// what fetched it may delete it as soon as the service stops.
@@ -74,9 +79,54 @@ pub fn newer_program() -> Result<Option<PathBuf>> {
     if !installed.is_file() || is_same(&installed, &std::env::current_exe()?.canonicalize()?) {
         return Ok(None);
     }
-    let output = Command::new(&installed).arg("--version").stdin(Stdio::null()).output();
-    let theirs = output.ok().and_then(|output| version(String::from_utf8_lossy(&output.stdout).split_whitespace().last()?));
-    Ok((theirs > version(env!("CARGO_PKG_VERSION"))).then_some(installed))
+    Ok((version_of(&installed) > version(env!("CARGO_PKG_VERSION"))).then_some(installed))
+}
+
+fn version_of(program: &Path) -> Option<[u64; 3]> {
+    let output = output(Command::new(program).arg("--version")).ok()?;
+    version(String::from_utf8_lossy(&output.stdout).split_whitespace().last()?)
+}
+
+/// Whether a dsh-remote of this version is older than the running one.
+pub fn is_older(other: &str) -> bool {
+    version(other) < version(env!("CARGO_PKG_VERSION"))
+}
+
+/// Let the program in `file`, which a main computer sent, set this device up
+/// again. It waits until no thread works, and then ends the service that called
+/// this. So this returns only if something is wrong.
+pub async fn hand_over_to(file: &Path, projects_root: &Path) -> Result<()> {
+    if !Service::new()?.is_some_and(|service| service.is_loaded()) {
+        bail!("this device does not start dsh-remote by itself, so nobody can replace it from afar");
+    }
+    if firewall_is_on() {
+        bail!("the firewall there is on, and macOS asks on the screen of that Mac before a new program may take connections");
+    }
+    if is_on_another_disk(projects_root) {
+        bail!("the projects folder there is on another disk, and macOS asks on the screen of that Mac before a new program may use it");
+    }
+    if version_of(file).context("the new program does not run on this device")? <= version(env!("CARGO_PKG_VERSION")).context("no version")? {
+        bail!("the new program is not newer");
+    }
+    let mut setup = tokio::process::Command::new(file);
+    setup.args(["setup", "--yes", "--when-idle"]).env(outside::VARIABLE, outside::INSIDE);
+    setup.stdin(Stdio::null()).kill_on_drop(true);
+    let output = one_at_a_time(|| setup.output()).await?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    let reason = said.lines().rfind(|line| !line.trim().is_empty()).unwrap_or("it ended without a word");
+    bail!("{}", reason.strip_prefix("dsh-remote: ").unwrap_or(reason))
+}
+
+/// It knows a program by its content, unless a company signed it.
+fn firewall_is_on() -> bool {
+    let asked = output(Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw").arg("--getglobalstate"));
+    asked.is_ok_and(|output| !String::from_utf8_lossy(&output.stdout).contains("disabled"))
+}
+
+/// macOS guards external and network disks, and knows a program the same way.
+fn is_on_another_disk(path: &Path) -> bool {
+    let disk = |path: &Path| path.metadata().map(|metadata| metadata.dev()).ok();
+    cfg!(target_os = "macos") && disk(path) != home().ok().and_then(|home| disk(&home))
 }
 
 fn version(text: &str) -> Option<[u64; 3]> {
@@ -95,152 +145,7 @@ pub fn command_name() -> &'static str {
     if is_on_path(std::env::var_os("PATH").as_deref()) { "dsh-remote" } else { "~/.local/bin/dsh-remote" }
 }
 
-/// The login service of this device.
-pub struct Service {
-    plist: PathBuf,
-    domain: String,
-}
-
-impl Service {
-    /// Nothing on systems where this program cannot set one up.
-    pub fn new() -> Result<Option<Self>> {
-        if !cfg!(target_os = "macos") {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            plist: home()?.join("Library/LaunchAgents").join(format!("{LABEL}.plist")),
-            domain: format!("gui/{}", rustix::process::getuid().as_raw()),
-        }))
-    }
-
-    pub fn is_installed(&self) -> bool {
-        self.plist.is_file()
-    }
-
-    pub fn is_loaded(&self) -> bool {
-        self.launchctl(&["print", &self.target()]).is_ok()
-    }
-
-    fn target(&self) -> String {
-        format!("{}/{LABEL}", self.domain)
-    }
-
-    /// Start `program` now and at every login, replacing an earlier version.
-    pub fn install(&self, program: &Path, logs: &Path) -> Result<()> {
-        let folder = self.plist.parent().context("the service has no folder")?;
-        std::fs::create_dir_all(folder)?;
-        private_dir(logs)?;
-        self.stop()?;
-        write_private(&self.plist, plist(program, logs, std::env::var(HOME_ENV).ok().as_deref()).as_bytes())?;
-        // launchd may still be putting the earlier one away.
-        let mut last = None;
-        for _ in 0..20 {
-            match self.launchctl(&["bootstrap", &self.domain, &self.plist.to_string_lossy()]) {
-                Ok(()) => return Ok(()),
-                Err(error) => last = Some(error),
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        Err(last.unwrap_or_else(|| anyhow::anyhow!("launchd did not answer"))).context("cannot start the service. Is someone logged in on this Mac's screen?")
-    }
-
-    /// Stop the service until the next login. Running threads are saved first.
-    pub fn stop(&self) -> Result<()> {
-        if !self.is_loaded() {
-            return Ok(());
-        }
-        outside::say_goodbye()?;
-        // Fails while launchd waits for the service to end, which is fine.
-        let _ = self.launchctl(&["bootout", &self.target()]);
-        for _ in 0..120 {
-            if !self.is_loaded() {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        bail!("the service did not stop")
-    }
-
-    pub fn start(&self) -> Result<()> {
-        if !self.is_installed() {
-            bail!("the service is not installed. Run: {} setup", command_name());
-        }
-        if self.is_loaded() {
-            return self.launchctl(&["kickstart", &self.target()]);
-        }
-        self.launchctl(&["bootstrap", &self.domain, &self.plist.to_string_lossy()])
-    }
-
-    pub fn remove(&self) -> Result<()> {
-        self.stop()?;
-        match std::fs::remove_file(&self.plist) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error).context("cannot remove the service"),
-            _ => Ok(()),
-        }
-    }
-
-    fn launchctl(&self, arguments: &[&str]) -> Result<()> {
-        let output = Command::new("/bin/launchctl").args(arguments).stdin(Stdio::null()).output()?;
-        if !output.status.success() {
-            bail!("launchctl {}: {}", arguments[0], String::from_utf8_lossy(&output.stderr).trim());
-        }
-        Ok(())
-    }
-}
-
-fn plist(program: &Path, logs: &Path, state: Option<&str>) -> String {
-    let text = |value: &str| value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let path = |value: &Path| text(&value.to_string_lossy());
-    let environment = state.map_or_else(String::new, |state| {
-        format!("  <key>EnvironmentVariables</key>\n  <dict>\n    <key>{HOME_ENV}</key>\n    <string>{}</string>\n  </dict>\n", text(state))
-    });
-    // Interactive: macOS slows background services down, and with them every
-    // build a thread starts. The file limit is for the same builds; launchd's
-    // own is 256.
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>{LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{program}</string>
-    <string>serve</string>
-  </array>
-{environment}  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ProcessType</key>
-  <string>Interactive</string>
-  <key>ExitTimeOut</key>
-  <integer>25</integer>
-  <key>SoftResourceLimits</key>
-  <dict>
-    <key>NumberOfFiles</key>
-    <integer>65536</integer>
-  </dict>
-  <key>HardResourceLimits</key>
-  <dict>
-    <key>NumberOfFiles</key>
-    <integer>65536</integer>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>/dev/null</string>
-  <key>StandardErrorPath</key>
-  <string>{errors}</string>
-</dict>
-</plist>
-"#,
-        program = path(program),
-        errors = path(&logs.join("launchd.log")),
-    )
-}
-
-/// Install a DSH that only this program uses, or replace it. Needs about
-/// 700 MB. `ready` runs right before an earlier one goes: a service may still
+/// Install a DSH that only this program uses, or replace it. `ready` runs right before an earlier one goes: a service may still
 /// use it.
 pub fn install_dsh(layout: &Layout, ready: impl FnOnce() -> Result<()>) -> Result<()> {
     let (_, _, platform, digest) = NODE_ARCHIVES
@@ -248,9 +153,13 @@ pub fn install_dsh(layout: &Layout, ready: impl FnOnce() -> Result<()>) -> Resul
         .find(|(system, arch, ..)| *system == std::env::consts::OS && *arch == std::env::consts::ARCH)
         .context("there is no DSH for this kind of machine")?;
     clear_leftovers(layout)?;
+    let free = rustix::fs::statvfs(&layout.cache).map_or(u64::MAX, |disk| disk.f_bavail * disk.f_frsize);
+    if free < ROOM {
+        bail!("there is too little room on this device: DeepSeek Harness needs {} GB while it is installed", ROOM / 1_000_000_000);
+    }
     // Built next to the final place, so a broken download never replaces a working one.
     let (fresh, old) = beside(layout);
-    let built = build_dsh(layout, &fresh, platform, digest).and_then(|()| ready());
+    let built = build_dsh(&fresh, platform, digest).and_then(|()| ready());
     if built.is_err() {
         let _ = remove_tree(&fresh);
         return built;
@@ -274,12 +183,12 @@ pub fn clear_leftovers(layout: &Layout) -> Result<()> {
     remove_tree(&old)
 }
 
-fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Result<()> {
+fn build_dsh(fresh: &Path, platform: &str, digest: &str) -> Result<()> {
     private_dir(fresh)?;
     let archive = fresh.join("node.tar.gz");
     let name = format!("node-v{NODE_VERSION}-{platform}");
     say!("Downloading Node.js {NODE_VERSION}…");
-    execute(Command::new("curl").args(["-fsSL", "--retry", "3", "-o"]).arg(&archive).arg(format!("https://nodejs.org/dist/v{NODE_VERSION}/{name}.tar.gz")))?;
+    download(&format!("https://nodejs.org/dist/v{NODE_VERSION}/{name}.tar.gz"), &archive)?;
     let actual = data_encoding::HEXLOWER.encode(&Sha256::digest(std::fs::read(&archive)?));
     if actual != digest {
         bail!("the Node.js download is not what nodejs.org published; nothing was installed");
@@ -288,8 +197,11 @@ fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Res
     std::fs::rename(fresh.join(&name), fresh.join("node"))?;
     std::fs::remove_file(&archive)?;
 
-    say!("Installing DeepSeek Harness {DSH_VERSION}…");
     let node = fresh.join("node/bin/node");
+    execute(Command::new(&node).arg("--version").stdout(Stdio::null()))
+        .context("Node.js does not run here. On Linux, DeepSeek Harness needs a 64-bit system with glibc 2.28 or later")?;
+    say!("Installing DeepSeek Harness {DSH_VERSION}…");
+    let downloads = fresh.join("downloads");
     execute(
         Command::new(&node)
             .arg(fresh.join("node/lib/node_modules/npm/bin/npm-cli.js"))
@@ -298,8 +210,9 @@ fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Res
             .arg(format!("@deepseek-ai/dsh@{DSH_VERSION}"))
             // Its install scripts look for `node` on the path.
             .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", fresh.join("node/bin").display()))
-            .env("npm_config_cache", layout.cache.join("npm")),
+            .env("npm_config_cache", &downloads),
     )?;
+    remove_tree(&downloads)?;
     write_atomic(
         &fresh.join("dsh"),
         b"#!/bin/sh\nhere=$(cd \"$(dirname \"$0\")\" && pwd)\nexec \"$here/node/bin/node\" \"$here/node_modules/@deepseek-ai/dsh/lib/bin.js\" \"$@\"\n",
@@ -307,11 +220,21 @@ fn build_dsh(layout: &Layout, fresh: &Path, platform: &str, digest: &str) -> Res
     )
 }
 
+/// Some Linux systems come with only one of the two programs, and a `curl` from
+/// Ubuntu's snap store may not write into a hidden folder.
+fn download(address: &str, file: &Path) -> Result<()> {
+    let with = |program: &str, options: &[&str]| execute(Command::new(program).args(options).arg(file).arg(address));
+    let is_missing = |error: &anyhow::Error| error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound);
+    with("curl", &["-fsSL", "--retry", "3", "-o"])
+        .or_else(|error| with("wget", &["-q", "--no-hsts", "-t", "3", "-T", "30", "-O"]).map_err(|other| if is_missing(&error) { other } else { error }))
+}
+
 fn execute(command: &mut Command) -> Result<()> {
     let name = command.get_program().to_string_lossy().into_owned();
-    let status = command.stdin(Stdio::null()).status().with_context(|| format!("cannot run {name}"))?;
-    if !status.success() {
-        bail!("{name} failed ({status})");
+    let output = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().with_context(|| format!("cannot run {name}"))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        bail!("{name} failed ({}): {}", output.status, said.split_whitespace().collect::<Vec<_>>().join(" "));
     }
     Ok(())
 }
@@ -347,17 +270,5 @@ mod tests {
         let path = std::env::join_paths(["/bin".into(), folder]).unwrap();
         assert!(is_on_path(Some(&path)));
         assert!(!is_on_path(Some(OsStr::new("/bin:/usr/bin"))) && !is_on_path(None));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_accepts_the_service_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("service.plist");
-        std::fs::write(&file, plist(Path::new("/a & b/<c>"), Path::new("/logs"), Some("/state & more"))).unwrap();
-        let checked = Command::new("/usr/bin/plutil").arg("-lint").arg(&file).output().unwrap();
-        assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stdout));
-        let read = Command::new("/usr/bin/plutil").args(["-extract", "ProgramArguments.0", "raw"]).arg(&file).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "/a & b/<c>");
     }
 }

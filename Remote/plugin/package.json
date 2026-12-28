@@ -1,8 +1,8 @@
 {
   "name": "@kozu/dsh-remote",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Run workspaces on your other Macs and work with them from this DeepSeek Harness.",
+  "description": "Run workspaces on your other Macs and Linux computers, and work with them from this DeepSeek Harness.",
   "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",
@@ -48,9 +48,11 @@
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-context-menu",
         "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-ui-session-panel",
         "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }

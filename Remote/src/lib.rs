@@ -11,5 +11,6 @@ pub mod machine;
 pub mod paths;
 pub mod proto;
 mod say;
+pub mod start;
 pub mod transport;
 pub mod upstream;

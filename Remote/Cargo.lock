@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-remote"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -360,6 +360,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shlex",
  "subtle",
  "tempfile",
  "thiserror",

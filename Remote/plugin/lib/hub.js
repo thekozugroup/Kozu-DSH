@@ -27,7 +27,7 @@ const RESTART_MS = [1000, 2000, 5000, 10_000]
 const SETTLED_MS = 30_000
 const STOP_MS = 3000
 /** What the hub needs from the environment. DSH's own can hold credentials. */
-const ENVIRONMENT = ['HOME', 'PATH', 'TMPDIR', 'LANG', 'DSH_REMOTE_HOME', 'DSH_REMOTE_LOG']
+const ENVIRONMENT = ['HOME', 'PATH', 'TMPDIR', 'LANG', 'SSH_AUTH_SOCK', 'DSH_REMOTE_HOME', 'DSH_REMOTE_LOG']
 /** The device, or the DSH on it, is not there right now. */
 const AWAY = new Set([
   'dshRemote/offline', 'dshRemote/host-starting', 'dshRemote/host-failed', 'dshRemote/host-lost', 'dshRemote/unknown-device',
@@ -36,9 +36,9 @@ const AWAY = new Set([
 /**
  * @typedef {import('./device.js').DeviceInfo} DeviceInfo
  * @typedef {import('./device.js').CallResult} CallResult
- * @typedef {{ id: string, online: boolean, info: DeviceInfo, addresses: string[], problem?: string }} Snapshot
+ * @typedef {{ id: string, online: boolean, info: DeviceInfo, addresses: string[], problem?: string, updateProblem?: { message: string } }} Snapshot
  * @typedef {{ baseUrl: string, others?: [string, string][], key?: string, headers: [string, string][] }} Upstream - `others`: request paths that go to another address
- * @typedef {{ invitation: number, name: string, device?: string }} Guest - with its id once it is paired.
+ * @typedef {{ invitation: number, name: string, device?: string }} Guest - with its id once it is paired. One that is set up over SSH has more to show, see `Shown` in src/hub/ssh.rs.
  *
  * @typedef {object} Options
  * @property {string} command

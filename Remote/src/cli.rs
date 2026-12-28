@@ -6,6 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -14,15 +15,16 @@ use tokio::net::TcpSocket;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use crate::child::install::{self, Service, command_name};
+use crate::child::install::{self, command_name};
 use crate::child::layout::{Layout, Tools};
+use crate::child::login::{self, Service};
 use crate::child::projects::{Projects, check_root, default_root};
 use crate::child::{outside, service, supplies};
 use crate::config::{self, Config, PAIRING_LIFETIME, TrustedParent};
 use crate::dsh::runtime::{DSH_VERSION, NotInstalled, Runtime, login_environment, own_environment};
-use crate::hub;
 use crate::hub::device::{ask, dial};
-use crate::identity::{Identity, is_own};
+use crate::hub::{self, ssh};
+use crate::identity::{Fingerprint, Identity, is_own};
 use crate::log::LogFile;
 use crate::machine;
 use crate::paths::{StateDir, home, remove_tree, tree_size};
@@ -122,9 +124,19 @@ struct SetupOptions {
     /// Do not ask before downloading DeepSeek Harness
     #[arg(short, long)]
     yes: bool,
+    /// The main computer that runs this from afar
+    #[arg(long, hide = true, value_name = "FINGERPRINT")]
+    main: Option<Fingerprint>,
+    /// Interrupt nothing that runs here
+    #[arg(long, hide = true)]
+    when_idle: bool,
 }
 
 pub fn main() -> ExitCode {
+    // ssh starts this program to ask something, with nothing but the text.
+    if let Some(socket) = std::env::var_os(ssh::SOCKET) {
+        return ssh::ask(&socket);
+    }
     let cli = Cli::parse();
     match run(cli.command) {
         Ok(code) => code,
@@ -245,6 +257,19 @@ fn setup(options: SetupOptions) -> Result<StateDir> {
 
 fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir> {
     let state = StateDir::child()?;
+    let is_cancelled = Arc::new(AtomicBool::new(false));
+    if let Some(main) = options.main {
+        not_the_main_computer(&state, main)?;
+        if service.is_none() {
+            bail!("this Linux does not use systemd, so nothing here could start dsh-remote. The README of dsh-remote tells how to set it up by hand");
+        }
+        // The main computer keeps this input open for as long as it waits.
+        let is_cancelled = is_cancelled.clone();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            is_cancelled.store(true, Ordering::Relaxed);
+        });
+    }
     let before = Config::load(&state)?;
     let mut config = match before.clone() {
         Some(config) => config,
@@ -258,6 +283,7 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
             dsh: None,
         },
     };
+    let is_named = options.name.is_some();
     if let Some(name) = options.name {
         config.name = config::clean_name(&name)?;
     }
@@ -285,8 +311,19 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
     // has to know comes before that.
     let has_moved = before.is_some_and(|before| (before.listen, before.port) != (config.listen, config.port));
     let part = || -> Result<()> {
+        if is_cancelled.load(Ordering::Relaxed) {
+            bail!("the setup was cancelled");
+        }
         if !service.is_some_and(Service::is_loaded) {
             return Ok(());
+        }
+        // A harness that is just back needs a moment to take up its threads
+        // again. Stopped before that, it would leave them waiting for a person.
+        let mut quiet = 0;
+        while options.when_idle && quiet < 8 {
+            let is_busy = service::status(&state)?.is_some_and(|status| status.running > 0 || status.host == HostState::Starting);
+            quiet = if is_busy { 0 } else { quiet + 1 };
+            std::thread::sleep(Duration::from_secs(2));
         }
         if has_moved && outside::is_outside() {
             print_code(&state, &config)?;
@@ -299,6 +336,13 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
     };
     find_or_install_dsh(&config, &layout, options.yes, || part().and_then(|()| service.map_or(Ok(()), Service::stop)))?;
     part()?;
+    // The page of a main computer may have changed these in the meantime.
+    if let Some(now) = Config::load(&state)? {
+        config.icon = now.icon;
+        if !is_named {
+            config.name = now.name;
+        }
+    }
     config.save(&state)?;
 
     let program = program.install()?;
@@ -307,10 +351,7 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
             service.install(&program, &layout.logs)?;
             wait_until_ready(&state)?;
         }
-        None => say!(
-            "This system does not start dsh-remote by itself. Keep this running, for example as a systemd user service:\n\n  {} serve\n",
-            program.display()
-        ),
+        None => say!("This system does not start dsh-remote by itself, because it does not use systemd. Keep this running:\n\n  {} serve\n", program.display()),
     }
     say!("  Name       {}", config.name);
     say!("  Projects   {}", config.projects_root.display());
@@ -325,10 +366,21 @@ fn bring_up(options: SetupOptions, service: Option<&Service>) -> Result<StateDir
         say!("- Closing the lid of a laptop still puts it to sleep, and its threads wait.");
         say!("- After a restart, threads go on once somebody has logged in on this Mac.\n");
     }
+    for advice in login::advice() {
+        say!("- {advice}\n");
+    }
     let path = runtime()?.block_on(person_environment()).into_iter().find(|(name, _)| name == "PATH");
     if !install::is_on_path(path.as_ref().map(|(_, value)| value.as_os_str())) {
         say!("To run it as just `dsh-remote`, enter this once and open a new terminal:\n");
-        say!("  echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/{}\n", if cfg!(target_os = "macos") { ".zprofile" } else { ".profile" });
+        let uses_zsh = std::env::var("SHELL").is_ok_and(|shell| shell.ends_with("zsh"));
+        let file = if cfg!(target_os = "macos") {
+            ".zprofile"
+        } else if uses_zsh {
+            ".zshrc"
+        } else {
+            ".bashrc"
+        };
+        say!("  echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/{file}\n");
     }
     Ok(state)
 }
@@ -372,10 +424,9 @@ fn find_or_install_dsh(config: &Config, layout: &Layout, yes: bool, ready: impl 
 }
 
 fn wait_until_ready(state: &StateDir) -> Result<()> {
-    show!("Starting");
+    say!("Starting DeepSeek Harness…");
     let waiting = Instant::now();
     loop {
-        show!(".");
         std::thread::sleep(Duration::from_secs(1));
         match service::status(state)?.map(|status| status.host) {
             Some(HostState::Ready) => break,
@@ -384,7 +435,15 @@ fn wait_until_ready(state: &StateDir) -> Result<()> {
             _ => {}
         }
     }
-    say!(" ready.\n");
+    say!("Ready.\n");
+    Ok(())
+}
+
+/// Each computer is one or the other.
+fn not_the_main_computer(state: &StateDir, main: Fingerprint) -> Result<()> {
+    if is_own(&state.root().with_file_name("parent"), main) {
+        bail!("this is your main computer. Choose the one that should become its device");
+    }
     Ok(())
 }
 
@@ -398,7 +457,7 @@ fn describe_rules(layout: &Layout) -> Result<String> {
 }
 
 fn confirm_download(yes: bool) -> Result<()> {
-    say!("Its command-line version needs about 700 MB, in a folder that only dsh-remote uses. It comes from nodejs.org and npmjs.com.");
+    say!("Its command-line version needs up to 1 GB, in a folder that only dsh-remote uses. It comes from nodejs.org and npmjs.com.");
     if yes {
         return Ok(());
     }
@@ -426,7 +485,7 @@ fn device_code(state: &StateDir, config: &Config) -> Result<String> {
 }
 
 fn print_code(state: &StateDir, config: &Config) -> Result<()> {
-    say!("In DeepSeek Harness on your main computer, open Settings, Devices, Add device, and paste this code.");
+    say!("In DeepSeek Harness on your main computer, open Remote in the sidebar, choose Add device, then \"Use a command instead\", and paste this code.");
     say!("It works once, for {} minutes:\n", PAIRING_LIFETIME.as_secs() / 60);
     say!("{}\n", device_code(state, config)?);
     Ok(())
@@ -439,15 +498,13 @@ fn join(code: &str, options: SetupOptions) -> Result<()> {
     }
     let invitation = PairingCode::decode(PairingCode::INVITE, code)?;
     let state = StateDir::child()?;
-    if is_own(&state.root().with_file_name("parent"), invitation.fingerprint) {
-        bail!("this is your main computer. Run the command on the Mac that should become its device");
-    }
+    not_the_main_computer(&state, invitation.fingerprint)?;
     let identity = Arc::new(Identity::load_or_create(&state)?);
     let name = options.name.clone().or(Config::load(&state)?.map(|config| config.name)).unwrap_or_else(machine::name);
     let knock = |code: Option<String>| -> Result<String> {
         let request = Request::Join { secret: invitation.secret.clone(), name: Some(name.clone()), code };
         let joined: Joined = runtime()?.block_on(async {
-            let link = dial(&identity, invitation.fingerprint, &invitation.addresses).await.context("cannot reach your main computer")?;
+            let (link, _) = dial(&identity, invitation.fingerprint, &invitation.addresses).await.context("cannot reach your main computer")?;
             ask(&link, &request).await
         })?;
         Ok(config::shown_name(&joined.name))
@@ -540,7 +597,7 @@ fn clean(apply: bool) -> Result<()> {
     let state = StateDir::child()?;
     let config = configured(&state)?;
     let layout = Layout::new(&state)?;
-    let before = tree_size(&layout.cache);
+    let before = layout.downloads_size();
     if !apply {
         say!("What threads downloaded takes {} in {}.", size(before), layout.cache.display());
         say!("It comes back when it is needed. To delete it: {} clean --apply", command_name());
@@ -550,7 +607,7 @@ fn clean(apply: bool) -> Result<()> {
         bail!("{} threads are working and may need it. Try again when they are done", status.running);
     }
     layout.empty_cache(&config.projects_root)?;
-    say!("Deleted {} of downloads.", size(before.saturating_sub(tree_size(&layout.cache))));
+    say!("Deleted {} of downloads.", size(before.saturating_sub(layout.downloads_size())));
     Ok(())
 }
 
@@ -610,9 +667,12 @@ fn doctor() -> Result<ExitCode> {
         Some(machine::addresses(config.listen, config.port)).filter(|list| !list.is_empty()).map(|list| list.join(", ")).context("this device has no network"),
     );
     check("rules for threads", describe_rules(&layout));
+    for advice in login::advice() {
+        check("this system", Err(anyhow::anyhow!("{advice}")));
+    }
     check(
         "downloads of threads",
-        Ok(format!("{} in {}. Delete them with: {} clean --apply", size(tree_size(&layout.cache)), layout.cache.display(), command_name())),
+        Ok(format!("{} in {}. Delete them with: {} clean --apply", size(layout.downloads_size()), layout.cache.display(), command_name())),
     );
     if cfg!(target_os = "macos") {
         say!("note     Closing the lid can put a laptop to sleep, and threads then wait. Leave it open, or connect a display and power.");
@@ -694,6 +754,8 @@ fn uninstall(purge: bool) -> Result<()> {
         vec![supplies::delete(&state), layout.forget(), remove_tree(&layout.cache), remove_tree(&layout.runtime), install::clear_leftovers(&layout)];
     if purge {
         removals.push(remove_tree(state.root()));
+        // Only if nothing else is in it: a main computer keeps its state there too.
+        let _ = state.root().parent().map(std::fs::remove_dir);
     }
     // Last, so this command can be repeated until then.
     removals.push(match std::fs::remove_file(install::program()?) {
@@ -712,6 +774,10 @@ fn uninstall(purge: bool) -> Result<()> {
     }
     if let Some(projects) = projects {
         say!("Project folders stay in {}.", projects.display());
+    }
+    // Something else may need it, so a person has to decide.
+    if cfg!(target_os = "linux") && Service::new()?.is_some_and(|service| service.outlives_logins()) {
+        say!("Services of your account still run while you are logged out. If nothing else needs that: loginctl disable-linger");
     }
     Ok(())
 }

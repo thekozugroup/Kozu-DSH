@@ -3,15 +3,16 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::Command;
 
+use crate::start::output;
+
 /// The name a person gave this computer.
 pub fn name() -> String {
     scutil("ComputerName").or_else(host_name).unwrap_or_else(|| "This computer".to_owned())
 }
 
 fn host_name() -> Option<String> {
-    let output = Command::new("/bin/hostname").output().ok()?;
-    let name = String::from_utf8(output.stdout).ok()?;
-    let name = name.trim().split('.').next()?.to_owned();
+    let system = rustix::system::uname();
+    let name = system.nodename().to_str().ok()?.split('.').next()?.to_owned();
     (!name.is_empty()).then_some(name)
 }
 
@@ -20,7 +21,7 @@ fn scutil(key: &str) -> Option<String> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let output = Command::new("/usr/sbin/scutil").args(["--get", key]).output().ok()?;
+    let output = output(Command::new("/usr/sbin/scutil").args(["--get", key])).ok()?;
     let name = String::from_utf8(output.stdout).ok()?.trim().to_owned();
     (output.status.success() && !name.is_empty()).then_some(name)
 }

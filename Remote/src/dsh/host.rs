@@ -19,6 +19,7 @@ use crate::dsh::runtime::{Environment, Launch, Runtime, login_environment, own_e
 use crate::log::LogFile;
 use crate::paths::write_private;
 use crate::proto::{Failure, HostState};
+use crate::start::one_at_a_time;
 
 /// First start on a slow disk includes preparing DSH's own files.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -182,17 +183,16 @@ async fn run(setup: &Setup, shell: &mut Environment, publish: &watch::Sender<Sta
     let port = port(&setup.port_file)?;
     let launch = Launch { dsh_home: &setup.dsh_home, profile: setup.profile, overlay: &setup.overlay, port };
     let installed = runtime.stamp();
-    let mut child = runtime
-        .host(&launch, &environment)
+    let mut command = runtime.host(&launch, &environment);
+    command
         .current_dir(&setup.working_directory)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // Its own group, so nothing meant for this service reaches it.
         .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("cannot start {}", runtime.command.display()))?;
+        .kill_on_drop(true);
+    let mut child = one_at_a_time(|| command.spawn()).with_context(|| format!("cannot start {}", runtime.command.display()))?;
     let process = Process::new(&child, &setup.pid_file)?;
 
     let (address, found) = oneshot::channel();
@@ -344,8 +344,12 @@ async fn stop_leftover(pid_file: &Path, overlay: &Path, patience: Duration) {
     let Ok(text) = std::fs::read_to_string(pid_file) else { return };
     let Some(pid) = text.trim().parse().ok().and_then(Pid::from_raw) else { return };
     let is_ours = || async {
-        let output = Command::new("/bin/ps").args(["-ww", "-o", "command=", "-p", text.trim()]).output().await;
-        output.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(&*overlay.to_string_lossy()))
+        let command = if cfg!(target_os = "linux") {
+            tokio::fs::read(format!("/proc/{}/cmdline", text.trim())).await
+        } else {
+            one_at_a_time(|| Command::new("/bin/ps").args(["-ww", "-o", "command=", "-p", text.trim()]).output()).await.map(|output| output.stdout)
+        };
+        command.is_ok_and(|command| String::from_utf8_lossy(&command).contains(&*overlay.to_string_lossy()))
     };
     if is_ours().await {
         tracing::warn!("stopping a DSH host that an earlier run left behind");

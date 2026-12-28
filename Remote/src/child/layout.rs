@@ -15,7 +15,7 @@ use crate::child::projects::real_path;
 use crate::child::relay::{KEY_VARIABLE, Relay};
 use crate::child::supplies::Offer;
 use crate::dsh::runtime::Environment;
-use crate::paths::{StateDir, cache_dir, home, private_dir, remove_tree, write_private};
+use crate::paths::{StateDir, cache_dir, home, private_dir, remove_tree, tree_size, write_private};
 use crate::proto::{Adapter, Rules};
 
 /// DSH tells model providers this name, so it says nothing about the device.
@@ -139,6 +139,9 @@ impl Layout {
 
     fn prepare_cache(&self, projects_root: &Path) -> Result<()> {
         private_dir(&self.cache)?;
+        if let Some(tasks) = cleanos_tasks()? {
+            private_dir(&tasks)?;
+        }
         link_settings(&home()?, &self.cache, projects_root)
     }
 
@@ -166,11 +169,12 @@ impl Layout {
     /// Write the rows this program owns. DSH applies a change while it runs.
     /// `paused` names the providers that only a Parent reaches which is away.
     pub fn write_overlay(&self, projects_root: &Path, offers: &[Offer], choices: &Map<String, Value>, paused: &HashSet<String>, relay: &Relay) -> Result<()> {
-        // DSH refuses every command when this path has a link in it.
+        // DSH refuses every command when one of these paths has a link in it.
+        let writable = std::iter::once(self.cache.clone()).chain(cleanos_tasks()?).map(|path| Ok(path.canonicalize()?)).collect::<Result<Vec<_>>>()?;
         let sandbox = json!({
             "mode": "workspace-write",
             "workspaceRoot": self.working_directory,
-            "additionalWritableRoots": [self.cache.canonicalize()?],
+            "additionalWritableRoots": writable,
         });
         replace(&self.overlay, &pretty(&overlay(projects_root, &sandbox, offers, choices, paused, relay))?)
     }
@@ -183,10 +187,20 @@ impl Layout {
         }
     }
 
+    /// What threads downloaded. Their scratch work can lie next to it.
+    fn downloads(&self) -> Result<Vec<PathBuf>> {
+        let mut paths = std::fs::read_dir(&self.cache)?.map(|entry| Ok(entry?.path())).collect::<Result<Vec<_>>>()?;
+        paths.retain(|path| *path != self.scratch());
+        Ok(paths)
+    }
+
+    pub fn downloads_size(&self) -> u64 {
+        self.downloads().iter().flatten().map(|path| tree_size(path)).sum()
+    }
+
     /// Delete the downloads of all threads. The folder itself stays.
     pub fn empty_cache(&self, projects_root: &Path) -> Result<()> {
-        for entry in std::fs::read_dir(&self.cache)? {
-            let path = entry?.path();
+        for path in self.downloads()? {
             if path.is_dir() { remove_tree(&path)? } else { std::fs::remove_file(&path)? }
         }
         self.prepare_cache(projects_root)
@@ -355,14 +369,20 @@ pub struct Tools {
     pub policy: Option<PathBuf>,
 }
 
+fn has_cleanos() -> Result<bool> {
+    Ok([home()?.join(".local/bin/cleanos"), "/opt/homebrew/bin/cleanos".into(), "/usr/local/bin/cleanos".into()].iter().any(|path| path.is_file()))
+}
+
+/// Where CleanOS puts scratch work on Linux. On a Mac that is in `/tmp`, where
+/// threads may write anyway.
+fn cleanos_tasks() -> Result<Option<PathBuf>> {
+    Ok(if cfg!(target_os = "linux") && has_cleanos()? { Some(home()?.join(".cache/ai-development-tasks")) } else { None })
+}
+
 impl Tools {
     fn find(supplied: &Path) -> Result<Self> {
-        let home = home()?;
-        let own = home.join(".config/ai-development/maintenance-policy.md");
-        Ok(Self {
-            cleanos: [home.join(".local/bin/cleanos"), "/opt/homebrew/bin/cleanos".into(), "/usr/local/bin/cleanos".into()].iter().any(|path| path.is_file()),
-            policy: [&own, supplied].into_iter().find(|path| path.is_file()).map(ToOwned::to_owned),
-        })
+        let own = home()?.join(".config/ai-development/maintenance-policy.md");
+        Ok(Self { cleanos: has_cleanos()?, policy: [&own, supplied].into_iter().find(|path| path.is_file()).map(ToOwned::to_owned) })
     }
 
     /// The same, for whoever wants to know what threads are told.

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Stands in for ssh. It asks what ssh asks, and then runs the command as the
+# person's shell on the new device would, which is a folder on this Mac here.
+for last; do :; done
+case " $* " in *" -G "*) echo "hostname 127.0.0.1"; exit ;; esac
+
+known=$("$SSH_ASKPASS" "The authenticity of host 'attic (10.0.0.7)' can't be established.
+ED25519 key fingerprint is SHA256:abc.
+Are you sure you want to continue connecting (yes/no/[fingerprint])? ") || exit 255
+[ "$known" = yes ] || { echo "Host key verification failed." >&2; exit 255; }
+echo "Warning: Permanently added 'attic' (ED25519) to the list of known hosts." >&2
+# Like a Mac, which does not say that a password was wrong, with a second factor.
+password() { given=$("$SSH_ASKPASS" "(me@attic) Password: "); "$SSH_ASKPASS" "(me@attic) Code: " >/dev/null; [ "$given" = "open sesame" ]; }
+tries=0
+until password; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 3 ] || { echo "me@attic: Permission denied (password)." >&2; exit 255; }
+done
+
+home=$(cd "$TMPDIR/../new mac" && pwd)
+cd "$home" || exit 255
+exec env -i HOME="$home" DSH_REMOTE_HOME="$home/state" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$TMPDIR" SHELL=/bin/zsh /bin/zsh -c "echo Welcome to the attic; $last"

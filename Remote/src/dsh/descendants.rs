@@ -9,10 +9,12 @@ use anyhow::{Context, Result};
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::process::Command;
 
+use crate::start::one_at_a_time;
+
 /// How long a program may take to end after it was asked to.
 const GRACE: Duration = Duration::from_secs(3);
 
-/// One line of `ps`.
+/// One process, from `ps` or from Linux itself.
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {
     parent: i32,
@@ -90,14 +92,15 @@ impl Descendants {
 }
 
 async fn processes() -> Result<Processes> {
-    let output = Command::new("/bin/ps")
-        .args(["-axo", "pid=,ppid=,pgid=,lstart="])
-        // The start time is compared as text.
-        .env("LC_ALL", "C")
-        .kill_on_drop(true)
-        .output()
-        .await
-        .context("cannot run ps")?;
+    if cfg!(target_os = "linux") {
+        // Small systems come without `ps`, and its start times move with the clock.
+        let stat = |folder: std::io::Result<std::fs::DirEntry>| std::fs::read_to_string(folder.ok()?.path().join("stat")).ok();
+        return Ok(std::fs::read_dir("/proc")?.filter_map(|folder| parse_stat(&stat(folder)?)).collect());
+    }
+    let mut ps = Command::new("/bin/ps");
+    // The start time is compared as text.
+    ps.args(["-axo", "pid=,ppid=,pgid=,lstart="]).env("LC_ALL", "C").kill_on_drop(true);
+    let output = one_at_a_time(|| ps.output()).await.context("cannot run ps")?;
     Ok(String::from_utf8_lossy(&output.stdout).lines().filter_map(parse).collect())
 }
 
@@ -108,10 +111,25 @@ fn parse(line: &str) -> Option<(i32, Entry)> {
     Some((id, Entry { parent, group, started: words.collect::<Vec<_>>().join(" ") }))
 }
 
+/// `/proc/<id>/stat`. The name of the program is in brackets and can hold any
+/// character, so the rest is counted from its end.
+fn parse_stat(text: &str) -> Option<(i32, Entry)> {
+    let id = text.split_once(' ')?.0.parse().ok()?;
+    let fields: Vec<_> = text.rsplit_once(") ")?.1.split(' ').collect();
+    let number = |at: usize| fields.get(at)?.parse().ok();
+    Some((id, Entry { parent: number(1)?, group: number(2)?, started: (*fields.get(19)?).to_owned() }))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_can_have_any_name() {
+        let line = "4242 (a) S 1 (b) S 17 4200 4200 0 -1 4194560 1 0 0 0 5 6 0 0 20 0 11 0 987654 1 2 3\n";
+        assert_eq!(parse_stat(line), Some((4242, Entry { parent: 17, group: 4200, started: "987654".into() })));
+    }
 
     fn listed(lines: &[&str]) -> Processes {
         lines.iter().filter_map(|line| parse(line)).collect()
