@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { copyFile, mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +24,8 @@ const run = promisify(execFile)
 /** The same program with a lower version number. */
 const OLDER = process.env.DSH_REMOTE_OLDER
 const SERVICE = `gui/${process.getuid()}/kozu.dsh-remote`
+/** What an install in the person's own home would leave. launchd gives the service that home, not the one of this test. */
+const OWN = ['.local/bin/dsh-remote', 'Library/LaunchAgents/kozu.dsh-remote.plist'].map(path => join(homedir(), path))
 const loaded = () => run('/bin/launchctl', ['print', SERVICE]).then(({ stdout }) => stdout, () => undefined)
 
 /** @type {Day} */
@@ -70,6 +73,7 @@ const online = patience => until('the device', async () => (await device())?.onl
 
 before(async () => {
   assert.equal(await loaded(), undefined, 'dsh-remote is installed on this Mac, and this test would replace it')
+  assert.deepEqual(OWN.filter(existsSync), [], 'dsh-remote is installed on this Mac')
   day = await Day.begin({ device: false, variables: { PATH: `${fileURLToPath(new URL('bin', import.meta.url))}:/usr/bin:/bin:/usr/sbin:/sbin` } })
   home = join(day.lab.folder, 'new mac')
   await mkdir(home)
@@ -176,6 +180,7 @@ test('an older one gets the version of the main device by itself, once no sessio
   const [installed, ours, version] = [join(home, '.local/bin/dsh-remote'), join(day.lab.plugin, 'bin/dsh-remote'), (await device()).version]
   await rm(installed)
   await copyFile(OLDER, installed)
+  await run('/usr/bin/plutil', ['-insert', 'EnvironmentVariables.HOME', '-string', home, join(home, 'Library/LaunchAgents/kozu.dsh-remote.plist')])
   // The main device has nothing to give at first, and says so.
   await rename(ours, `${ours}.away`)
   await program('stop')
@@ -262,4 +267,5 @@ test('removing it leaves the projects and nothing else', async () => {
     assert.ok(!existsSync(join(home, path)), `${path} is gone`)
   }
   assert.equal(await running(), '', 'nothing of it runs')
+  assert.deepEqual(OWN.filter(existsSync), [], 'nothing is left in the home of the person who runs this')
 })
