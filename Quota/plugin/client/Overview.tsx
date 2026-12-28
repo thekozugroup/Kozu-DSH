@@ -7,7 +7,7 @@ import type { Translate } from './locales.ts'
 import { ApiSpend, KeyLimits } from './Apis.tsx'
 import { failureText, Group, Loaded, Notice, Row, useSource, WindowRow } from './parts.tsx'
 import type { Sources } from './state.ts'
-import type { Money, Range, SourceKind, Usage } from './types.ts'
+import type { Money, Pool, Range, SourceKind, Usage } from './types.ts'
 
 const RANGES: readonly Range[] = ['today', '7d', '30d']
 
@@ -29,6 +29,14 @@ export function Overview({ t, sources, range, onRange, slots }: {
   )
 }
 
+/** The bars of a pool: one for all its accounts, or one for each account while they are not pooled. */
+function barsOf({ provider, name, rule, accounts, combined }: Pool) {
+  const used = accounts.filter(account => !account.paused)
+  return rule !== 'off' || accounts.length < 2 || used.length === 0
+    ? [{ id: provider, name, windows: combined }]
+    : used.map(account => ({ id: account.id, name: `${name} · ${account.name}`, windows: account.windows }))
+}
+
 /** Everything with a limit: the pools, and the APIs with one of Quota's or their provider's. */
 function LimitsNow({ t, sources }: { t: Translate; sources: Sources }) {
   const subscriptions = useSource(sources.subscriptions)
@@ -43,9 +51,9 @@ function LimitsNow({ t, sources }: { t: Translate; sources: Sources }) {
       {pools.length + limited.length > 0 && (
         <Group title={t('limitsNow')}>
           <div className="kq-card">
-            {pools.map(pool => pool.combined.length === 0
-              ? <Row key={pool.provider} title={pool.name}><span className="kq-value">{t('unknown')}</span></Row>
-              : pool.combined.map(window => <WindowRow key={`${pool.provider} ${window.id}`} t={t} window={window} owner={pool.name} prefix={pool.name} />))}
+            {pools.flatMap(barsOf).map(({ id, name, windows }) => windows.length === 0
+              ? <Row key={id} title={name}><span className="kq-value">{t('unknown')}</span></Row>
+              : windows.map(window => <WindowRow key={`${id} ${window.id}`} t={t} window={window} owner={name} prefix={name} />))}
             {limited.map(api => (
               <Fragment key={api.id}>
                 {(api.blocked || limitPercent(api) !== null) && <ApiSpend t={t} api={api} source={sources.apis} monthStartsAt={apis.value!.monthStartsAt} />}

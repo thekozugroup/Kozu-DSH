@@ -13,13 +13,10 @@
 }
 
 .kq-scroll {
-  --dsh-scrollbar-width: 9px;
-  --dsh-scrollbar-thumb-border: 2px;
-
   flex: 1;
   min-height: 0;
   overflow: auto;
-  scrollbar-gutter: stable;
+  scrollbar-width: none;
 }
 
 .kq-content {
@@ -59,9 +56,15 @@
   line-height: 20px;
 }
 
+/* The second button differs by tab. One width keeps Refresh in place. */
+.kq-head-button + .kq-head-button {
+  min-width: 152px;
+}
+
+/* Wide enough for the longest label in bold, so the tabs stay in place when it is selected. */
 .kq-tabs {
   width: fit-content;
-  min-width: 240px;
+  min-width: min(360px, 100%);
   max-width: 100%;
   margin-bottom: 32px;
 }

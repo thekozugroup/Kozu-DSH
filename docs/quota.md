@@ -90,7 +90,7 @@ If an OpenRouter key has a limit of its own, Quota shows it with how much of it 
 - **Pick a model.** In a chat, open the model menu and choose one under **Codex** or **Grok**.
 - **Go faster.** Models with a higher speed have a **Fast mode** switch in that menu. Most use up more of your plan that way.
 - **Change the account of a chat.** With pooling off, the model menu has an **Account** entry.
-- **See what is left.** **Overview** has a bar for every limit: of a plan, of an OpenRouter key, and those you set. It also shows your spend and your use for today, 7 days or 30 days.
+- **See what is left.** **Overview** has a bar for every limit: of a plan, of an OpenRouter key, and those you set. Accounts that are pooled share one bar; with pooling off, each has its own. It also shows your spend and your use for today, 7 days or 30 days.
 - **Use a reset.** If your plan has resets to spend, the account shows them. Choose **Use reset** and confirm. It cannot be undone.
 - **Go on when a plan is used up.** Quota shows how many paid credits a Codex account has left. Switch on **Use credits** for an account with paid credits. It is off until you do.
 - **Make images and videos.** Ask for one in any chat, once a Grok account is added.

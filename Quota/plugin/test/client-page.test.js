@@ -258,4 +258,27 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
     }
     return wide
   }, { Overview: false, Subscriptions: false, APIs: false })
+
+  check('the tabs, the first card and Refresh stay in place from tab to tab', {}, async h => {
+    // At this height Overview scrolls and the other two fit.
+    document.getElementById('root').style.height = '1500px'
+    const place = element => { const { left, right, top } = element.getBoundingClientRect(); return [left, right, top].join(' ') }
+    const places = []
+    for (const tab of ['Overview', 'Subscriptions', 'APIs']) {
+      await h.press(tab)
+      places.push({ fixed: [...document.querySelectorAll('.kq-tabs [role=tab]'), document.querySelector('.kq-card')].map(place).join(), refresh: place(h.named('button', 'Refresh')) })
+    }
+    const [overview, subscriptions, apis] = places
+    const { offsetWidth, clientWidth } = document.querySelector('.kq-scroll')
+    return [offsetWidth - clientWidth, overview.fixed === subscriptions.fixed, subscriptions.fixed === apis.fixed, subscriptions.refresh === apis.refresh]
+  }, [0, true, true, true])
+
+  check('Overview shows one Codex bar while accounts are pooled, else one for each account', {}, async h => {
+    const lines = () => [...document.querySelector('.kq-card').querySelectorAll('[role=meter], [role=progressbar]')].map(meter => meter.getAttribute('aria-label')).filter(name => /^(Codex|Grok)/.test(name))
+    const pooled = lines()
+    await h.press('Subscriptions')
+    await h.press('Off')
+    await h.press('Overview')
+    return [pooled, lines()]
+  }, [['Codex, Weekly', 'Grok, Weekly'], ['Codex · Personal, Weekly', 'Codex · Work, Weekly', 'Grok, Weekly']])
 })
