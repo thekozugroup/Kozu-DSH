@@ -53,6 +53,19 @@
       "name": "@kozu/machine-brand",
       "versions": [
         {
+          "version": "2.2.1",
+          "publishTimestamp": 1798435743,
+          "engines": {
+            "dsh": "^0.4.0-rc.1"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/thekozugroup/Kozu-DSH",
+            "commit": "5d6b20c1d50da0d0060e8d1dd30967fad9967c70",
+            "path": "machine-brand"
+          }
+        },
+        {
           "version": "2.2.0",
           "publishTimestamp": 1798425446,
           "engines": {
@@ -68,7 +81,7 @@
       ],
       "title": "Headline",
       "description": "Customize the sidebar and new-chat headline with one logo, native icon, or cut-out text badge.",
-      "icon": "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzYiIGhlaWdodD0iMzYiIHZpZXdCb3g9IjAgMCAzNiAzNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KICA8cGF0aCBkPSJNOCAxOEM4IDEyLjQ4IDEyLjQ4IDggMTggOEgyMS41VjEySDE4QzE0LjY5IDEyIDEyIDE0LjY5IDEyIDE4VjE5LjVIOFoiIGZpbGw9IiM1QzcwQUYiLz4KICA8cGF0aCBkPSJNMjggMThDMjggMjMuNTIgMjMuNTIgMjggMTggMjhIMTQuNVYyNEgxOEMyMS4zMSAyNCAyNCAyMS4zMSAyNCAxOFYxNi41SDI4WiIgZmlsbD0iIzVDNzBBRiIvPgogIDxwYXRoIGQ9Ik0xOCAxNC41TDIxLjUgMThMMTggMjEuNUwxNC41IDE4WiIgZmlsbD0iIzVDNzBBRiIvPgo8L3N2Zz4K"
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNGQ2YmZlIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cmVjdCB4PSIzIiB5PSI0LjQiIHdpZHRoPSIxOCIgaGVpZ2h0PSIxNS4yIiByeD0iMi4yIi8+CiAgPHBhdGggZD0iTTMgMTEuNmgxOCIvPgogIDxjaXJjbGUgY3g9IjciIGN5PSI4IiByPSIuNyIvPgogIDxwYXRoIGQ9Ik0xMC44IDhoNi40Ii8+Cjwvc3ZnPgo="
     },
     {
       "name": "@kozu/dsh-remote",
