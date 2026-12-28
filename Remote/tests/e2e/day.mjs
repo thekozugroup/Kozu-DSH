@@ -22,8 +22,6 @@ export const rows = (model, chosen = { provider: 'mock', model: 'mock-large' }, 
   { id: 'agent-default-model', config: chosen },
   // Offered only where its key is set.
   { id: 'llm-deepseek', config: { baseURL: model.deepseek, models: [{ id: 'deepseek-next', name: 'Next', contextWindow: 500_000 }] } },
-  // Text search is an option of DSH.
-  { id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
 ]
 
 export const refuses = code => (error) => { assert.equal(error.code, code, error.message); return true }

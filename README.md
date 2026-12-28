@@ -35,7 +35,7 @@
 | :---: | --- | --- | --- |
 | <a href="docs/quota.md"><img src="Quota/plugin/icon.svg" width="40" height="40" alt="" /></a> | **Quota** | Uses your Codex and Grok subscriptions as models in DSH, several accounts together. Shows what is left, what your APIs cost, and stops an API at a monthly limit. | [Set up and use Quota](docs/quota.md) |
 | <a href="docs/headline.md"><img src="Headline/icon.svg" width="40" height="40" alt="" /></a> | **Headline** | Puts your own logo, an icon, text, the computer's name or the date at the top of the sidebar and on the new-chat page. | [Set up and use Headline](docs/headline.md) |
-| <img src="Remote/plugin/icon.svg" width="40" height="40" alt="" /> | **Remote** | Runs workspaces on your other Macs and shows them in the sidebar of this one. | In development, not in the install yet |
+| <img src="Remote/plugin/icon.svg" width="40" height="40" alt="" /> | **Remote** | Runs workspaces on your other Macs and shows them in the sidebar of this one. | [Set up and use Remote](Remote/README.md). Not in the install yet |
 
 ## Before you install
 

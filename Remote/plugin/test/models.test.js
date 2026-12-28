@@ -22,6 +22,7 @@ function dsh() {
         entry('empty', { nativeAuth: { env: ['EMPTY_API_KEY'] }, defaultBaseURL: 'https://y.example' }),
       ],
       listModels: async provider => provider === 'proxy' ? [{ id: 'm1' }] : [],
+      providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 5, retryableCodes: ['SERVER'], initialDelayMs: 1, maxDelayMs: 2, jitterRatio: 0 }),
     },
     settings: { describe: () => Object.entries(settings).map(([ns, value]) => ({ ns, value })) },
     configEditor: { entries: () => [{ options: { id: 'llm-pi-ai', name: PI } }, { options: { id: 'llm-deepseek', name: '@deepseek-ai/dsh-llm-deepseek-api-key' } }] },
@@ -37,16 +38,17 @@ function dsh() {
 function sharing(trusted = [], log = assert.fail) {
   const ctx = dsh()
   ctx.agentDefaultModel.owner = ctx
-  const told = new Map()
-  const device = id => ({ id, linked: true, info: { name: id }, ask: async ({ models }) => { told.set(id, models.providers) }, call: async (_endpoint, { args }) => { told.set(id, args.request); return { ok: true } } })
+  const [told, choices] = [new Map(), new Map()]
+  const device = id => ({ id, linked: true, info: { name: id }, ask: async ({ models }) => { told.set(id, models.providers); choices.set(id, models.choices) }, call: async (_endpoint, { args }) => { told.set(id, args.request); return { ok: true } } })
   const devices = [device('studio'), device('mini')]
   const [keys, notices] = [[], []]
+  const hosted = { upstream: async provider => ({ baseUrl: `http://here/${provider}`, key: 'own', headers: [] }), stop() {} }
   const models = new Models({
-    ctx, devices: () => devices, trusted: id => trusted.includes(id), log, changed: () => {},
+    ctx, hosted, devices: () => devices, trusted: id => trusted.includes(id), log, changed: () => {},
     holding: (id, state) => { keys.push([id, state]) }, notice: (text) => { notices.push(text) },
   })
   const sent = async () => { models.start(); await new Promise(resolve => setTimeout(resolve, 350)) }
-  return { ctx, models, told, sent, devices, keys, notices }
+  return { ctx, models, told, choices, sent, devices, keys, notices }
 }
 
 test('a device learns the providers, and a key only if the user trusts it', async () => {
@@ -62,31 +64,123 @@ test('a device learns the providers, and a key only if the user trusts it', asyn
   assert.deepEqual(mini[1].upstream, { baseUrl: 'https://ai.example/v1', key: KEY, headers: [] })
   assert.deepEqual(keys, [['mini', 'sent'], ['studio', undefined], ['mini', 'stored']])
   assert.deepEqual(models.providers, [
-    { name: 'proxy', shared: true, local: true }, { name: 'cloud', shared: true, local: false }, { name: 'signed-in', shared: false, local: false },
-    { name: 'of a plugin', shared: false, local: false },
+    { name: 'proxy', shared: true, hosted: false, local: true }, { name: 'cloud', shared: true, hosted: false, local: false },
+    // Their models could not be listed.
+    { name: 'signed-in', shared: false, hosted: true, local: false }, { name: 'of a plugin', shared: false, hosted: true, local: false },
   ], 'a provider the user never set up is not mentioned')
 })
 
 test('a device gets the models DeepSeek listed for this computer', async () => {
-  const { ctx, told, sent } = sharing()
+  const { ctx, models, told, sent } = sharing()
   const entries = ctx.llm.listConfigurableProviders()
   ctx.llm.listConfigurableProviders = () => [...entries, { provider: 'deepseek-official', settingsNs: 'llm-deepseek', settingsPath: [] }]
   ctx.llm.listProviders = () => [{ id: 'deepseek-official', name: 'DeepSeek API' }]
   ctx.llm.listModels = async () => [{ id: 'new' }]
   ctx.llm.resolveModelInfo = async (_provider, id) => ({ id, name: 'New', inputModalities: ['text'], context: { contextWindow: 9 }, defaultMaxTokens: 5, toolUpdate: 'in-history' })
-  ctx.content['llm-deepseek'] = { apiKeyEnv: 'CLOUD_KEY' }
+  // What DSH does not say about a model is in the settings.
+  ctx.content['llm-deepseek'] = { apiKeyEnv: 'CLOUD_KEY', models: [{ id: 'new', name: 'Old name', imageMaxBytes: 7 }, { id: 'old' }] }
   await sent()
   assert.deepEqual(JSON.parse(JSON.stringify(told.get('studio'))), [{ id: 'deepseek-official', adapter: 'deepseek', route: 'parent', host: 'api.deepseek.com', profile: {
-    models: [{ id: 'new', name: 'New', inputModalities: ['text'], contextWindow: 9, maxTokens: 5, toolUpdate: 'in-history' }],
+    models: [{ id: 'new', name: 'New', imageMaxBytes: 7, inputModalities: ['text'], contextWindow: 9, maxTokens: 5, toolUpdate: 'in-history' }],
   } }])
+  // DSH takes an address of DeepSeek with the version and without it.
+  for (const rest of ['', '/', '/v1', '/v1/']) {
+    ctx.content['llm-deepseek'].baseURL = `https://proxy.example/anthropic${rest}`
+    assert.equal((await models.upstream('deepseek-official')).baseUrl, 'https://proxy.example/anthropic', rest)
+  }
 })
 
 test('credentials are looked up for each request, and only for shared providers', async () => {
   const { ctx, models } = sharing()
+  await assert.rejects(models.upstream('empty'), { code: 'dshRemote/provider' })
   assert.deepEqual(await models.upstream('proxy'), { baseUrl: 'http://127.0.0.1:10100/v1', headers: [['Authorization', `Bearer ${TOKEN}`]] })
   ctx.credentials.resolve = async () => ({ value: 'rotated' })
   assert.equal((await models.upstream('cloud')).key, 'rotated')
-  await assert.rejects(models.upstream('signed-in'), { code: 'dshRemote/provider' })
+  // Hugging Face calls its key a token. An AWS profile is no key.
+  const native = env => { ctx.llm.listConfigurableProviders = () => [{ provider: 'empty', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'empty'], nativeAuth: { env }, defaultBaseURL: 'https://y.example' }] }
+  native(['HF_TOKEN'])
+  assert.equal((await models.upstream('empty')).key, 'rotated')
+  native(['AWS_PROFILE'])
+  await assert.rejects(models.upstream('empty'), { code: 'dshRemote/provider' })
+  assert.deepEqual(await models.upstream('signed-in'), { baseUrl: 'http://here/signed-in', key: 'own', headers: [] }, 'this computer makes the call itself')
+})
+
+test('a device gets a provider that works only here, without its settings', async () => {
+  const { ctx, models, told, sent } = sharing(['mini'])
+  ctx.llm.listProviders = () => ['signed-in', 'of a plugin', 'elsewhere'].map(id => ({ id, name: id }))
+  const entries = ctx.llm.listConfigurableProviders()
+  // DSH knows where it is, and does not tell.
+  ctx.llm.listConfigurableProviders = () => [...entries, { provider: 'elsewhere', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'elsewhere'], baseURLEnv: ['PLACE'] }]
+  ctx.content['llm-pi-ai'].providers.elsewhere = { apiKeyEnv: 'CLOUD_KEY' }
+  ctx.llm.listModels = async provider => [{ provider, id: 'inner' }]
+  ctx.llm.resolveModelInfo = async (provider, id) => ({ provider, id, name: 'Inner', reasoning: { efforts: [{ id: 'low', name: 'Low' }] } })
+  await sent()
+  const retryPolicy = { mode: 'normal', maxRetries: 5, retryableCodes: ['SERVER'], backoff: { initialDelayMs: 1, maxDelayMs: 2, jitterRatio: 0 } }
+  const inner = { id: 'inner', name: 'Inner', reasoning: { efforts: [{ id: 'low', name: 'Low' }] } }
+  for (const device of ['studio', 'mini']) {
+    assert.deepEqual(told.get(device), ['signed-in', 'of a plugin', 'elsewhere'].map(id => (
+      { id, adapter: 'hosted', route: 'parent', profile: { name: id, models: [inner], retryPolicy } })))
+  }
+  assert.deepEqual(models.providers.map(({ shared, hosted }) => [shared, hosted]), [[true, true], [true, true], [true, true]])
+})
+
+test('a provider that does not list its models does not keep the others from the devices', async (t) => {
+  const { ctx, told, models } = sharing()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)) }
+  /** @type {(models: any[]) => void} */
+  let answer = () => {}
+  ctx.llm.listModels = provider => provider === 'signed-in' ? new Promise((resolve) => { answer = resolve }) : Promise.resolve([])
+  ctx.llm.resolveModelInfo = async (provider, id) => ({ provider, id, name: id })
+  models.start()
+  t.mock.timers.tick(300)
+  await settle()
+  assert.equal(told.size, 0)
+  t.mock.timers.tick(10_000)
+  await settle()
+  assert.deepEqual(told.get('studio').map(({ id }) => id), ['proxy', 'cloud'])
+  answer([{ id: 'late' }])
+  await settle()
+  ctx.llm.listModels = async provider => provider === 'signed-in' ? [{ id: 'late' }] : []
+  t.mock.timers.tick(300)
+  await settle()
+  assert.deepEqual(told.get('studio').map(({ id }) => id), ['proxy', 'cloud', 'signed-in'])
+})
+
+test('what has no model of its own on a device follows the choice made here', async () => {
+  const { ctx, choices, sent } = sharing()
+  const [here, there] = [{ provider: 'proxy', model: 'm1' }, { provider: 'of a plugin', model: 'x' }]
+  ctx.chosen = { ...here, reasoningEffort: 'high' }
+  Object.assign(ctx.content, {
+    'agent-team': { defaultEnabled: true, maxTasks: 5 },
+    'auxiliary-model': { model: here, reasoningEffort: 'low', candidates: [there] },
+    'auxiliary-model-session-title': { model: 'auxiliary' },
+    'subagent-model-selection-settings': { enabled: true, allowedModels: [there, here], defaultModel: here },
+    secrets: { key: KEY },
+  })
+  const told = async () => { await sent(); return JSON.parse(JSON.stringify(choices.get('studio'))) }
+  assert.deepEqual(await told(), {
+    'agent-default-model': { ...here, reasoningEffort: 'high' },
+    'agent-team': { defaultEnabled: true },
+    'auxiliary-model': { model: here, reasoningEffort: 'low', candidates: [there] },
+    'auxiliary-model-session-title': { model: 'auxiliary' },
+    'subagent-model-selection-settings': { enabled: true, allowedModels: [here], defaultModel: here },
+  })
+
+  // A device cannot use these. DSH would report an error, or ask somebody the user did not choose.
+  ctx.chosen = there
+  Object.assign(ctx.content, {
+    'auxiliary-model': { model: there, reasoningEffort: 'low' },
+    'auxiliary-model-session-title': { model: there, reasoningEffort: 'low' },
+    'subagent-model-selection-settings': { enabled: true, allowedModels: [there], defaultModel: there },
+  })
+  assert.deepEqual(await told(), {
+    'agent-default-model': here,
+    'agent-team': { defaultEnabled: true },
+    'auxiliary-model': { model: 'automatic', candidates: [] },
+    'auxiliary-model-session-title': { model: 'primary' },
+    'subagent-model-selection-settings': { enabled: false, allowedModels: [] },
+  })
 })
 
 test('a device hears about providers again only when something changed', async () => {
@@ -113,7 +207,7 @@ test('a new session gets the model chosen here, or one its device can use', asyn
     await models.choose(devices[0], sessionId, signal)
     assert.deepEqual(told.get('studio'), { sessionId, provider: 'proxy', model: 'm1' })
   }
-  assert.deepEqual(notices, ['studio cannot use signed-in, which works only on this Mac. New sessions there start with m1 of proxy.'], 'said once')
+  assert.deepEqual(notices, ['studio cannot use signed-in now. New sessions there start with m1 of proxy.'], 'said once')
 })
 
 test('a device that did not take over the providers is told again', async (t) => {

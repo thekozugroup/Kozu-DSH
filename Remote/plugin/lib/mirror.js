@@ -9,7 +9,7 @@
 import { LinkLost, remoteError } from './failure.js'
 import { asQuestion, isControl, isObject, isReadState, isSessionEvent, isSummary, isText, isWorkspaces } from './shapes.js'
 import { pause } from './time.js'
-import { applied } from './workspaces.js'
+import { applied, idsOf, NONE } from './workspaces.js'
 
 const EMPTY = Object.freeze({ args: Object.freeze({}) })
 const RETRY_MS = [250, 1000, 3000, 10_000]
@@ -17,9 +17,10 @@ const RELIST_MS = 1500
 const SAVE_MS = 1000
 
 /**
- * @typedef {{ sessionId: string, running: boolean, agentAvailable: boolean, blank: boolean, updatedAt: number, projections?: { kind: 'cached' | 'sequenced', asOfSeq: number, values: Record<string, unknown> } }} Summary
- * @typedef {{ workspaceId: string, path: string, title: string, sessionIds: string[] }} Workspace
- * @typedef {{ items: Workspace[], archivedSessionIds: string[], pinnedSessionIds: string[] }} Workspaces
+ * @typedef {{ sessionId: string, running: boolean, agentAvailable: boolean, blank: boolean, updatedAt: number, cwd?: string, projections?: { kind: 'cached' | 'sequenced', asOfSeq: number, values: Record<string, unknown> } }} Summary
+ * @typedef {{ workspaceId: string, defaultEnvironmentId: string, path: string, title: string, sessionIds: string[] }} Workspace
+ * @typedef {{ environmentId: string, resources: { path: string }[] }} Environment - the folders of a workspace, the main one first.
+ * @typedef {{ items: Workspace[], environments?: Environment[], archivedSessionIds: string[], pinnedSessionIds: string[] }} Workspaces
  * @typedef {{ asOfSeq: number, values: Record<string, unknown> }} Projection
  * @typedef {{ sessionId: string }} ReadState
  * @typedef {{ type: string, [key: string]: any }} Frame
@@ -42,7 +43,7 @@ export class Mirror {
   /** @type {Map<string, Summary>} */
   sessions = new Map()
   /** @type {Workspaces} */
-  workspaces = { items: [], archivedSessionIds: [], pinnedSessionIds: [] }
+  workspaces = NONE
   /** @type {Map<string, Projection>} */
   projections = new Map()
   /** @type {Map<string, ReadState>} */
@@ -124,7 +125,7 @@ export class Mirror {
     this.store.remove(this.device.id)
     const ids = [...this.sessions.keys()]
     this.sessions.clear()
-    this.workspaces = { items: [], archivedSessionIds: [], pinnedSessionIds: [] }
+    this.workspaces = NONE
     this.ids.clear()
     this.tasks.clear()
     this.sink.workspaces()
@@ -356,11 +357,11 @@ export class Mirror {
   /** @param {Workspaces} next */
   #setWorkspaces(next) {
     if (!isWorkspaces(next)) throw unknownShape()
-    this.workspaces = next
-    for (const item of next.items) {
-      this.ids.add(item.workspaceId)
-      for (const id of item.sessionIds) this.ids.add(id)
-    }
+    // Without the environments: a project on a device has one folder, and its
+    // others could only be chosen among the folders of this computer.
+    const { items, archivedSessionIds, pinnedSessionIds } = next
+    this.workspaces = { items, archivedSessionIds, pinnedSessionIds }
+    for (const id of idsOf(this.workspaces)) this.ids.add(id)
     this.#scheduleSave()
   }
 

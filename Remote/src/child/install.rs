@@ -11,11 +11,11 @@ use sha2::{Digest, Sha256};
 
 use crate::child::layout::Layout;
 use crate::child::outside;
+use crate::dsh::runtime::DSH_VERSION;
 use crate::paths::{HOME_ENV, home, private_dir, remove_tree, write_atomic, write_private};
 use crate::say::say;
 
-/// The DSH this version was made for.
-pub const DSH_VERSION: &str = "0.3.0-rc.5";
+/// What the DSH of this version runs on.
 const NODE_VERSION: &str = "24.22.3";
 /// SHA-256 of nodejs.org's archives of that version.
 const NODE_ARCHIVES: [(&str, &str, &str, &str); 4] = [

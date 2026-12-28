@@ -29,7 +29,7 @@ test('two devices and two Parents do not mix', async () => {
 
   await desk.pair(day.studio)
   await until('what is shared', async () => (await desk.state()).providers.length > 0)
-  assert.deepEqual((await desk.state()).providers, [{ name: 'Mock', shared: true, local: true }])
+  assert.deepEqual((await desk.state()).providers, [{ name: 'Mock', shared: true, hosted: false, local: true }])
   const own = await Thread.create(desk.dsh, day.solar)
   assert.match(await own.say('Which model?'), /^mock-large heard/)
   own.close()

@@ -111,6 +111,9 @@ pub enum Adapter {
     General,
     /// The one for DeepSeek's own API.
     Deepseek,
+    /// None that could run here. The provider works only inside DSH on the
+    /// Parent, so whole model calls go there, see `child/hosted.mjs`.
+    Hosted,
 }
 
 /// One AI provider as a Parent hands it to a Child.
@@ -134,11 +137,15 @@ pub struct Provider {
     pub profile: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The providers a Parent offers its Children.
+/// The providers a Parent offers its Children, and what is chosen there.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Models {
     pub providers: Vec<Provider>,
+    /// The person's choice of models where no thread has its own, such as for
+    /// titles and subagents: the configuration of DSH's rows, by their id.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub choices: serde_json::Map<String, serde_json::Value>,
 }
 
 /// What a person wrote down on the main computer for every agent.
