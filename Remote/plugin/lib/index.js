@@ -11,6 +11,7 @@ import { APP_IDENTITY } from '@deepseek-ai/dsh-llm'
 import { failed, remoteError } from './failure.js'
 import { Federation } from './federation.js'
 import { federate, incompatibility } from './gateway.js'
+import { Hosted } from './hosted.js'
 import { Hub } from './hub.js'
 import { Models } from './models.js'
 import { serveFiles } from './routes.js'
@@ -20,7 +21,7 @@ import { pause } from './time.js'
 
 export const name = 'dsh-remote'
 export const inject = [
-  'agentDefaultModel', 'configEditor', 'connection', 'connection.authentication', 'credentials', 'llm', 'settings',
+  'agentDefaultModel', 'configEditor', 'connection', 'connection:authentication', 'credentials', 'llm', 'settings',
   'typertGateway', 'webServer',
 ]
 
@@ -114,7 +115,7 @@ export function apply(ctx) {
   const rules = new Rules(log)
   /** @type {Models} */
   const models = new Models({
-    ctx, log,
+    ctx, log, hosted: new Hosted({ ctx, log }),
     notice: (text) => { federation.notice(text) },
     devices: () => hub.devices.values(),
     trusted: id => choices[id]?.trusted === true,
@@ -127,6 +128,7 @@ export function apply(ctx) {
     changed: () => { announce() },
   })
   federation.created = (device, sessionId, signal) => models.choose(device, sessionId, signal)
+  federation.preset = () => ctx.get('agentPresets')?.defaultId
   federation.chosen = (selection) => { models.chosen(selection) }
 
   // ---- What the UI shows ----

@@ -14,12 +14,12 @@ use tokio::net::TcpSocket;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use crate::child::install::{self, DSH_VERSION, Service, command_name};
+use crate::child::install::{self, Service, command_name};
 use crate::child::layout::{Layout, Tools};
 use crate::child::projects::{Projects, check_root, default_root};
 use crate::child::{outside, service, supplies};
 use crate::config::{self, Config, PAIRING_LIFETIME, TrustedParent};
-use crate::dsh::runtime::{NotInstalled, Runtime, login_environment, own_environment};
+use crate::dsh::runtime::{DSH_VERSION, NotInstalled, Runtime, login_environment, own_environment};
 use crate::hub;
 use crate::hub::device::{ask, dial};
 use crate::identity::{Identity, is_own};
@@ -361,7 +361,10 @@ fn find_or_install_dsh(config: &Config, layout: &Layout, yes: bool, ready: impl 
         }
         Err(error) if config.dsh.is_some() => return Err(error),
         Err(error) if error.is::<NotInstalled>() => say!("DeepSeek Harness is not on this device."),
-        Err(error) => say!("The DeepSeek Harness on this device does not work: {error:#}"),
+        Err(error) => {
+            say!("The DeepSeek Harness on this device cannot be used: {error:#}.");
+            say!("Update or repair it and run this command again, or let dsh-remote get one of its own.");
+        }
     }
     confirm_download(yes)?;
     // Threads go on with the earlier one until the new one is complete.

@@ -51,9 +51,12 @@ async function serving({ kind = 'owner' } = {}) {
       return { status: known ? 302 : 404, headers: [['location', known ? '?path=a&v=1' : 'https://evil.example/'], ['set-cookie', 'x=1']], body: (async function* () { yield Buffer.from('ok'); left-- })() }
     },
   }
+  const notices = []
   const federation = {
+    elsewhere: (_device, asked) => { notices.push(asked); return new Error('This is on Studio. Open it there') },
     requested: async (url, has) => {
       asked.push('requested')
+      if (url.searchParams.get('sessionId') === 'there') return device
       return has !== undefined && await has(device, url.searchParams.get('path'), new AbortController().signal) ? device : undefined
     },
   }
@@ -62,11 +65,11 @@ async function serving({ kind = 'owner' } = {}) {
     void handlers['connection/request'](request, response, async () => { response.end('local') })
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
-  const get = async (path) => {
-    const [response] = await once(httpRequest({ port: server.address().port, path }).end(), 'response')
+  const get = async (path, method = 'GET') => {
+    const [response] = await once(httpRequest({ port: server.address().port, path, method }).end(), 'response')
     return { status: response.statusCode, headers: response.headers, body: await text(response) }
   }
-  return { asked, get, open: () => left, close: () => { server.close() } }
+  return { asked, notices, get, open: () => left, close: () => { server.close() } }
 }
 
 test('a picture that only a device has comes from there', async () => {
@@ -80,6 +83,20 @@ test('a picture that only a device has comes from there', async () => {
     'requested', 'HEAD /api/file?path=%2Fscratch%2Fb.png',
   ])
   assert.equal(open(), 0, 'every answer was read to its end')
+  close()
+})
+
+test('only a click on a file of a device says that it is elsewhere', async () => {
+  const { notices, get, close } = await serving()
+  // DSH looks for the apps for every file it shows.
+  for (const path of ['/api/present.open', '/api/changes.open']) {
+    const { status, body } = await get(`${path}?sessionId=there`)
+    assert.deepEqual([status, body], [409, 'This is on Studio. Open it there'])
+  }
+  assert.deepEqual(notices, [false, false])
+  await get('/api/present.open?sessionId=there', 'POST')
+  assert.deepEqual(notices, [false, false, true])
+  assert.equal((await get('/api/present.open?sessionId=here')).body, 'local')
   close()
 })
 

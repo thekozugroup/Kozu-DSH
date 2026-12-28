@@ -38,7 +38,7 @@ pub fn check(endpoint: &str, payload: &RawValue) -> Result<()> {
             }
             Ok(())
         }
-        "workspace/create" | "workspace/initializeDefault" => {
+        "workspace/create" | "workspace/initializeDefault" | "workspace/updateEnvironment" => {
             bail!(Failure::new("dshRemote/needs-project", "Create projects on this device with New Project"))
         }
         _ if endpoint.starts_with("directoryPicker/") => {
@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn projects_come_only_from_this_program() {
-        for endpoint in ["workspace/create", "workspace/initializeDefault", "directoryPicker/pick"] {
+        for endpoint in ["workspace/create", "workspace/initializeDefault", "workspace/updateEnvironment", "directoryPicker/pick"] {
             assert!(!allowed(endpoint, "{}"), "{endpoint}");
         }
         for endpoint in ["workspace/rename", "session/prompt"] {

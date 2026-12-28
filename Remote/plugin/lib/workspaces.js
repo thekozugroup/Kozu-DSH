@@ -9,6 +9,9 @@ import { interleave, moveBefore } from './order.js'
 
 const HERE = ''
 
+/** @type {Workspaces} */
+export const NONE = Object.freeze({ items: [], archivedSessionIds: [], pinnedSessionIds: [] })
+
 /**
  * @typedef {import('./feed.js').Feed<any>} Feed
  * @typedef {import('./mirror.js').Mirror} Mirror
@@ -62,6 +65,7 @@ export class WorkspaceList {
     /** @param {(workspaces: Workspaces) => any[]} pick */
     const lists = pick => new Map([...all].map(([owner, state]) => [owner, pick(state)]))
     return {
+      ...local,
       items: interleave(this.order.workspaces, lists(state => state.items), item => item.workspaceId),
       archivedSessionIds: [...lists(state => state.archivedSessionIds).values()].flat(),
       pinnedSessionIds: interleave(this.order.pins, lists(state => state.pinnedSessionIds), id => id),
@@ -87,7 +91,8 @@ export class WorkspaceList {
   #theirs({ workspaces: { items, archivedSessionIds, pinnedSessionIds } }) {
     const others = (/** @type {string[]} */ ids) => ids.filter(id => !this.isOurs(id))
     return {
-      items: items.filter(item => !this.isOurs(item.workspaceId)).map(item => ({ ...item, sessionIds: others(item.sessionIds) })),
+      items: items.filter(item => !this.isOurs(item.workspaceId) && !this.isOurs(item.defaultEnvironmentId))
+        .map(item => ({ ...item, sessionIds: others(item.sessionIds) })),
       archivedSessionIds: others(archivedSessionIds),
       pinnedSessionIds: others(pinnedSessionIds),
     }
@@ -106,10 +111,9 @@ export class WorkspaceList {
     this.#followers.add(follower)
     feed.push({ type: 'baseline', value })
     return {
-      /** @param {Frame} frame - a change on this Host. */
-      apply: (frame) => {
-        follower.local = applied(follower.local, frame)
-        this.local = follower.local
+      /** @param {Workspaces} next - this Host's own, after a change. */
+      update: (next) => {
+        this.local = follower.local = next
         this.#publishTo(follower)
       },
       leave: () => { this.#followers.delete(follower) },
@@ -187,6 +191,25 @@ export function withoutDevice(title, device) {
 }
 
 /**
+ * The ids of everything a list names.
+ * @param {Workspaces} state
+ */
+export function idsOf({ items, environments = [], archivedSessionIds, pinnedSessionIds }) {
+  return [
+    ...items.flatMap(item => [item.workspaceId, ...item.sessionIds]), ...environments.map(({ environmentId }) => environmentId),
+    ...archivedSessionIds, ...pinnedSessionIds,
+  ]
+}
+
+/**
+ * Every folder that workspaces work in.
+ * @param {Workspaces} state
+ */
+export function foldersOf({ items, environments = [] }) {
+  return [...items.map(item => item.path), ...environments.flatMap(({ resources }) => resources.map(resource => resource.path))]
+}
+
+/**
  * Apply one change of a workspace stream.
  * @param {Workspaces} state
  * @param {Frame} frame
@@ -208,6 +231,14 @@ export function applied(state, frame) {
       const at = new Map(frame.workspaceIds.map((/** @type {string} */ id, /** @type {number} */ index) => [id, index]))
       const end = frame.workspaceIds.length
       return { ...state, items: [...state.items].sort((a, b) => (at.get(a.workspaceId) ?? end) - (at.get(b.workspaceId) ?? end)) }
+    }
+    case 'environment':
+    case 'environmentRemoved': {
+      const { environments, ...rest } = state
+      if (environments === undefined) return state
+      const { environmentId } = frame.environment ?? frame
+      const others = environments.filter(known => known.environmentId !== environmentId)
+      return { ...rest, environments: frame.type === 'environment' ? [...others, frame.environment] : others }
     }
     case 'archived': return { ...state, archivedSessionIds: frame.archivedSessionIds }
     case 'pinned': return { ...state, pinnedSessionIds: frame.pinnedSessionIds }

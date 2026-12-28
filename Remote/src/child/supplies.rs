@@ -103,6 +103,11 @@ impl Supplies {
         self.unsaved |= self.list.len() != before;
     }
 
+    /// What the Parent with the newest change chose.
+    pub fn choices(&self) -> serde_json::Map<String, Value> {
+        self.list.last().map(|supply| supply.models.choices.clone()).unwrap_or_default()
+    }
+
     /// The providers of all Parents. The newest description of each one counts.
     /// Another Parent joins in if it means the same service, and may add models.
     pub fn offers(&self) -> Vec<Offer> {
@@ -194,6 +199,20 @@ mod tests {
         assert_eq!(names(&offers[0]), ["b", "c", "a"]);
         assert_eq!(offers[0].sources.iter().map(|source| source.parent).collect::<Vec<_>>(), [laptop, desktop]);
         assert_eq!(offers[1].sources.len(), 1);
+    }
+
+    #[test]
+    fn the_newest_choice_counts() {
+        let (desktop, laptop) = (key(), key());
+        let mut supplies = Supplies::default();
+        assert!(supplies.choices().is_empty());
+        let choose = |model: &str| serde_json::from_value(json!({ "providers": [], "choices": { "agent-default-model": { "model": model } } })).unwrap();
+        supplies.set_models(desktop, choose("a"));
+        supplies.set_models(laptop, choose("b"));
+        supplies.set_models(desktop, choose("a"));
+        assert_eq!(supplies.choices()["agent-default-model"]["model"], "b");
+        supplies.set_models(desktop, choose("c"));
+        assert_eq!(supplies.choices()["agent-default-model"]["model"], "c");
     }
 
     #[test]

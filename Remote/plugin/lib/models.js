@@ -6,6 +6,9 @@
  * not its key: every request comes back here, and only then address and key are
  * added. The user can decide that a device should keep working without this
  * computer. Only such a device gets the keys as well.
+ *
+ * Some providers have neither, such as those the user signed in to. They work
+ * only inside this Host, so it makes the calls of a device itself, see hosted.js.
  */
 import { remoteError } from './failure.js'
 import { pause } from './time.js'
@@ -29,6 +32,8 @@ export const SCATTERED = new Map(/** @type {[string, { address?: string, others:
   ['openrouter', { others: [['/v1/messages', 'https://openrouter.ai/api']] }],
 ]))
 const ACCOUNT = 'deepseek-account'
+/** The choice of models for helpers, in DSH's configuration: one for all of them, and one for each. */
+const AUXILIARY = ['auxiliary-model', 'auxiliary-model-session-title']
 /** Settings that say where a provider is and what lets one in. */
 const PRIVATE = new Set(['apiKeyEnv', 'baseURL', 'headers'])
 /** Everything that can change a provider, its models or its key. */
@@ -40,6 +45,8 @@ const SETTLE_MS = 300
 const SEND_MS = 20_000
 /** After a device did not take over the providers. */
 const AGAIN_MS = 10_000
+/** How long devices wait for the list of models of one provider. */
+const LISTING_MS = 10_000
 /** How long a provider that is not there may still be loading. */
 const LOADING_MS = 10_000
 /** A device needs about two seconds to take over a new provider. */
@@ -49,7 +56,7 @@ const PATIENCE_MS = 8000
  * @typedef {import('./hub.js').RemoteDevice} RemoteDevice
  * @typedef {import('./hub.js').Upstream} Upstream
  * @typedef {{ provider: string, model: string, reasoningEffort?: string }} Selection
- * @typedef {{ id: string, adapter: string, entry: any, profile: Record<string, any>, upstream: Upstream }} Provider
+ * @typedef {{ id: string, name: string, adapter: string, profile: Record<string, any>, upstream?: Upstream }} Provider
  */
 
 export class Models {
@@ -62,14 +69,21 @@ export class Models {
   /** @type {NodeJS.Timeout | undefined} */
   #again
   #started = false
+  /** The models of the providers that devices cannot ask themselves. @type {Map<string, any[]>} */
+  #lists = new Map()
   /** Devices whose user knows that they cannot use the model chosen here. @type {Set<string>} */
   #told = new Set()
-  /** What the UI says about the providers of this Host. @type {{ name: string, shared: boolean, local: boolean }[]} */
+  /**
+   * What the UI says about the providers of this Host: whether devices can use
+   * one, whether that takes this Host, and whether it runs on this computer.
+   * @type {{ name: string, shared: boolean, hosted: boolean, local: boolean }[]}
+   */
   providers = []
 
   /**
    * @param {object} options
    * @param {any} options.ctx - the DSH services `llm`, `settings`, `configEditor`, `credentials` and `agentDefaultModel`.
+   * @param {import('./hosted.js').Hosted} options.hosted - makes the calls that only this Host can make.
    * @param {() => Iterable<RemoteDevice>} options.devices
    * @param {(deviceId: string) => boolean} options.trusted - whether the user lets this device keep the keys.
    * @param {(deviceId: string, keys: 'sent' | 'stored' | undefined) => void} options.holding - whether the keys are on a device: maybe, for sure, or not.
@@ -77,8 +91,9 @@ export class Models {
    * @param {(text: string) => void} options.notice - tells the person.
    * @param {() => void} options.changed - `providers` is new.
    */
-  constructor({ ctx, devices, trusted, holding, log, notice, changed }) {
+  constructor({ ctx, hosted, devices, trusted, holding, log, notice, changed }) {
     this.ctx = ctx
+    this.hosted = hosted
     this.devices = devices
     this.trusted = trusted
     this.holding = holding
@@ -127,6 +142,7 @@ export class Models {
     this.#started = false
     clearTimeout(this.#soon)
     clearTimeout(this.#again)
+    this.hosted.stop()
   }
 
   /**
@@ -138,7 +154,7 @@ export class Models {
     const patience = AbortSignal.timeout(LOADING_MS)
     for (;;) {
       const found = (await this.#collect()).find(provider => provider.id === id)
-      if (found !== undefined) return found.upstream
+      if (found !== undefined) return found.upstream ?? this.hosted.upstream(id)
       // This ends the session that asks. One that waited for this Host to start
       // asks at once, maybe before the provider is loaded.
       const isLoaded = this.ctx.llm.listProviders().some((/** @type {{ id: string }} */ provider) => provider.id === id)
@@ -164,7 +180,7 @@ export class Models {
         const about = JSON.stringify([device.id, wanted.provider])
         if (selection !== wanted && !this.#told.has(about)) {
           this.#told.add(about)
-          this.notice(`${device.info.name} cannot use ${this.#nameOf(wanted.provider)}, which works only on this Mac. New sessions there start with ${selection.model} of ${this.#nameOf(selection.provider)}.`)
+          this.notice(`${device.info.name} cannot use ${this.#nameOf(wanted.provider)} now. New sessions there start with ${selection.model} of ${this.#nameOf(selection.provider)}.`)
         }
         return
       }
@@ -182,16 +198,17 @@ export class Models {
 
   /**
    * The model this Host gives a new session, or one a device can use as well
-   * if its provider cannot be shared.
+   * if its provider does not work there.
    * @param {Selection} wanted
    * @returns {Promise<Selection>}
    */
   async #selection(wanted) {
-    const shared = (await this.#collect()).map(provider => provider.id)
-    if (shared.includes(wanted.provider)) return wanted
-    for (const provider of shared) {
-      const [first] = await this.ctx.llm.listModels(provider)
-      if (first !== undefined) return { provider, model: first.id }
+    const providers = await this.#collect()
+    const chosen = providers.find(provider => provider.id === wanted.provider)
+    if (chosen !== undefined && await this.#isUsable(chosen)) return wanted
+    for (const provider of providers) {
+      const [first] = await this.#isUsable(provider) ? await this.ctx.llm.listModels(provider.id) : []
+      if (first !== undefined) return { provider: provider.id, model: first.id }
     }
     throw new Error('no AI provider of this computer works on other devices')
   }
@@ -206,19 +223,25 @@ export class Models {
   }
 
   async #send() {
-    const providers = await this.#collect()
-    const known = new Map(this.ctx.llm.listConfigurableProviders().map((/** @type {any} */ entry) => [entry.provider, entry]))
-    this.providers = (await Promise.all(this.ctx.llm.listProviders().map(async (/** @type {{ id: string, name: string }} */ { id, name }) => {
-      const shared = providers.find(provider => provider.id === id)
-      if (shared !== undefined) return [{ name, shared: true, local: onThisComputer(shared.upstream.baseUrl) }]
-      return await this.#staysHere(id, known.get(id)) ? [{ name, shared: false, local: false }] : []
-    }))).flat()
+    const found = await this.#collect()
+    await Promise.all(found.filter(provider => provider.adapter !== 'general').map(async (provider) => {
+      await this.#listed(provider)
+      const models = this.#lists.get(provider.id)
+      if (models !== undefined) provider.profile = { ...provider.profile, models }
+    }))
+    const providers = found.filter(provider => provider.upstream !== undefined || this.#lists.has(provider.id))
+    const choices = await this.#choices(new Set(providers.map(provider => provider.id)))
+    this.providers = found.map(provider => ({
+      name: provider.name,
+      shared: providers.includes(provider),
+      hosted: provider.upstream === undefined,
+      local: provider.upstream !== undefined && onThisComputer(provider.upstream.baseUrl),
+    }))
     this.changed()
-    await Promise.all(providers.filter(provider => provider.adapter === 'deepseek').map(provider => this.#listed(provider)))
     await Promise.all([...this.devices()].map(async (device) => {
       if (!device.linked) return
       const trusted = this.trusted(device.id)
-      const models = { providers: providers.map(provider => described(provider, trusted)) }
+      const models = { providers: providers.map(provider => described(provider, trusted)), choices }
       const text = JSON.stringify(models)
       if (this.#sent.get(device.id) === text) return
       try {
@@ -238,52 +261,119 @@ export class Models {
   }
 
   /**
-   * DeepSeek's own list of models is read from its address, which a device does
-   * not have. So it gets the models this Host found.
+   * What the user chose here for everything that has no model of its own:
+   * tasks that start on a device by themselves, subagents, titles. The user
+   * also decides about teamwork where they choose a model.
+   * @param {Set<string>} shared - the providers that devices get.
+   * @returns {Promise<Record<string, object>>} parts of DSH's configuration, by their id.
+   */
+  async #choices(shared) {
+    const sections = this.#sections()
+    const has = (/** @type {any} */ model) => shared.has(model?.provider)
+    /** @type {Record<string, object>} */
+    const choices = {}
+    const wanted = await this.#selection(this.ctx.agentDefaultModel.currentSelection()).catch(() => undefined)
+    if (wanted !== undefined) choices['agent-default-model'] = wanted
+    const teamwork = sections.get('agent-team')
+    if (teamwork !== undefined) choices['agent-team'] = { defaultEnabled: teamwork.defaultEnabled === true }
+    for (const id of AUXILIARY) {
+      const { model, reasoningEffort, candidates } = sections.get(id) ?? {}
+      if (typeof model !== 'object' || has(model)) choices[id] = { model, reasoningEffort, candidates }
+      // Without the chosen one, that of the session. The user did not agree to any other.
+      else choices[id] = id === 'auxiliary-model' ? { model: 'automatic', candidates: [] } : { model: 'primary' }
+    }
+    const { enabled, allowedModels = [], defaultModel } = sections.get('subagent-model-selection-settings') ?? {}
+    const allowed = allowedModels.filter(has)
+    choices['subagent-model-selection-settings'] = {
+      enabled: enabled === true && allowed.length > 0, allowedModels: allowed, ...(has(defaultModel) ? { defaultModel } : {}),
+    }
+    return choices
+  }
+
+  /** @returns {Map<string, any>} DSH's configuration, by the ids of its parts. */
+  #sections() {
+    return new Map(this.ctx.settings.describe().map((/** @type {any} */ section) => [section.ns, section.value]))
+  }
+
+  /**
+   * Whether a device can choose a model of this provider. It gets those of a
+   * provider that works only here from this Host, if this Host knows them.
+   * @param {Provider} provider
+   */
+  async #isUsable(provider) {
+    if (provider.upstream !== undefined || this.#lists.has(provider.id)) return true
+    await this.#listed(provider)
+    return this.#lists.has(provider.id)
+  }
+
+  /**
+   * List the models of a provider, but do not wait for one that does not answer.
    * @param {Provider} provider
    */
   async #listed(provider) {
+    const patience = new AbortController()
+    await Promise.race([this.#list(provider), pause(LISTING_MS, patience.signal)])
+    patience.abort()
+  }
+
+  /**
+   * DeepSeek's own list of models is read from its address, which a device does
+   * not have, and a provider that works only here has no other list. So devices
+   * get the models this Host found.
+   * @param {Provider} provider
+   */
+  async #list({ id: provider, adapter, profile }) {
     const { llm } = this.ctx
     try {
-      const models = await llm.listModels(provider.id)
-      if (models.length === 0) return
-      provider.profile = { ...provider.profile, models: await Promise.all(models.map(async (/** @type {{ id: string }} */ { id }) => {
-        const { name, description, inputModalities, context, defaultMaxTokens, systemPromptUpdate, toolUpdate } = await llm.resolveModelInfo(provider.id, id)
+      const models = await Promise.all((await llm.listModels(provider)).map(async (/** @type {{ id: string }} */ { id }) => {
+        const { provider: _, ...model } = await llm.resolveModelInfo(provider, id)
+        if (adapter === 'hosted') return model
+        const { name, description, inputModalities, context, defaultMaxTokens, systemPromptUpdate, toolUpdate } = model
         // Written as JSON, so what is undefined stays out.
-        return { id, name, description, inputModalities, contextWindow: context?.contextWindow, maxTokens: defaultMaxTokens, systemPromptUpdate, toolUpdate }
-      })) }
+        return { ...profile.models?.find((/** @type {{ id: string }} */ known) => known.id === id), id, name, description, inputModalities, contextWindow: context?.contextWindow, maxTokens: defaultMaxTokens, systemPromptUpdate, toolUpdate }
+      }))
+      if (models.length === 0 || JSON.stringify(models) === JSON.stringify(this.#lists.get(provider))) return
+      this.#lists.set(provider, models)
+      // Whoever waited for it may have gone on without it.
+      this.refresh()
     } catch (error) {
-      this.log(`cannot list the models of ${provider.id}, so devices use the ones they know: ${error instanceof Error ? error.message : String(error)}`)
+      this.log(`cannot list the models of ${provider}, so devices use the ones they know: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
   /**
-   * Whether a provider works, but only on this computer: the user signed in to
-   * it here, or another plugin serves it from within this Host.
+   * Whether a provider without an address for devices works here: the user
+   * signed in to it, its address depends on more than its settings, or another
+   * plugin serves it from within this Host.
    * @param {string} id
    * @param {any} entry nothing for a provider of another plugin.
+   * @param {Record<string, any>} profile
    */
-  async #staysHere(id, entry) {
+  async #worksHere(id, entry, profile) {
     if (id !== ACCOUNT && entry === undefined) return true
+    if (id !== ACCOUNT && await this.#key(id, entry, profile) !== undefined) return true
     if (id !== ACCOUNT && entry.nativeAuth === undefined) return false
     const record = await this.ctx.credentials.readRecord(id === ACCOUNT ? 'deepseek-account-platform/default' : `llm-pi-ai/${id}`)
     return record !== undefined && record.kind !== 'api-key'
   }
 
-  /** @returns {Promise<Provider[]>} every provider that works here and that a device can repeat, in DSH's order. */
+  /** @returns {Promise<Provider[]>} every provider that works here, in DSH's order. Without an address, only this Host can call it. */
   async #collect() {
-    const { llm, settings, configEditor } = this.ctx
-    const sections = new Map(settings.describe().map((/** @type {any} */ section) => [section.ns, section.value]))
+    const { llm, configEditor } = this.ctx
+    const sections = this.#sections()
     const plugins = new Map(configEditor.entries().map((/** @type {any} */ { options }) => [options.id, options.name]))
     const known = new Map(llm.listConfigurableProviders().map((/** @type {any} */ entry) => [entry.provider, entry]))
     const providers = []
-    for (const { id } of llm.listProviders()) {
+    for (const { id, name } of llm.listProviders()) {
       const entry = known.get(id)
+      if (entry?.error !== undefined) continue
       const adapter = ADAPTERS.get(plugins.get(entry?.settingsNs))
-      if (adapter === undefined || entry.error !== undefined) continue
-      const profile = entry.settingsPath.reduce((/** @type {any} */ value, /** @type {string} */ key) => value?.[key], sections.get(entry.settingsNs)) ?? {}
-      const upstream = await this.#reach(id, adapter, entry, profile)
-      if (upstream !== undefined) providers.push({ id, adapter, entry, profile, upstream })
+      const profile = entry?.settingsPath.reduce((/** @type {any} */ value, /** @type {string} */ key) => value?.[key], sections.get(entry.settingsNs)) ?? {}
+      const upstream = adapter === undefined ? undefined : await this.#reach(id, adapter, entry, profile)
+      if (adapter !== undefined && upstream !== undefined) providers.push({ id, name, adapter, profile, upstream })
+      else if (await this.#worksHere(id, entry, profile)) {
+        providers.push({ id, name, adapter: 'hosted', profile: { name, models: [], retryPolicy: written(llm.providerRetryPolicy(id)) } })
+      }
     }
     return providers
   }
@@ -300,7 +390,8 @@ export class Models {
     // An address in the settings counts for every model.
     const scattered = profile.baseURL ? undefined : SCATTERED.get(id)
     const address = adapter === 'deepseek' ? process.env.DEEPSEEK_BASE_URL || DEEPSEEK_ADDRESS : entry.defaultBaseURL ?? scattered?.address
-    const baseUrl = profile.baseURL || address
+    // DSH adds this version to an address of DeepSeek that lacks it, and so does a device.
+    const baseUrl = adapter === 'deepseek' ? (profile.baseURL || address).replace(/\/+$/, '').replace(/\/v1$/, '') : profile.baseURL || address
     // DSH ignores spaces and line breaks around a key. In a header they are an error.
     const key = (await this.#key(id, entry, profile))?.trim() || undefined
     /** @type {[string, string][]} */
@@ -323,7 +414,7 @@ export class Models {
     if (record !== undefined) return record.kind === 'api-key' ? record.key : undefined
     for (const name of entry.nativeAuth.env) {
       // The others are not keys, or go into a header of their own.
-      const key = name.endsWith('_API_KEY') ? (await credentials.resolve(name))?.value : undefined
+      const key = name.endsWith('_API_KEY') || name === 'HF_TOKEN' ? (await credentials.resolve(name))?.value : undefined
       if (key !== undefined) return key
     }
     return undefined
@@ -349,6 +440,7 @@ function scatteredBelow(root) {
  * @param {boolean} trusted
  */
 function described({ id, adapter, profile, upstream }, trusted) {
+  if (upstream === undefined) return { id, adapter, route: 'parent', profile }
   return {
     id, adapter,
     route: trusted && !isNearby(upstream.baseUrl) ? 'direct' : 'parent',
@@ -356,6 +448,14 @@ function described({ id, adapter, profile, upstream }, trusted) {
     host: new URL(upstream.baseUrl).host,
     profile: Object.fromEntries(Object.entries(profile).filter(([name]) => !PRIVATE.has(name))),
   }
+}
+
+/**
+ * When DSH tries a failed call again, as its settings have it.
+ * @param {any} policy
+ */
+function written({ mode, maxRetries, retryableCodes, initialDelayMs, maxDelayMs, jitterRatio }) {
+  return { mode, ...(mode === 'normal' ? { maxRetries, retryableCodes } : {}), backoff: { initialDelayMs, maxDelayMs, jitterRatio } }
 }
 
 /** @param {unknown} address */

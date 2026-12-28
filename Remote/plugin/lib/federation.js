@@ -17,9 +17,9 @@ import { Feed } from './feed.js'
 import { isHere } from './here.js'
 import { Mirror } from './mirror.js'
 import { Questions } from './questions.js'
-import { isEntries, isObject, isSchedulePage, isSearchPage, isText } from './shapes.js'
+import { isEntries, isObject, isSchedulePage, isSearchFrame, isText, isWorkspace } from './shapes.js'
 import { pause } from './time.js'
-import { withoutDevice, WorkspaceList } from './workspaces.js'
+import { applied, foldersOf, idsOf, NONE, withoutDevice, WorkspaceList } from './workspaces.js'
 
 const EVENTS = '$events'
 const EVENTS_RESULT = '$events/result'
@@ -34,18 +34,22 @@ const TASKS = new Map([
 ])
 /** Stands in for the path of a project on a device, see lib/client.js. */
 const THERE = 'dsh-remote:'
-const SEARCH_LIMIT = 20
 /** A device that is slower than this is left out of an answer about all of them. */
 const PATIENCE_MS = 4000
 /** The end of a stream can arrive before the news that its device left. */
 const SETTLE_MS = 1000
+const NO_PRESET = new Set(['agent-preset/not-found', 'agent-preset/invalid'])
 
 /** Streams a device cannot pick up again after a break. */
 const BOUND = new Set(['terminal/attach', 'terminal/retain', 'toolResults/watch'])
 /** Streams the UI does not open again by itself, but whose start it understands at any time. */
 const RESUMED = new Set(['workspaceFiles/changes'])
-/** Lists of what runs on a device's own screen, which nobody sees here. */
-const SCREEN = new Set(['appCast/events', 'cuaAccess/sessionApps'])
+/**
+ * Streams about what a device does not have, and what they say at first: what
+ * runs on a screen, which nobody sees there, and what a plugin of this Host found.
+ * @type {Map<string, unknown[]>}
+ */
+const SILENT = new Map([['appCast/events', [[]]], ['cuaAccess/sessionApps', [[]]], ['forgePanel/follow', []]])
 /** Calls about code that runs in the window itself. No device may answer one of them, whatever it names. */
 const IN_WINDOW = /^(cordis|dynamicCordisRunner)\//
 /** Calls that act on this computer's screen, with a path that may be elsewhere. */
@@ -83,6 +87,12 @@ export class Federation {
    * @type {(device: Device, sessionId: string, signal: AbortSignal) => Promise<void>}
    */
   created = () => Promise.resolve()
+
+  /**
+   * The agent preset the user wants new sessions to start with, if any.
+   * @type {() => string | undefined}
+   */
+  preset = () => undefined
 
   /**
    * Called when the user chose a model for a session on a device.
@@ -232,12 +242,12 @@ export class Federation {
       switch (endpoint) {
         case EVENTS_RESULT: return this.#questions.answer(payload?.args ?? {}) ? { ok: true } : await local()
         case 'session/list': return this.#sessionList(await local())
-        case 'session/search': return await this.#sessionSearch(local, payload, signal)
         case 'session/create': return await this.#sessionCreate(local, payload, signal)
         case 'session/selectModel': return await this.#sessionModel(local, payload, signal)
         case 'workspace/create': return this.#workspaceThere(payload) ?? await local()
         case 'workspace/insertBefore': return await this.#workspaceMove(local, payload, signal)
         case 'workspace/rename': return await this.#workspaceRename(local, payload, signal)
+        case 'workspace/checkResources': return await this.#workspaceCheck(local, payload, signal)
         case 'workspace/archiveSession':
         case 'workspace/unarchiveSession':
         case 'workspace/archiveAllSessions':
@@ -272,9 +282,11 @@ export class Federation {
     if (!result.ok) return result
     // The UI asks about a session made there, or one of its subagents, before any list has it.
     this.#learn(mirror.ids, [result.value?.sessionId, payload?.args?.request?.address?.childSessionId])
+    if (!endpoint.startsWith('workspace/')) return result
     // It puts the workspace of an answer into its list as it is.
     const workspace = result.value?.workspace
-    if (typeof workspace?.title !== 'string') return result
+    if (workspace === undefined) return result
+    if (!isWorkspace(workspace)) throw unexpected(mirror)
     return { ...result, value: { ...result.value, workspace: this.#workspaces.shown(mirror, workspace) } }
   }
 
@@ -289,27 +301,6 @@ export class Federation {
     }
     items.sort((left, right) => right.updatedAt - left.updatedAt)
     return { ...local, value: { ...local.value, items } }
-  }
-
-  /**
-   * @param {() => Promise<CallResult>} local
-   * @param {Payload} payload
-   * @param {AbortSignal} signal
-   */
-  async #sessionSearch(local, payload, signal) {
-    const [here, ...there] = await Promise.all([local(), ...this.#askAll('session/search', payload, signal)])
-    if (here === undefined || !here.ok) return here ?? local()
-    const pages = [here.value, ...there.flatMap(result => result.ok && isSearchPage(result.value) ? [result.value] : [])]
-    // Take turns, so a device with many hits does not hide the others.
-    const items = []
-    for (let row = 0; items.length < SEARCH_LIMIT && pages.some(page => row < page.items.length); row++) {
-      for (const page of pages) if (row < page.items.length) items.push(page.items[row])
-    }
-    const found = pages.reduce((sum, page) => sum + page.items.length, 0)
-    return { ...here, value: {
-      items: items.slice(0, SEARCH_LIMIT),
-      hasMore: found > SEARCH_LIMIT || pages.some(page => page.hasMore),
-    } }
   }
 
   /**
@@ -332,7 +323,12 @@ export class Federation {
       return made
     }
     const { sessionId, ...rest } = request
-    const made = await this.#forward(target, 'session/create', { args: { request: reused === target ? { ...rest, sessionId } : rest } }, signal)
+    const wanted = reused === target ? { ...rest, sessionId } : rest
+    const ask = (/** @type {object} */ more) => this.#forward(target, 'session/create', { args: { request: { ...more, ...wanted } } }, signal)
+    const preset = this.preset()
+    let made = await ask(preset === undefined ? {} : { agentPreset: preset })
+    // The user may have made it, and then only this Host has it. A device starts with its own default then.
+    if (!made.ok && NO_PRESET.has(made.error.code) && rest.agentPreset === undefined) made = await ask({})
     if (made.ok && !isText(made.value?.sessionId)) throw unexpected(target)
     if (made.ok) {
       // Also one that was blank for days: the user may have chosen another model since.
@@ -404,9 +400,37 @@ export class Federation {
   async #workspaceRename(local, payload, signal) {
     const mirror = this.#owner('workspace/rename', payload)
     if (mirror === undefined) return local()
+    // The dialog does not say why it failed.
+    if (!mirror.device.online) this.notice(away(mirror.device).message)
     const { request } = payload.args
     const title = typeof request.title === 'string' ? withoutDevice(request.title, mirror.device.info.name) : request.title
     return this.#forward(mirror, 'workspace/rename', { args: { request: { ...request, title } } }, signal)
+  }
+
+  /**
+   * Which folders are missing. The UI asks about paths alone, also about those
+   * of a device, which are not here.
+   * @param {() => Promise<CallResult>} local
+   * @param {Payload} payload
+   * @param {AbortSignal} signal
+   */
+  async #workspaceCheck(local, payload, signal) {
+    const here = await local()
+    if (!here.ok) return here
+    /** @type {{ path: string }[]} */
+    const unavailable = here.value.unavailable
+    const owners = await Promise.all(unavailable.map(({ path }) => this.#ownerOfPath(path)))
+    const patience = AbortSignal.any([signal, AbortSignal.timeout(PATIENCE_MS)])
+    /** What its device misses as well. Without an answer nobody knows, so nothing is said. @type {Set<string>} */
+    const missing = new Set()
+    await Promise.all([...new Set(owners)].map(async (mirror) => {
+      const resources = unavailable.filter((_resource, index) => owners[index] === mirror)
+      const result = mirror === undefined
+        ? here : mirror.device.online ? await mirror.device.call('workspace/checkResources', { args: { request: { resources } } }, patience) : undefined
+      const paths = result?.ok === true && Array.isArray(result.value?.unavailable) ? result.value.unavailable.map((/** @type {any} */ resource) => resource?.path) : []
+      for (const { path } of resources) if (paths.includes(path)) missing.add(path)
+    }))
+    return { ...here, value: { ...here.value, unavailable: unavailable.filter(({ path }) => missing.has(path)) } }
   }
 
   /**
@@ -462,11 +486,12 @@ export class Federation {
     const machines = [undefined, ...this.#mirrors.values()]
     /** @type {(machine: Mirror | undefined) => boolean} */
     let has = () => false
-    if (isText(target?.sessionId)) {
-      has = machine => machine === undefined ? this.#here.has(target.sessionId) : this.#ownerOf(target.sessionId) === machine
+    const here = await this.#localWorkspaces()
+    const id = target?.sessionId ?? target?.create?.workspaceId
+    if (isText(id)) {
+      has = machine => machine === undefined ? this.#here.has(id) || idsOf(here).includes(id) : this.#ownerOf(id) === machine
     } else if (isText(target?.create?.cwd)) {
-      const here = await this.#localWorkspaces()
-      has = machine => (machine?.workspaces ?? here).items.some(item => inside(target.create.cwd, item.path))
+      has = machine => foldersOf(machine?.workspaces ?? here).some(folder => inside(target.create.cwd, folder))
     }
     if (!has(mirror) && machines.some(has)) {
       const text = `This scheduled task runs on ${mirror?.device.info.name ?? 'this Mac'} and cannot move to another computer. Create a new one there instead.`
@@ -570,12 +595,14 @@ export class Federation {
     switch (endpoint) {
       case EVENTS: return this.#events(local, signal)
       case 'workspace/follow': return this.#followWorkspaces(local, signal)
+      case 'session/searchStream': return this.#search(local, payload, signal)
       case 'session/control': return this.#followControl(local, signal)
       case 'sessionStatus/follow': return this.#followReads(local, signal)
       default: {
         const mirror = this.#owner(endpoint, payload)
         if (mirror === undefined) return local(signal)
-        if (SCREEN.has(endpoint)) return nothingYet(signal)
+        const known = SILENT.get(endpoint)
+        if (known !== undefined) return silence(known, signal)
         this.#learn(mirror.ids, [payload?.args?.request?.address?.childSessionId])
         return BOUND.has(endpoint)
           ? this.#whileThere(mirror, endpoint, payload, uplink, signal)
@@ -655,16 +682,61 @@ export class Federation {
    * @param {AbortSignal} signal
    */
   async #followWorkspaces(local, signal) {
-    const list = this.#workspaces
     /** @type {ReturnType<WorkspaceList['join']> | undefined} */
     let follower
+    let ours = NONE
     return this.#merged(local, signal, (feed, frame) => {
-      if (follower === undefined) follower = list.join(feed, frame.value)
-      else follower.apply(frame)
-      const { items, archivedSessionIds, pinnedSessionIds } = list.local ?? NONE
-      const ids = [...items.flatMap(item => [item.workspaceId, ...item.sessionIds]), ...archivedSessionIds, ...pinnedSessionIds]
-      for (const id of ids) this.#here.add(id)
+      ours = applied(ours, frame)
+      // Before the list is made, because no device can add one of these to it.
+      for (const id of idsOf(ours)) this.#here.add(id)
+      if (follower === undefined) follower = this.#workspaces.join(feed, ours)
+      else follower.update(ours)
     }, () => { follower?.leave() })
+  }
+
+  /**
+   * What is found here and on every device that is there, as it is found. The
+   * UI takes the last frame, which says how much was searched, only once.
+   * @param {OpenLocal} local
+   * @param {Payload} payload
+   * @param {AbortSignal} signal
+   */
+  async #search(local, payload, signal) {
+    const stop = new AbortController()
+    const lifetime = AbortSignal.any([signal, stop.signal])
+    const patience = AbortSignal.any([lifetime, AbortSignal.timeout(PATIENCE_MS)])
+    /** @type {Feed<any>} */
+    const feed = new Feed()
+    /** @type {any[]} */
+    const ends = []
+    const take = (/** @type {any} */ frame) => {
+      if (frame.type === 'done') ends.push(frame)
+      else if (frame.items.length > 0) feed.push(frame)
+    }
+    const here = await local(lifetime)
+    const searches = [
+      (async () => { for await (const frame of here) take(frame) })(),
+      ...this.#online().map(async (mirror) => {
+        try {
+          for await (const frame of await mirror.device.open('session/searchStream', payload, { signal: patience })) {
+            if (!isSearchFrame(frame)) return
+            // Nothing else is known to the UI, and a device has no say about another one.
+            take(frame.type === 'done' ? frame : { type: 'matches', items: frame.items.filter((/** @type {any} */ item) => this.#ownerOf(item.sessionId) === mirror) })
+          }
+        } catch {
+          // It went away, or has no such search. The others still count.
+        }
+      }),
+    ]
+    Promise.all(searches).then(() => { feed.push(searchEnd(ends)); feed.end() }, (error) => { feed.fail(error) })
+    return (async function* () {
+      try {
+        yield* feed.read(signal)
+      } finally {
+        stop.abort()
+        await Promise.allSettled(searches)
+      }
+    })()
   }
 
   /**
@@ -801,7 +873,7 @@ export class Federation {
   async foldersElsewhere(deviceId) {
     const local = await this.#localWorkspaces()
     const others = [...this.#mirrors.values()].filter(mirror => mirror.device.id !== deviceId)
-    return [local, ...others.map(mirror => mirror.workspaces)].flatMap(({ items }) => items.map(item => item.path))
+    return [local, ...others.map(mirror => mirror.workspaces)].flatMap(foldersOf)
   }
 
   /**
@@ -850,9 +922,11 @@ export class Federation {
     const home = homedir()
     const depth = (/** @type {string[]} */ folders) =>
       Math.max(0, ...folders.filter(folder => inside(path, folder) && !inside(home, folder)).map(folder => folder.length))
-    let best = { depth: depth(this.#workspaces.local?.items.map(item => item.path) ?? []), mirror: /** @type {Mirror | undefined} */ (undefined) }
+    let best = { depth: depth(foldersOf(this.#workspaces.local ?? NONE)), mirror: /** @type {Mirror | undefined} */ (undefined) }
     for (const mirror of this.#mirrors.values()) {
-      const there = depth([mirror.device.info.projectsRoot, ...mirror.workspaces.items.map(item => item.path)])
+      // Sessions stay when their project is removed.
+      const folders = [...mirror.sessions.values()].flatMap(session => session.cwd ?? [])
+      const there = depth([mirror.device.info.projectsRoot, ...foldersOf(mirror.workspaces), ...folders])
       if (there > best.depth) best = { depth: there, mirror }
     }
     return best.mirror === undefined || await isHere(path) ? undefined : best.mirror
@@ -894,18 +968,16 @@ export class Federation {
   }
 }
 
-/** @type {Workspaces} */
-const NONE = Object.freeze({ items: [], archivedSessionIds: [], pinnedSessionIds: [] })
-
 /** @param {Mirror | undefined} mirror */
 const unexpected = mirror => remoteError('dshRemote/protocol', `${mirror?.device.info.name ?? 'The device'} gave an answer that this computer does not understand`)
 
 /**
- * A list with nothing in it that never changes.
+ * A stream without any news.
+ * @param {unknown[]} known - what it says at first.
  * @param {AbortSignal} signal
  */
-async function* nothingYet(signal) {
-  yield []
+async function* silence(known, signal) {
+  yield* known
   if (!signal.aborted) await new Promise((resolve) => { signal.addEventListener('abort', resolve, { once: true }) })
 }
 
@@ -918,6 +990,20 @@ function inside(path, folder) {
 }
 
 /**
+ * How much several searches covered together. While one still builds its index,
+ * the UI asks again.
+ * @param {any[]} ends - the last frame of each.
+ */
+function searchEnd(ends) {
+  const partial = ends.filter(end => !end.complete)
+  const { progress } = partial.find(end => (end.progress?.state ?? 'indexing') === 'indexing') ?? partial[0] ?? {}
+  return {
+    type: 'done', hasMore: ends.some(end => end.hasMore), available: ends.some(end => end.available), complete: partial.length === 0,
+    ...(progress === undefined ? {} : { progress: { state: progress.state } }),
+  }
+}
+
+/**
  * Every id a request names, most specific place first.
  * @param {Payload} payload
  * @returns {string[]}
@@ -926,7 +1012,7 @@ function namedIn(payload) {
   const args = payload?.args
   /** @type {string[]} */
   const ids = []
-  for (const place of [args, args?.target, args?.request, args?.request?.address, args?.request?.target]) {
+  for (const place of [args, args?.target, args?.request, args?.request?.address, args?.request?.target, args?.request?.target?.create]) {
     if (typeof place !== 'object' || place === null) continue
     for (const field of ID_FIELDS) if (typeof place[field] === 'string') ids.push(place[field])
   }

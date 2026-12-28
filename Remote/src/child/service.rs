@@ -220,7 +220,7 @@ fn supply(
     relay.replace(offers.clone());
     supplies.save(state)?;
     layout.write_rules(&config.projects_root, reach, &supplies.rules())?;
-    layout.write_overlay(&config.projects_root, &offers, paused, relay)
+    layout.write_overlay(&config.projects_root, &offers, &supplies.choices(), paused, relay)
 }
 
 impl Service {

@@ -11,6 +11,9 @@ use tokio::process::Command;
 
 use crate::paths::home;
 
+/// The version this program was made for. Before it, DSH described projects in
+/// a way that main computers no longer understand.
+pub const DSH_VERSION: &str = "0.4.0-rc.1";
 const APP_NAME: &str = "DeepSeek Harness.app";
 /// The command line DSH ships inside its desktop app.
 const APP_COMMAND: &str = "Contents/Resources/runtime/cli/bin/dsh";
@@ -93,6 +96,9 @@ impl Runtime {
         let Some(version) = version.filter(|_| output.status.success()) else {
             bail!("{} did not report a version: {}", command.display(), String::from_utf8_lossy(&output.stderr).trim());
         };
+        if numbers(version) < numbers(DSH_VERSION) {
+            bail!("{} is version {version}, and dsh-remote needs {DSH_VERSION} or a later one", command.display());
+        }
         Ok(Self { version: version.to_owned(), command })
     }
 
@@ -168,6 +174,11 @@ async fn ask_shell() -> Result<Environment> {
     Ok(environment)
 }
 
+/// The part of a version before any words like `rc`.
+fn numbers(version: &str) -> Vec<u64> {
+    version.split(['.', '-', '+']).take(3).map_while(|part| part.parse().ok()).collect()
+}
+
 fn parse_environment(output: &[u8], mark: &[u8]) -> Environment {
     use std::os::unix::ffi::OsStrExt;
     output
@@ -216,6 +227,9 @@ mod tests {
         let (broken, works, missing) = (program("broken", "echo damaged >&2; exit 1"), program("works", "echo dsh 1.2.3"), dir.path().join("missing"));
         let found = Runtime::first_that_works(vec![missing.clone(), broken.clone(), works], &Vec::new()).await.unwrap();
         assert_eq!(found.version, "1.2.3");
+        let old = program("old", "echo dsh 0.3.9");
+        let error = Runtime::first_that_works(vec![old], &Vec::new()).await.unwrap_err();
+        assert!(error.to_string().ends_with("is version 0.3.9, and dsh-remote needs 0.4.0-rc.1 or a later one"), "{error:#}");
         let error = Runtime::first_that_works(vec![broken], &Vec::new()).await.unwrap_err();
         assert!(error.to_string().contains("damaged"), "{error:#}");
         let error = Runtime::first_that_works(vec![missing], &Vec::new()).await.unwrap_err();

@@ -12,14 +12,14 @@ The package has two parts: the plugin for the main Mac, and `dsh-remote`, a smal
 
 ## Requirements
 
-- **Main Mac:** the DSH app, 0.3.0-rc.5 or a later 0.3 version.
+- **Main Mac:** the DSH app, 0.4.0-rc.1 or a later 0.4 version.
 - **Devices:** a Mac with Apple silicon or an Intel processor. It uses the DSH app if there is one. If not, it asks whether to download DSH's command-line version, about 700 MB from nodejs.org and npmjs.com.
 - **Network:** both Macs in the same network, or in the same tailnet (Tailscale), which works from anywhere.
 - **To build the package:** Rust with the targets `aarch64-apple-darwin` and `x86_64-apple-darwin`, and npm.
 
 ## Install
 
-1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.1.0.tgz`.
+1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.2.0.tgz`.
 2. In DSH, open **Plugins**, **Add plugin**. Enter the full path of that file, then choose **Install** and **Enable now**. Leave the file where it is: DSH reads it again when it repairs its plugins, for example after another one failed to install.
 3. Open **Settings**, **Devices**, **Add device**, and copy the command.
 4. Run it in Terminal on the other Mac.
@@ -33,6 +33,8 @@ Choose **Add workspace**, then the device, and enter a name. "Solar Tracker" get
 
 Files that you attach to a session are copied to its device.
 
+You choose models on the main Mac. A new session on a device starts with the model, the agent preset and the teamwork setting that you chose there. Titles, subagents, and tasks that start on a device by themselves follow the main Mac's settings too. If a device has several main Macs, the latest change counts.
+
 ### When one of the Macs is away
 
 | What happens | Result |
@@ -42,6 +44,8 @@ Files that you attach to a session are copied to its device.
 | A thread needs an approval or an answer | It waits for you. |
 | The device is offline | Its workspaces stay in the sidebar and say so. |
 | The device restarted | Its threads go on once somebody has logged in there. If it restarts again within seconds, they wait for a word from you. |
+
+A provider that you signed in to, such as a DeepSeek account, and one that another plugin adds, work only inside DSH on the main Mac. Devices use them through there, so sessions with their models always wait while the main Mac is away.
 
 A provider at a `localhost` address, such as a local proxy, runs on the main Mac only. To keep working without the main Mac, a device needs that program too, at the same address.
 
@@ -92,13 +96,13 @@ Everything else is in `~/Library/Application Support/dsh-remote`.
 
 ## Limits
 
-- Devices can use the providers that have a key or an address. A sign-in, such as a DeepSeek account, and a provider that another plugin adds work on the main Mac only.
-- MCP servers, skills, agent presets and other plugins of the main Mac are not on a device, so a plugin that counts requests does not see those of a device. Its DSH has a home of its own, `~/Library/Application Support/dsh-remote/child/dsh`.
+- A workspace on a device has one folder. You can add more folders only to a workspace of the main Mac.
+- MCP servers, skills, your own agent presets and other plugins of the main Mac are not on a device, and a plugin that counts requests may not see those of a device. Its DSH has a home of its own, `~/Library/Application Support/dsh-remote/child/dsh`.
 - Web search on a device needs `DEEPSEEK_API_KEY` in the login shell there.
 - An HTTP proxy that you set up for DSH, for example with `HTTPS_PROXY`, is not used for the AI requests of devices. They go out directly.
 - A `localhost` address of a device does not open on the main Mac. Threads are told to give you one that does.
 - Files of a device cannot be shown in Finder or opened in an app on the main Mac.
-- DSH's experimental Timeline does not show sessions of a device.
+- DSH's experimental plugins that show a timeline, translate reasoning, read aloud or work with Git forges leave out the sessions of a device.
 
 ## Update and remove
 
@@ -117,6 +121,7 @@ Not tested. The command from **Add device** is for Macs only, so build the progr
 | `src/child` | The service on a device: pairing, projects, rules for threads, the way to the providers |
 | `src/dsh` | Finds, starts and talks to DSH |
 | `src/hub` | The main Mac's end of the connections. The plugin starts it |
+| `src/child/hosted.mjs` | A plugin for the DSH of a device: the providers that work only on the main Mac |
 | `plugin/lib/index.js` | Host half of the plugin. It merges the devices into the DSH of the main Mac |
 | `plugin/lib/client.js` | Page half: icons, dialogs, the Devices page |
 | `tests/e2e` | Whole days with real DSH hosts, in a temporary folder, with a model that belongs to the tests |
@@ -129,4 +134,4 @@ cargo build && DSH_REMOTE_PROGRAM="$PWD/target/debug/dsh-remote" node --test tes
 
 The end-to-end tests need the DSH app. `install.test.mjs` starts a login service for about a minute, and refuses to run on a Mac where `dsh-remote` is installed.
 
-DSH has no public interface for this, so a new version of DSH can break it. After an update, run the end-to-end tests: they use the installed app. The versions that the plugin accepts are in `plugin/package.json` under `engines`, and the one that devices download is in `src/child/install.rs`.
+DSH has no public interface for this, so a new version of DSH can break it. After an update, run the end-to-end tests: they use the installed app. The versions that the plugin accepts are in `plugin/package.json` under `engines`, and the oldest one for devices, which is also the one they download, is in `src/dsh/runtime.rs`.

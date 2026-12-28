@@ -3,6 +3,8 @@ import { Feed } from '../lib/feed.js'
 import { LinkLost } from '../lib/failure.js'
 import { Federation } from '../lib/federation.js'
 
+const DAY = '2026-12-27T00:00:00.000Z'
+
 export const settled = () => new Promise(resolve => setTimeout(resolve, 5))
 
 /** A session as `session/list` reports it. */
@@ -10,9 +12,15 @@ export const summary = (sessionId, updatedAt = 1, more = {}) =>
   ({ sessionId, updatedAt, running: false, agentAvailable: true, blank: false, ...more })
 
 /** A workspace as `workspace/follow` reports it. */
-export const workspace = (workspaceId, path, sessionIds = []) => ({ workspaceId, path, title: workspaceId, sessionIds })
+export const workspace = (workspaceId, path, sessionIds = []) =>
+  ({ workspaceId, defaultEnvironmentId: `folders of ${workspaceId}`, path, title: workspaceId, sessionIds })
 
-const lists = items => ({ items, archivedSessionIds: [], pinnedSessionIds: [] })
+/** The folders of a workspace, the main one first. */
+export const environment = ({ defaultEnvironmentId, path }, ...more) =>
+  ({ environmentId: defaultEnvironmentId, resources: [path, ...more].map(folder => ({ kind: 'dir', path: folder })), createdAt: DAY, updatedAt: DAY })
+
+/** What `workspace/follow` says at first. */
+export const lists = items => ({ items, environments: items.map(item => environment(item)), archivedSessionIds: [], pinnedSessionIds: [] })
 
 /** One DSH: what it answers to calls, and the streams it keeps open. */
 class Host {
@@ -41,7 +49,8 @@ class Host {
     this.calls.push([endpoint, payload.args])
     const answer = this.answers[endpoint]
     if (answer === undefined) return { ok: false, error: { code: 'gateway/unknown', message: endpoint, details: {} } }
-    return { ok: true, value: await answer(payload.args) }
+    const value = await answer(payload.args)
+    return value?.refused === undefined ? { ok: true, value } : { ok: false, error: { code: value.refused, message: endpoint, details: {} } }
   }
 
   async open(endpoint, _payload, { signal }) {

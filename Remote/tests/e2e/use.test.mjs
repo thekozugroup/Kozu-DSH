@@ -114,7 +114,7 @@ test('DeepSeek works as a provider of its own kind', async () => {
   await choose('deepseek-official', 'deepseek-next')
   assert.match(await day.thread.say('Hello whale'), /^deepseek-next heard: Hello whale/)
   assert.deepEqual((await day.model.seen()).at(-1), { path: '/anthropic/v1/messages', authorized: true, model: 'deepseek-next' })
-  assert.deepEqual((await day.laptop.state()).providers, [{ name: 'DeepSeek API', shared: true, local: true }, { name: 'Mock', shared: true, local: true }])
+  assert.deepEqual((await day.laptop.state()).providers, [{ name: 'DeepSeek API', shared: true, hosted: false, local: true }, { name: 'Mock', shared: true, hosted: false, local: true }])
   await choose('mock', 'mock-small')
 })
 
@@ -156,8 +156,11 @@ test('a title, a fork and a search work as they do here', async () => {
   fork.close()
   assert.ok((await day.laptop.device('Studio')).sessionIds.includes(sessionId))
   await until('a hit on both', async () => {
-    const hits = (await day.laptop.dsh.call('session/search', { request: { query: 'pwd' } })).items.map(item => item.sessionId)
-    return hits.includes(day.thread.id) && hits.includes(made.here.id)
+    const hits = []
+    for await (const frame of day.laptop.dsh.stream('session/searchStream', { request: { query: 'pwd' } })) {
+      if (frame.type === 'done') return frame.available && hits.includes(day.thread.id) && hits.includes(made.here.id)
+      hits.push(...frame.items.map(item => item.sessionId))
+    }
   })
 })
 
@@ -179,7 +182,7 @@ test('files come from the device', async () => {
   const scratch = await day.laptop.dsh.fetch(`/api/file?path=${encodeURIComponent(join(day.studio.folder, 'scratch.png'))}`)
   assert.equal(Buffer.from(await scratch.arrayBuffer()).toString('base64'), PNG)
 
-  const listing = await day.laptop.dsh.call('workspaceFiles/list', { workspaceFileScopeId: day.thread.id, path: folder })
+  const listing = await day.laptop.dsh.call('workspaceFiles/list', { workspaceFileScopeId: day.thread.id, location: { path: folder } })
   assert.ok(JSON.stringify(listing).includes('notes.txt'))
   const exported = await day.laptop.dsh.fetch(`/api/session.export?sessionId=${day.thread.id}`)
   assert.equal(Buffer.from(await exported.arrayBuffer()).subarray(0, 2).toString(), 'PK')

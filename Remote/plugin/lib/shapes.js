@@ -49,11 +49,14 @@ export function isSummary(value) {
     && (value.projections === undefined || (isBlock(value.projections) && ['cached', 'sequenced'].includes(value.projections.kind)))
 }
 
+/** @param {any} value */
+export const isWorkspace = value => isObject(value) && isText(value.workspaceId) && isText(value.defaultEnvironmentId) && isText(value.path)
+  && typeof value.title === 'string' && isTexts(value.sessionIds)
+
 /** @param {any} value @returns {value is Workspaces} */
 export function isWorkspaces(value) {
-  return isObject(value) && isTexts(value.archivedSessionIds) && isTexts(value.pinnedSessionIds) && Array.isArray(value.items)
-    && value.items.every((/** @type {any} */ item) =>
-      isObject(item) && isText(item.workspaceId) && isText(item.path) && typeof item.title === 'string' && isTexts(item.sessionIds))
+  return isObject(value) && isTexts(value.archivedSessionIds) && isTexts(value.pinnedSessionIds)
+    && Array.isArray(value.items) && value.items.every(isWorkspace)
 }
 
 /** @param {any} frame - of `session/control`. */
@@ -112,9 +115,16 @@ export function asQuestion({ event, eventId, agentId, request }) {
 /** @param {any} value - one page of schedules. */
 export const isSchedulePage = value => isObject(value) && isNumber(value.total) && isEntries(value.items)
 
-/** @param {any} value - one page of search results. */
-export const isSearchPage = value => isObject(value) && isFlag(value.hasMore) && Array.isArray(value.items)
-  && value.items.every((/** @type {any} */ item) => isObject(item) && isText(item.sessionId) && typeof item.snippet === 'string')
+const isSpan = (/** @type {any} */ span) => isObject(span) && isNumber(span.start) && isNumber(span.end)
+const isHit = (/** @type {any} */ item) => isObject(item) && isText(item.sessionId) && isOptional(item.title) && isText(item.field)
+  && typeof item.snippet === 'string' && Array.isArray(item.highlights) && item.highlights.every(isSpan)
+
+/** @param {any} frame - of `session/searchStream`. */
+export function isSearchFrame(frame) {
+  if (frame?.type === 'matches') return Array.isArray(frame.items) && frame.items.every(isHit)
+  return frame?.type === 'done' && isFlag(frame.hasMore) && isFlag(frame.available) && isFlag(frame.complete)
+    && (frame.progress === undefined || (isObject(frame.progress) && isText(frame.progress.state)))
+}
 
 /**
  * The result of a DSH call, if it is one.

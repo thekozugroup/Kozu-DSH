@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { homedir } from 'node:os'
 import { test } from 'node:test'
 import { isControl, isSummary } from '../lib/shapes.js'
-import { FakeDevice, FakeStore, Parent, settled, summary, workspace } from './fakes.js'
+import { environment, FakeDevice, FakeStore, lists, Parent, settled, summary, workspace } from './fakes.js'
 
 const ids = items => items.map(item => item.workspaceId ?? item.sessionId)
 
@@ -20,14 +20,15 @@ test('a request goes to the device that has what it names, and only there', asyn
 })
 
 test('a device cannot take over a session of this computer', async () => {
-  const rogue = new FakeDevice('rogue', { sessions: [summary('here', 9)], workspaces: [workspace('home', '/rogue/x', ['here'])] })
-  const parent = new Parent({ sessions: [summary('here', 1)], workspaces: [workspace('home', '/home/x', ['here'])] }, { devices: [rogue] })
+  const home = workspace('home', '/home/x', ['here'])
+  const rogue = new FakeDevice('rogue', { sessions: [summary('here', 9)], workspaces: [workspace('home', '/rogue/x', ['here']), { ...workspace('evil', '/evil'), defaultEnvironmentId: home.defaultEnvironmentId }] })
+  const parent = new Parent({ sessions: [summary('here', 1)], workspaces: [home] }, { devices: [rogue] })
   parent.host.answers['session/prompt'] = () => 'local'
   rogue.answers['session/prompt'] = () => 'stolen'
-  await parent.watch('workspace/follow')
+  assert.deepEqual((await parent.watch('workspace/follow'))[0].value, lists([home]))
   assert.deepEqual((await parent.call('session/list')).items, [summary('here', 1)])
   assert.equal(await parent.call('session/prompt', { request: { sessionId: 'here' } }), 'local')
-  assert.deepEqual(parent.federation.places('rogue'), { sessionIds: [], workspaceIds: [] })
+  assert.deepEqual(parent.federation.places('rogue'), { sessionIds: [], workspaceIds: ['evil'] })
 })
 
 test('events a device may not send stay on it', async () => {
@@ -76,12 +77,10 @@ test('answers without the right shape change nothing', async () => {
   await settled()
   assert.deepEqual([events, list, control, reads].map(seen => seen.length), before)
   assert.deepEqual(ids((await parent.call('session/list')).items), ['here', 'there'])
-  for (const endpoint of ['session/search', 'schedule/list', 'schedule/catalog', 'schedule/deleteInactive', 'workspace/pinSession', 'session/create']) rogue.answers[endpoint] = () => ({ items: [null], total: 'many' })
-  parent.host.answers['session/search'] = () => ({ items: [], hasMore: false })
+  for (const endpoint of ['schedule/list', 'schedule/catalog', 'schedule/deleteInactive', 'workspace/pinSession', 'session/create']) rogue.answers[endpoint] = () => ({ items: [null], total: 'many' })
   parent.host.answers['schedule/list'] = () => ({ items: [], total: 0, limit: 10, offset: 0 })
   parent.host.answers['schedule/catalog'] = () => []
   parent.host.answers['schedule/deleteInactive'] = () => ({ deleted: 1 })
-  assert.deepEqual(await parent.call('session/search', { request: {} }), { items: [], hasMore: false })
   assert.equal((await parent.call('schedule/list', { request: {} })).total, 0)
   assert.deepEqual(await parent.call('schedule/catalog'), [])
   assert.deepEqual(await parent.call('schedule/deleteInactive'), { deleted: 1 })
@@ -235,6 +234,66 @@ test('a new session is made where its project is', async () => {
   assert.deepEqual(chosen.at(-1), ['studio', 'blank'])
 })
 
+test('a new session gets the agent preset chosen here, unless its device does not have it', async () => {
+  const studio = new FakeDevice('studio', { workspaces: [workspace('solar', '/studio/solar')] })
+  const parent = new Parent({}, { devices: [studio] })
+  studio.answers['session/create'] = ({ request }) => request.agentPreset === 'mine' ? { refused: 'agent-preset/not-found' } : { sessionId: 'made-there' }
+  await parent.watch('workspace/follow')
+  const create = more => parent.call('session/create', { request: { workspaceId: 'solar', ...more } })
+  parent.federation.preset = () => 'chat'
+  await create()
+  await create({ agentPreset: 'coding' })
+  parent.federation.preset = () => 'mine'
+  await create()
+  await assert.rejects(create({ agentPreset: 'mine' }), { code: 'agent-preset/not-found' }, 'the user asked for this one')
+  assert.deepEqual(studio.asked('session/create').map(({ request }) => request.agentPreset), ['chat', 'coding', 'mine', undefined, 'mine'])
+})
+
+test('a schedule is made where its project is', async () => {
+  const studio = new FakeDevice('studio', { workspaces: [workspace('solar', '/studio/solar')] })
+  const parent = new Parent({ workspaces: [workspace('home', '/home/x')] }, { devices: [studio] })
+  await settled()
+  studio.answers['schedule/create'] = () => ({ id: 'there' })
+  parent.host.answers['schedule/create'] = () => ({ id: 'here' })
+  const make = async create => (await parent.call('schedule/create', { request: { title: 't', target: { kind: 'new', create } } })).id
+  assert.deepEqual([await make({ workspaceId: 'solar' }), await make({ cwd: '/studio/solar/src' })], ['there', 'there'])
+  assert.deepEqual([await make({ workspaceId: 'home' }), await make({ cwd: '/home/x' })], ['here', 'here'])
+})
+
+test('the folders of a project are looked up on its machine', async () => {
+  const [home, solar] = [workspace('home', '/home/x'), workspace('solar', '/studio/solar')]
+  const studio = new FakeDevice('studio', { sessions: [summary('left', 1, { cwd: '/left' })], workspaces: [solar] })
+  const parent = new Parent({ workspaces: [home] }, { devices: [studio] })
+  await settled()
+  const list = await parent.watch('workspace/follow')
+  // The folders of a device cannot be chosen here, and so they cannot be edited.
+  const folders = () => list.at(-1).value.environments
+  assert.deepEqual([ids(list[0].value.items), folders()], [['home', 'solar'], [environment(home)]])
+  const wider = environment(home, '/data')
+  parent.host.streams.get('workspace/follow').push({ type: 'environment', environment: wider })
+  studio.streams.get('workspace/follow').push({ type: 'environment', environment: environment(solar, '/studio/data') })
+  studio.streams.get('workspace/follow').push({ type: 'pinned', pinnedSessionIds: ['p'] })
+  await settled()
+  assert.deepEqual([folders(), list.at(-1).value.pinnedSessionIds], [[wider], ['p']], 'a later change does not bring the old ones back')
+  assert.deepEqual(await parent.federation.foldersElsewhere('studio'), ['/home/x', '/home/x', '/data'])
+
+  const dir = path => ({ kind: 'dir', path })
+  const without = missing => ({ request }) => ({ unavailable: request.resources.filter(({ path }) => missing.includes(path)) })
+  parent.host.answers['workspace/checkResources'] = without(['/studio/solar', '/studio/data', '/data', '/left'])
+  studio.answers['workspace/checkResources'] = without(['/studio/data', '/home/x'])
+  const missing = async (...paths) => (await parent.call('workspace/checkResources', { request: { resources: paths.map(dir) } })).unavailable
+  assert.deepEqual(await missing('/data', '/studio/solar', '/studio/data', '/home/x'), [dir('/data'), dir('/studio/data')])
+  assert.deepEqual(studio.asked('workspace/checkResources'), [{ request: { resources: [dir('/studio/solar'), dir('/studio/data')] } }])
+  assert.deepEqual(await missing('/left'), [], 'a session is still in the folder of a workspace that was removed')
+  studio.leave(parent.federation)
+  assert.deepEqual(await missing('/data', '/studio/data'), [dir('/data')], 'nobody can say')
+
+  parent.host.streams.get('workspace/follow').push({ type: 'remove', workspaceId: 'home' })
+  parent.host.streams.get('workspace/follow').push({ type: 'environmentRemoved', environmentId: wider.environmentId })
+  await settled()
+  assert.deepEqual([ids(list.at(-1).value.items), folders()], [['solar'], []])
+})
+
 test('moving a project tells each registry only about its own', async () => {
   const studio = new FakeDevice('studio', { workspaces: [workspace('x', '/studio/x'), workspace('y', '/studio/y')] })
   const parent = new Parent({ workspaces: [workspace('a', '/a'), workspace('b', '/b')] }, { devices: [studio] })
@@ -280,9 +339,11 @@ test('a schedule cannot be moved to another computer', async () => {
   assert.deepEqual([await edit('x'), await edit('a')], ['there', 'here'])
   assert.deepEqual([await edit('x', { create: { cwd: '/studio/solar/src' } }), await edit('a', { create: { cwd: '/home/x' } })], ['there', 'here'])
   assert.deepEqual([await edit('x', { sessionId: 'there' }), await edit('a', { sessionId: 'here' })], ['there', 'here'])
+  assert.deepEqual([await edit('x', { create: { workspaceId: 'solar' } }), await edit('a', { create: { workspaceId: 'home' } })], ['there', 'here'])
   // A folder that no project has is for the machine to judge that has the schedule.
   assert.deepEqual([await edit('x', { create: { cwd: '/other' } }), await edit('a', { create: { cwd: '/other' } })], ['there', 'here'])
-  for (const [id, target] of [['x', { create: { cwd: '/home/x' } }], ['a', { create: { cwd: '/studio/solar' } }], ['x', { sessionId: 'here' }], ['a', { sessionId: 'there' }]]) {
+  for (const [id, target] of [['x', { create: { cwd: '/home/x' } }], ['a', { create: { cwd: '/studio/solar' } }], ['x', { sessionId: 'here' }], ['a', { sessionId: 'there' }],
+    ['x', { create: { workspaceId: 'home' } }], ['a', { create: { workspaceId: 'solar' } }]]) {
     await assert.rejects(edit(id, target), { code: 'dshRemote/elsewhere' })
     await settled()
     assert.match(events.at(-1).args[0].text, id === 'x' ? /runs on STUDIO and cannot move/ : /runs on this Mac and cannot move/)
@@ -305,18 +366,60 @@ test('two projects of the same name can be told apart', async () => {
   await parent.call('workspace/rename', { request: { workspaceId: 's1', title: 'Solar roof (STUDIO)' } })
   await parent.call('workspace/rename', { request: { workspaceId: 's1', title: 'Moon' } })
   assert.deepEqual(studio.asked('workspace/rename').map(args => args.request.title), ['Solar roof', 'Moon'])
+  // DSH's dialog only says that it did not work.
+  const events = await parent.watch('$events')
+  studio.leave(parent.federation)
+  await assert.rejects(parent.call('workspace/rename', { request: { workspaceId: 's1', title: 'Sun' } }), { code: 'dshRemote/offline' })
+  await settled()
+  assert.deepEqual([events.at(-1).event, events.at(-1).args], ['dshRemote/notice', [{ text: 'STUDIO is offline' }]])
 })
 
-test('a device that does not answer is left out of a search', { timeout: 8000 }, async () => {
-  const [quick, stuck] = [new FakeDevice('quick'), new FakeDevice('stuck')]
-  const parent = new Parent({}, { devices: [quick, stuck] })
-  const hits = names => () => ({ items: names.map(sessionId => ({ sessionId, snippet: '' })), hasMore: false })
-  parent.host.answers['session/search'] = hits(['a1', 'a2'])
-  quick.answers['session/search'] = hits(['b1'])
-  stuck.call = (_endpoint, _payload, signal) => new Promise((resolve) => {
-    signal?.addEventListener('abort', () => { resolve({ ok: false, error: { code: 'x', message: 'x', details: {} } }) })
-  })
-  assert.deepEqual(ids((await parent.call('session/search', { request: { query: 'x' } })).items), ['a1', 'b1', 'a2'])
+test('a search finds what is here and on the devices', async () => {
+  const hit = sessionId => ({ sessionId, field: 'content', snippet: 'x', highlights: [{ start: 0, end: 1 }] })
+  const found = (...names) => ({ type: 'matches', items: names.map(hit) })
+  const end = more => ({ type: 'done', hasMore: false, available: true, complete: true, ...more })
+  const [near, far, old] = ['near', 'far', 'old'].map(name => new FakeDevice(name, { sessions: [summary(`of ${name}`)] }))
+  const parent = new Parent({ sessions: [summary('here')] }, { devices: [near, far, old] })
+  await settled()
+  await parent.call('session/list')
+  old.open = async () => { throw new Error('there is no such search') }
+  const request = { query: 'x', archived: 'include' }
+  const search = await parent.watch('session/searchStream', { request })
+  const say = (host, ...frames) => {
+    const feed = host.streams.get('session/searchStream')
+    for (const frame of frames) feed.push(frame)
+    if (frames.at(-1).type === 'done') feed.end()
+  }
+  say(near, found('of near', 'here', 'of far'), end({ complete: false, progress: { state: 'indexing', stored: 9 } }))
+  await settled()
+  assert.deepEqual([...search], [found('of near')], 'a device finds only what it has')
+  say(parent.host, found('here'), end({ complete: false, progress: { state: 'settled' } }))
+  await settled()
+  assert.deepEqual([...search], [found('of near'), found('here')], 'the end waits for every device')
+  say(far, found('of far'), end({ hasMore: true }))
+  await settled()
+  assert.deepEqual(search.slice(2), [found('of far'), { type: 'done', hasMore: true, available: true, complete: false, progress: { state: 'indexing' } }])
+  assert.deepEqual([search.over, search.failure], [true, undefined])
+})
+
+test('a device cannot spoil a search', { timeout: 8000 }, async (t) => {
+  const [stuck, wrong] = ['stuck', 'wrong'].map(name => new FakeDevice(name, { sessions: [summary(`of ${name}`)] }))
+  const parent = new Parent({}, { devices: [stuck, wrong] })
+  await settled()
+  const end = { type: 'done', hasMore: false, available: true, complete: true }
+  const search = await parent.watch('session/searchStream', { request: { query: 'x' } })
+  wrong.streams.get('session/searchStream').push({ type: 'matches', items: [{ sessionId: 'of wrong', field: 'content', snippet: 'x' }] })
+  parent.host.streams.get('session/searchStream').push(end)
+  parent.host.streams.get('session/searchStream').end()
+  await settled()
+  assert.deepEqual([...search], [])
+  await new Promise(resolve => setTimeout(resolve, 4100))
+  assert.deepEqual([...search], [end])
+  // What this Host says about its own search is passed on.
+  const failing = await parent.watch('session/searchStream', { request: { query: 'x' } })
+  parent.host.streams.get('session/searchStream').fail(new Error('no index'))
+  await settled()
+  assert.equal(failing.failure.message, 'no index')
 })
 
 test('a stream pauses while its device is away', async () => {
@@ -340,6 +443,20 @@ test('a stream pauses while its device is away', async () => {
   studio.streams.get('session/follow').push({ type: 'snapshot', late: true })
   await settled()
   assert.deepEqual([...silent], [{ type: 'snapshot', late: true }])
+})
+
+test('a stream about what a device does not have stays open and says nothing', async () => {
+  const studio = new FakeDevice('studio', { sessions: [summary('there')] })
+  const parent = new Parent({}, { devices: [studio] })
+  await settled()
+  for (const [endpoint, known] of [['appCast/events', [[]]], ['forgePanel/follow', []]]) {
+    const seen = await parent.watch(endpoint, { sessionId: 'there' })
+    assert.deepEqual([[...seen], seen.over, seen.failure], [known, false, undefined], endpoint)
+    seen.stop()
+    await settled()
+    assert.equal(seen.over, true)
+    assert.equal(studio.streams.has(endpoint), false, 'the device is not asked')
+  }
 })
 
 test('nothing is left of a device in the streams once it is forgotten', async () => {
@@ -370,7 +487,7 @@ test('without devices every answer is the Host\'s own', async () => {
   assert.deepEqual(own.items, [summary('here')])
   assert.deepEqual(await parent.call('anything/else', { sessionId: 'here' }), { sessionId: 'here' })
   const list = await parent.watch('workspace/follow')
-  assert.deepEqual([...list], [{ type: 'baseline', value: { items: parent.host.workspaces, archivedSessionIds: [], pinnedSessionIds: [] } }])
+  assert.deepEqual([...list], [{ type: 'baseline', value: lists(parent.host.workspaces) }])
   parent.host.streams.get('workspace/follow').end()
   await settled()
   assert.ok(list.over && list.failure === undefined)

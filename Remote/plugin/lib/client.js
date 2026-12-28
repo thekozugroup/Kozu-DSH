@@ -72,6 +72,7 @@ window.__ModuleLoader__.load({
       trustSoon: 'Your provider keys are copied to {name} as soon as it connects.',
       trustLeft: 'Your provider keys are still on {name}. They are deleted when it connects again. If it is lost, revoke them at the providers.',
       trustLocal: '{providers} runs on {computer}. While {computer} is offline, {name} needs its own copy of it at the same address.',
+      trustHosted: 'Models of {providers} work only while {computer} is on. Sessions that use them wait until it is back.',
       trustTitle: 'Copy your provider keys to {name}?',
       trustBody: 'They are stored in a file that only your account on {name} can read. Anything that runs there as you can use them. Turn this off to delete them from {name}.',
       trustConfirm: 'Copy keys',
@@ -80,7 +81,7 @@ window.__ModuleLoader__.load({
       harness: '{name} runs DeepSeek Harness {there}, and this Mac {here}. If its sessions look wrong here, update the older one. An update on {name} takes effect once no session works there.',
       shared: 'Your devices can use {providers}.',
       kept: 'Only this Mac can use {providers}.',
-      noneShared: 'None of your AI providers can be shared yet. Add one with an API key under Models.',
+      noneShared: 'Your devices cannot use any of your AI providers yet. Set one up under Models.',
       removeTitle: 'Remove {name}?',
       removeBody: 'Its workspaces and sessions leave this sidebar. Everything stays on {name}, but sessions that still work there stop.',
       removeOffline: 'Its workspaces and sessions leave this sidebar. Everything stays on {name}. It is offline and does not hear of this, so you get a command to run there.',
@@ -240,7 +241,7 @@ window.__ModuleLoader__.load({
     function EnvironmentRow({ sessionId, useRemoteDevices, t }) {
       const device = useRemoteDevices(state => state.bySession.get(sessionId))
       if (device === undefined) return null
-      return h('div', { 'data-session-panel-row': '' },
+      return h('div', { 'data-session-panel-row': '', 'data-kdr-device': '' },
         h('span', { 'data-row-part': 'body' },
           h('span', { 'data-row-part': 'icon', 'aria-hidden': 'true' }, h(DeviceGlyph, { device, size: 16 })),
           h('span', { 'data-row-part': 'content' },
@@ -455,7 +456,11 @@ window.__ModuleLoader__.load({
           request('retry', { device: device.id }).catch((error) => { notify(error.message, false) })
         } else setDialog(id)
       }
-      const localProviders = state.providers.filter(provider => provider.local).map(provider => provider.name)
+      /** What the device cannot do alone, even with the keys. */
+      const limits = [['local', 'trustLocal'], ['hosted', 'trustHosted']].flatMap(([kind, text]) => {
+        const names = state.providers.filter(provider => provider.shared && provider[kind]).map(provider => provider.name)
+        return names.length === 0 ? [] : [t(text, { name, computer, providers: list(names, locale) })]
+      })
       return h('li', { className: 'kdr-card', 'aria-labelledby': title },
         h('div', { className: 'kdr-row' },
           h(Tooltip, { label: t('icon'), side: 'top', portal: true, disabled: !device.linked },
@@ -487,8 +492,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'kdr-setting' },
           h('div', { className: 'kdr-text' },
             h('span', { className: 'kdr-label' }, t('trust', { computer })),
-            h('p', { id: note, className: 'kdr-hint' }, t(trustText(device), { name, computer }),
-              device.trusted && localProviders.length > 0 && ` ${t('trustLocal', { name, computer, providers: list(localProviders, locale) })}`),
+            h('p', { id: note, className: 'kdr-hint' }, [t(trustText(device), { name, computer }), ...device.trusted ? limits : []].join(' ')),
             h(Problem, { error: trusting.error })),
           h(Switch, {
             checked: device.trusted, label: t('trust', { computer }), describedBy: note, disabled: trusting.busy,
@@ -502,8 +506,7 @@ window.__ModuleLoader__.load({
           onDone: (value) => { onRemoved(device, value) }, onClose: close, t,
         }),
         dialog === 'trust' && h(Confirm, {
-          title: t('trustTitle', { name }), body: [t('trustBody', { name }),
-            localProviders.length > 0 ? t('trustLocal', { name, computer, providers: list(localProviders, locale) }) : ''],
+          title: t('trustTitle', { name }), body: [t('trustBody', { name }), ...limits],
           confirm: t('trustConfirm'), request, action: 'trust', args: { device: device.id, trusted: true }, onClose: close, t,
         }))
     }
@@ -963,6 +966,8 @@ window.__ModuleLoader__.load({
 .kdr-place { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kdr-place > span { color: var(--dsw-alias-label-tertiary); }
 .kdr-place > span::before { padding: 0 4px; content: '·' / ''; }
+/* DSH's plugin for SSH hosts would say that commands run on this computer. */
+[data-session-panel-section]:has([data-kdr-device]) [data-session-panel-exec-host] { display: none; }
 
 body:has(.kdr-said) > [role="alert"]:not(:has(.kdr-said)) { margin-top: calc(var(--kdr-said, 0px) + 12px); }
 body:has(.kdr-said[data-instead]) > [role="alert"]:not(:has(.kdr-said)) { display: none; }
@@ -1002,7 +1007,7 @@ body:has(.kdr-said[data-instead]) > [role="alert"]:not(:has(.kdr-said)) { displa
 .kdr-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .kdr-copy, .kdr-connect { flex: none; }
 .kdr-connect { height: 32px; }
-.kdr-command { box-sizing: border-box; max-height: 96px; margin: 0; padding: 10px 12px; overflow: auto; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); font-family: var(--dsw-font-family-code, ui-monospace, Menlo, monospace); font-size: 11px; line-height: 17px; white-space: pre-wrap; word-break: break-all; user-select: all; }
+.kdr-command { box-sizing: border-box; max-height: 96px; margin: 0; padding: 10px 12px; overflow: auto; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); font-family: var(--ds-font-family-code, ui-monospace, Menlo, monospace); font-size: 11px; line-height: 17px; white-space: pre-wrap; word-break: break-all; user-select: all; }
 .kdr-options { display: flex; flex-direction: column; gap: 2px; max-height: min(320px, 40vh); margin: 0 -8px; padding: 1px; overflow-y: auto; }
 .kdr-option { display: flex; flex: none; align-items: center; gap: 10px; width: 100%; padding: 8px; border: none; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 20px; text-align: left; cursor: pointer; }
 .kdr-option > svg { flex: none; color: var(--dsw-alias-label-secondary); }

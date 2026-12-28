@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::child::outside;
 use crate::child::projects::real_path;
@@ -20,6 +20,12 @@ use crate::proto::{Adapter, Rules};
 
 /// DSH tells model providers this name, so it says nothing about the device.
 pub const PROFILE: &str = "child";
+/// The DSH plugin for providers that work only inside DSH on a Parent, and where
+/// it is, seen from the overlay. Only from the profile's folder a plugin finds
+/// DSH's own packages.
+const HOSTED: (&str, &str) = ("dsh/profiles/child/dsh-remote-hosted.mjs", include_str!("hosted.mjs"));
+/// The rows of DSH's configuration in which a Parent may choose models.
+const CHOICES: [&str; 5] = ["agent-default-model", "agent-team", "auxiliary-model", "auxiliary-model-session-title", "subagent-model-selection-settings"];
 
 /// Where everything of the DSH on this device lives.
 #[derive(Clone, Debug)]
@@ -127,6 +133,7 @@ impl Layout {
                 "@deepseek-ai/dsh-session-auto-resume",
             ] } },
         });
+        replace(&self.overlay.with_file_name(HOSTED.0), HOSTED.1.as_bytes())?;
         replace(&profile.join("package.json"), &pretty(&manifest)?)
     }
 
@@ -158,14 +165,14 @@ impl Layout {
 
     /// Write the rows this program owns. DSH applies a change while it runs.
     /// `paused` names the providers that only a Parent reaches which is away.
-    pub fn write_overlay(&self, projects_root: &Path, offers: &[Offer], paused: &HashSet<String>, relay: &Relay) -> Result<()> {
+    pub fn write_overlay(&self, projects_root: &Path, offers: &[Offer], choices: &Map<String, Value>, paused: &HashSet<String>, relay: &Relay) -> Result<()> {
         // DSH refuses every command when this path has a link in it.
         let sandbox = json!({
             "mode": "workspace-write",
             "workspaceRoot": self.working_directory,
             "additionalWritableRoots": [self.cache.canonicalize()?],
         });
-        replace(&self.overlay, &pretty(&overlay(projects_root, &sandbox, offers, paused, relay))?)
+        replace(&self.overlay, &pretty(&overlay(projects_root, &sandbox, offers, choices, paused, relay))?)
     }
 
     /// Bring the cache folder back if a cleaner removed or emptied it: DSH
@@ -246,7 +253,7 @@ fn pretty(value: &Value) -> Result<Vec<u8>> {
 }
 
 /// DSH reads YAML, and JSON is YAML.
-fn overlay(projects_root: &Path, sandbox: &Value, offers: &[Offer], paused: &HashSet<String>, relay: &Relay) -> Value {
+fn overlay(projects_root: &Path, sandbox: &Value, offers: &[Offer], choices: &Map<String, Value>, paused: &HashSet<String>, relay: &Relay) -> Value {
     let mut rows = vec![
         // DSH would otherwise start its first project in Documents, which is often synced.
         json!({ "id": "workspace-controller", "config": { "documentsDirectory": projects_root } }),
@@ -259,8 +266,6 @@ fn overlay(projects_root: &Path, sandbox: &Value, offers: &[Offer], paused: &Has
         // DSH would send searches to the address of its DeepSeek models, which is
         // the relay here. The relay only knows models.
         json!({ "id": "web-deepseek-api", "config": { "searchApiKeyEnv": "DEEPSEEK_API_KEY" } }),
-        // Costs nothing until a Parent that has text search turned on uses it.
-        json!({ "id": "session-query-sqlite", "config": { "path": ":memory:", "openAt": "first-search" } }),
     ];
     for id in [
         // These act on this device's own screen, where nobody is looking.
@@ -279,19 +284,37 @@ fn overlay(projects_root: &Path, sandbox: &Value, offers: &[Offer], paused: &Has
         // Both add data about this device to model requests.
         rows.push(json!({ "id": id, "config": { "enabled": false } }));
     }
-    let (general, deepseek): (Vec<_>, Vec<_>) = offers.iter().partition(|offer| offer.provider.adapter == Adapter::General);
-    // DSH has one row for its own API already.
-    rows.extend(deepseek.first().map(|offer| json!({ "id": "llm-deepseek", "config": provider_config(offer, paused, relay) })));
-    if !general.is_empty() {
-        let inserted: Vec<Value> = general
-            .into_iter()
-            .map(|offer| {
-                let mut config = provider_config(offer, paused, relay);
-                config.insert("provider".into(), json!(offer.provider.id));
-                let id = format!("remote-{}", data_encoding::HEXLOWER.encode(offer.provider.id.as_bytes()));
-                json!({ "id": id, "name": "@deepseek-ai/dsh-llm-pi-ai/provider", "config": config })
-            })
-            .collect();
+    rows.extend(choices.iter().filter(|(id, _)| CHOICES.contains(&id.as_str())).map(|(id, config)| json!({ "id": id, "config": config })));
+    let served_by = |adapter| offers.iter().filter(move |offer| offer.provider.adapter == adapter);
+    // DSH has two rows for its own service already. They must not work with
+    // what they find on this device: which providers there are is for the Parent to say.
+    rows.push(match served_by(Adapter::Deepseek).next() {
+        Some(offer) => json!({ "id": "llm-deepseek", "config": provider_config(offer, paused, relay) }),
+        None => json!({ "id": "llm-deepseek", "disabled": true }),
+    });
+    rows.push(json!({ "id": "llm-deepseek-account", "disabled": true }));
+    let mut inserted: Vec<Value> = served_by(Adapter::General)
+        .map(|offer| {
+            let mut config = provider_config(offer, paused, relay);
+            config.insert("provider".into(), json!(offer.provider.id));
+            let id = format!("remote-{}", data_encoding::HEXLOWER.encode(offer.provider.id.as_bytes()));
+            json!({ "id": id, "name": "@deepseek-ai/dsh-llm-pi-ai/provider", "config": config })
+        })
+        .collect();
+    let hosted: Vec<Value> = served_by(Adapter::Hosted)
+        .map(|offer| {
+            let mut config = offer.provider.profile.clone();
+            config.insert("id".into(), json!(offer.provider.id));
+            config.insert("address".into(), json!(relay.base_url(&offer.provider)));
+            wait_if_paused(&mut config, offer, paused);
+            Value::Object(config)
+        })
+        .collect();
+    if !hosted.is_empty() {
+        let config = json!({ "keyVariable": KEY_VARIABLE, "providers": hosted });
+        inserted.push(json!({ "id": "remote-hosted", "name": format!("./{}", HOSTED.0), "config": config }));
+    }
+    if !inserted.is_empty() {
         rows.push(json!({ "insert": inserted }));
     }
     Value::Array(rows)
@@ -299,15 +322,20 @@ fn overlay(projects_root: &Path, sandbox: &Value, offers: &[Offer], paused: &Has
 
 /// One provider as this device's DSH sees it: same name and models as on the
 /// Parent, but reached through the relay.
-fn provider_config(offer: &Offer, paused: &HashSet<String>, relay: &Relay) -> serde_json::Map<String, Value> {
+fn provider_config(offer: &Offer, paused: &HashSet<String>, relay: &Relay) -> Map<String, Value> {
     let mut config = offer.provider.profile.clone();
     config.remove("headers");
     config.insert("baseURL".into(), json!(relay.base_url(&offer.provider)));
     config.insert("apiKeyEnv".into(), json!(KEY_VARIABLE));
+    wait_if_paused(&mut config, offer, paused);
+    config
+}
+
+/// A Parent that sleeps for a night must not end the thread. DSH shows the
+/// wait, and stopping the thread still works. Only while it is away: whatever
+/// goes wrong while a provider answers may cost money each time.
+fn wait_if_paused(config: &mut Map<String, Value>, offer: &Offer, paused: &HashSet<String>) {
     if paused.contains(&offer.provider.id) {
-        // A Parent that sleeps for a night must not end the thread. DSH shows
-        // the wait, and stopping the thread still works. Only now: whatever
-        // goes wrong while a provider answers may cost money each time.
         config.insert(
             "retryPolicy".into(),
             json!({
@@ -318,7 +346,6 @@ fn provider_config(offer: &Offer, paused: &HashSet<String>, relay: &Relay) -> se
             }),
         );
     }
-    config
 }
 
 /// What helps to keep this device in order.
@@ -435,21 +462,32 @@ mod tests {
                 "upstream": { "baseUrl": "https://api.example.com/v1", "key": "hunter2" },
                 "profile": { "retryPolicy": { "mode": "always" } },
             },
-        ] });
+            { "id": "signed-in", "adapter": "hosted", "profile": { "name": "Signed In", "models": [{ "id": "s" }] } },
+        ], "choices": { "agent-default-model": { "provider": "gateway", "model": "m" }, "sandbox-policy": { "mode": "none" } } });
         supplies.set_models(Identity::ephemeral().unwrap().fingerprint(), serde_json::from_value(models).unwrap());
         let offers = supplies.offers();
-        let rows = overlay(Path::new("/p"), &json!({}), &offers, &HashSet::from(["gateway".to_owned()]), &relay);
+        let rows = overlay(Path::new("/p"), &json!({}), &offers, &supplies.choices(), &HashSet::from(["gateway".to_owned()]), &relay);
         let text = rows.to_string();
         assert!(!text.contains("10.0.0.1") && !text.contains("real") && !text.contains("hunter2"), "{text}");
         let rows = rows.as_array().unwrap();
         let config = |id: &str| rows.iter().find(|row| row["id"] == id).map(|row| &row["config"]);
         assert_eq!(config("web-deepseek-api"), Some(&json!({ "searchApiKeyEnv": "DEEPSEEK_API_KEY" })), "a search never goes to the relay");
+        assert_eq!(config("agent-default-model"), Some(&json!({ "provider": "gateway", "model": "m" })));
+        assert_eq!(config("sandbox-policy"), Some(&json!({})), "a Parent chooses models, and nothing else");
+        for id in ["llm-deepseek", "llm-deepseek-account"] {
+            assert_eq!(rows.iter().find(|row| row["id"] == id).unwrap()["disabled"], true, "{id} is not from the Parent");
+        }
         let inserted = &rows.last().unwrap()["insert"];
         assert_eq!(inserted[0]["config"]["provider"], "gateway");
         assert_eq!(inserted[0]["config"]["models"][0]["id"], "m");
         assert_eq!(inserted[0]["config"]["baseURL"], relay.base_url(&offers[0].provider));
         assert_eq!(inserted[0]["config"]["retryPolicy"]["maxRetries"], 100_000);
         assert_eq!(inserted[1]["config"]["retryPolicy"], json!({ "mode": "always" }), "this one is not paused");
+        let hosted = &inserted[2]["config"];
+        assert_eq!(
+            hosted["providers"],
+            json!([{ "id": "signed-in", "address": relay.base_url(&offers[2].provider), "name": "Signed In", "models": [{ "id": "s" }] }])
+        );
     }
 
     fn reach(hosts: &[&str]) -> Reach {

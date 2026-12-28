@@ -57,7 +57,8 @@ export function serveFiles(ctx, federation, log) {
     const device = /** @type {RemoteDevice | undefined} */ (await federation.requested(url, url.pathname === FILE ? has : undefined))
     if (device === undefined) return next()
     if (!there) {
-      refuse(response, 409, federation.elsewhere(device).message)
+      // With any other method, DSH only looks for the apps that it can offer.
+      refuse(response, 409, federation.elsewhere(device, request.method === 'POST').message)
       return
     }
     try {
