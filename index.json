@@ -22,6 +22,27 @@
       "title": "Quota",
       "description": "Use your Codex and Grok accounts together, see what is left and what your APIs cost, and set monthly limits.",
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNGQ2YmZlIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cGF0aCBkPSJNNS4yIDE4LjRhOSA5IDAgMSAxIDEzLjYgMCIvPgogIDxwYXRoIGQ9Ik0xMiAxMi42bDQtNC40Ii8+CiAgPGNpcmNsZSBjeD0iMTIiIGN5PSIxMi42IiByPSIxLjUiLz4KICA8cGF0aCBkPSJNOC42IDE4LjRoNi44Ii8+Cjwvc3ZnPgo="
+    },
+    {
+      "name": "@kozu/machine-brand",
+      "versions": [
+        {
+          "version": "2.2.0",
+          "publishTimestamp": 1798425446,
+          "engines": {
+            "dsh": "^0.4.0-rc.1"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/thekozugroup/Kozu-DSH",
+            "commit": "d3f4ff3723860d0daa6a1599e24c0f010a614426",
+            "path": "machine-brand"
+          }
+        }
+      ],
+      "title": "Headline",
+      "description": "Customize the sidebar and new-chat headline with one logo, native icon, or cut-out text badge.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzYiIGhlaWdodD0iMzYiIHZpZXdCb3g9IjAgMCAzNiAzNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KICA8cGF0aCBkPSJNOCAxOEM4IDEyLjQ4IDEyLjQ4IDggMTggOEgyMS41VjEySDE4QzE0LjY5IDEyIDEyIDE0LjY5IDEyIDE4VjE5LjVIOFoiIGZpbGw9IiM1QzcwQUYiLz4KICA8cGF0aCBkPSJNMjggMThDMjggMjMuNTIgMjMuNTIgMjggMTggMjhIMTQuNVYyNEgxOEMyMS4zMSAyNCAyNCAyMS4zMSAyNCAxOFYxNi41SDI4WiIgZmlsbD0iIzVDNzBBRiIvPgogIDxwYXRoIGQ9Ik0xOCAxNC41TDIxLjUgMThMMTggMjEuNUwxNC41IDE4WiIgZmlsbD0iIzVDNzBBRiIvPgo8L3N2Zz4K"
     }
   ]
 }
