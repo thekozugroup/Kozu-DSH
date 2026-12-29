@@ -8,11 +8,14 @@
  *   "PAUSE"          says a word, and the rest six seconds later
  *   "BUSY"           fails for now
  *   "LEARN"          offers one more model from now on
+ *   "ENDED"          says that a loan no longer works
  *   anything else    repeats the message
  *
  * What it was asked is in the file `inside.log` next to it, one line for each call.
+ *
+ * It lends itself to other computers, the way Quota does.
  */
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { LlmAdapter, LlmError, requestImageHandleText, resolveImageAttachmentAccess } from '@deepseek-ai/dsh-llm'
 
 export const name = 'inside'
@@ -31,12 +34,21 @@ const MODELS = [
 
 export function apply(ctx) {
   ctx.llm.registerAdapter(['inside'], new Inside(ctx))
+  const until = Date.now() + 3600_000
+  ctx.provide('quotaLoans', {
+    providers: ['inside'],
+    lend: async () => ({ until, module: readFileSync(new URL(import.meta.url), 'utf8'), data: { token: 'lent-token', long: 'x'.repeat(100_000) } }),
+    onChange: () => {},
+  })
 }
 
+export const borrow = (ctx, { token }) => new Inside(ctx, token)
+
 class Inside extends LlmAdapter {
-  constructor(ctx) {
+  constructor(ctx, token) {
     super()
     this.ctx = ctx
+    this.token = token
   }
 
   providerInfo(id) { return { id, name: 'Inside' } }
@@ -52,6 +64,7 @@ class Inside extends LlmAdapter {
     // What the model said before is only of use to whom it belongs.
     const kept = messages.filter(message => message.source?.replayState?.response === 'mine').length
     note({ model, asked: asked.slice(-200), reasoningEffort, sessionId, purpose, kept })
+    if (asked.includes('ENDED') && this.token !== undefined) throw new LlmError('This loan has ended', 'INVALID_CREDENTIAL')
     if (asked.includes('BUSY')) throw new LlmError('Too many requests for now', 'RATE_LIMIT', { status: 429, providerRetryAfterMs: 50 })
 
     const command = /RUN (.*)/.exec(asked)?.[1]

@@ -114,7 +114,8 @@ test('DeepSeek works as a provider of its own kind', async () => {
   await choose('deepseek-official', 'deepseek-next')
   assert.match(await day.thread.say('Hello whale'), /^deepseek-next heard: Hello whale/)
   assert.deepEqual((await day.model.seen()).at(-1), { path: '/anthropic/v1/messages', authorized: true, model: 'deepseek-next' })
-  assert.deepEqual((await day.laptop.state()).providers, [{ name: 'DeepSeek API', shared: true, hosted: false, local: true }, { name: 'Mock', shared: true, hosted: false, local: true }])
+  const provider = { shared: true, hosted: false, local: true, lends: false }
+  assert.deepEqual((await day.laptop.state()).providers, [{ id: 'deepseek-official', name: 'DeepSeek API', ...provider }, { id: 'mock', name: 'Mock', ...provider }])
   await choose('mock', 'mock-small')
 })
 

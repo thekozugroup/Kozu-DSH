@@ -21,7 +21,7 @@ The package has two parts: the plugin for the main Mac, and `dsh-remote`, a smal
 
 To install the published version, follow the [guide](https://github.com/thekozugroup/Kozu-DSH/blob/main/docs/remote.md). To build it yourself:
 
-1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.3.0.tgz`.
+1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.4.0.tgz`.
 2. In DSH, open **Plugins**, **Add plugin**. Enter the full path of that file, then choose **Install** and **Enable now**. Leave the file where it is: DSH reads it again when it repairs its plugins, for example after another one failed to install.
 3. Open **Remote** in the sidebar, choose **Add device**, and enter the SSH address of the other computer, for example `name@192.168.1.20`. A name from your `~/.ssh/config` works too, and so does a whole command like `ssh -p 2222 name@host`.
 4. Choose **Set up**, and answer what SSH asks, for example for the password. It is not saved.
@@ -49,7 +49,9 @@ You choose models on the main Mac. A new session on a device starts with the mod
 | The device is offline | Its workspaces stay in the sidebar and say so. |
 | The device restarted | Its threads go on once somebody has logged in there, on Linux right away. If it restarts again within seconds, they wait for a word from you. |
 
-A provider that you signed in to, such as a DeepSeek account, and one that another plugin adds, work only inside DSH on the main Mac. Devices use them through there, so sessions with their models always wait while the main Mac is away.
+A provider that you signed in to, such as a DeepSeek account, and one that another plugin adds, work only inside DSH on the main Mac. Devices use them through there, so sessions with their models wait while the main Mac is away.
+
+The subscriptions of [Quota](../Quota/README.md) are an exception. With **Keep working while … is offline**, the device gets a pass for them, and sessions go on: with Codex for 5 to 10 days, with Grok for 3 to 6 hours. A login that Quota follows in the Codex app may end sooner. The Remote page shows until when. Then the sessions wait, because only the main Mac can renew a sign-in: that works once, so a second computer that did it would end the sign-in on both. Quota does not count what a device uses alone. A device only gets passes for the subscriptions that the question named: after you add one, or if you agreed before 0.4.0, turn it off and on again.
 
 A provider at a `localhost` address, such as a local proxy, runs on the main Mac only. To keep working without the main Mac, a device needs that program too, at the same address.
 
@@ -96,7 +98,7 @@ Everything else is in `~/Library/Application Support/dsh-remote`, or `~/.local/s
 - To set a device up over SSH, the main Mac runs its own `ssh`, with your keys and your `~/.ssh/config`. What you enter goes to `ssh` and nowhere else.
 - A main Mac can replace `dsh-remote` on a device, with a newer version only.
 - The connection is direct, without an account or a server in between. It uses TLS 1.3, and each end accepts only the key it saw while pairing. A code works once, for 15 minutes.
-- A device does not get your provider keys. Its requests go through the main Mac, which adds them. Only **Keep working while … is offline** copies the keys, to a file that only your account can read. Turning it off, or removing the device, deletes them there. A device that is away does so once it connects again or, if you removed it, once you run the command there that DSH shows you.
+- A device does not get your provider keys. Its requests go through the main Mac, which adds them. Only **Keep working while … is offline** copies the keys, and passes for the subscriptions of Quota that end by themselves, to a file that only your account can read. What renews a sign-in never leaves the main Mac. Turning it off, or removing the device, deletes them there. A device that is away does so once it connects again or, if you removed it, once you run the command there that DSH shows you.
 - Threads run in DSH's sandbox. They can write to their workspace, to the shared downloads and to the temporary folders of the system. Anything else needs your approval, as usual.
 - A device listens on port 47800, or the next free one, in every network it is in. `dsh-remote setup --listen ADDRESS` limits that to one address, for example the one in your tailnet.
 
@@ -136,7 +138,7 @@ A Linux without systemd cannot be set up over SSH. Run the command from **Add de
 | `src/child` | The service on a device: pairing, projects, rules for threads, the way to the providers |
 | `src/dsh` | Finds, starts and talks to DSH |
 | `src/hub` | The main Mac's end of the connections. The plugin starts it |
-| `src/child/hosted.mjs` | A plugin for the DSH of a device: the providers that work only on the main Mac |
+| `src/child/hosted.mjs` | A plugin for the DSH of a device: the providers that work only on the main Mac, and what they lend through the service `quotaLoans` |
 | `plugin/lib/index.js` | Host half of the plugin. It merges the devices into the DSH of the main Mac |
 | `plugin/lib/client.js` | Page half: icons, dialogs, the Remote page |
 | `tests/e2e` | Whole days with real DSH hosts, in a temporary folder, with a model that belongs to the tests |

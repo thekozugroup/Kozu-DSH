@@ -9,6 +9,8 @@
  *
  * Some providers have neither, such as those the user signed in to. They work
  * only inside this Host, so it makes the calls of a device itself, see hosted.js.
+ * For a device that may work alone, the plugin that serves such a provider can
+ * lend what it takes for a while. Quota does, as the service `quotaLoans`.
  */
 import { remoteError } from './failure.js'
 import { pause } from './time.js'
@@ -51,12 +53,15 @@ const LISTING_MS = 10_000
 const LOADING_MS = 10_000
 /** A device needs about two seconds to take over a new provider. */
 const PATIENCE_MS = 8000
+/** A loan ends, so devices get a new one long before that. */
+const LOANS_MS = 600_000
 
 /**
  * @typedef {import('./hub.js').RemoteDevice} RemoteDevice
  * @typedef {import('./hub.js').Upstream} Upstream
  * @typedef {{ provider: string, model: string, reasoningEffort?: string }} Selection
  * @typedef {{ id: string, name: string, adapter: string, profile: Record<string, any>, upstream?: Upstream }} Provider
+ * @typedef {{ until: number, module: string, data: any }} Loan
  */
 
 export class Models {
@@ -68,6 +73,8 @@ export class Models {
   #soon
   /** @type {NodeJS.Timeout | undefined} */
   #again
+  /** @type {NodeJS.Timeout | undefined} */
+  #loans
   #started = false
   /** The models of the providers that devices cannot ask themselves. @type {Map<string, any[]>} */
   #lists = new Map()
@@ -76,7 +83,8 @@ export class Models {
   /**
    * What the UI says about the providers of this Host: whether devices can use
    * one, whether that takes this Host, and whether it runs on this computer.
-   * @type {{ name: string, shared: boolean, hosted: boolean, local: boolean }[]}
+   * And whether a device can get a pass for it.
+   * @type {{ id: string, name: string, shared: boolean, hosted: boolean, local: boolean, lends: boolean }[]}
    */
   providers = []
 
@@ -86,21 +94,33 @@ export class Models {
    * @param {import('./hosted.js').Hosted} options.hosted - makes the calls that only this Host can make.
    * @param {() => Iterable<RemoteDevice>} options.devices
    * @param {(deviceId: string) => boolean} options.trusted - whether the user lets this device keep the keys.
-   * @param {(deviceId: string, keys: 'sent' | 'stored' | undefined) => void} options.holding - whether the keys are on a device: maybe, for sure, or not.
+   * @param {(deviceId: string) => Record<string, number>} options.passes - the providers for which this device may get a pass.
+   * @param {(deviceId: string, keys: 'sent' | 'stored' | undefined, ends?: Record<string, number>) => void} options.holding - whether the keys are on a device: maybe, for sure, or not. And when the passes end that went along.
    * @param {(message: string) => void} options.log
    * @param {(text: string) => void} options.notice - tells the person.
    * @param {() => void} options.changed - `providers` is new.
    */
-  constructor({ ctx, hosted, devices, trusted, holding, log, notice, changed }) {
+  constructor({ ctx, hosted, devices, trusted, passes, holding, log, notice, changed }) {
     this.ctx = ctx
     this.hosted = hosted
     this.devices = devices
     this.trusted = trusted
+    this.passes = passes
     this.holding = holding
     this.log = log
     this.notice = notice
     this.changed = changed
     for (const event of NEWS) ctx.on(event, () => { this.refresh() })
+    ctx.inject(['quotaLoans'], (/** @type {any} */ scope) => {
+      scope.effect(() => {
+        const stop = scope.quotaLoans.onChange(() => { this.refresh() })
+        this.refresh()
+        return () => {
+          stop?.()
+          this.refresh()
+        }
+      })
+    })
   }
 
   /** This Host has all of its providers from now on. */
@@ -142,6 +162,7 @@ export class Models {
     this.#started = false
     clearTimeout(this.#soon)
     clearTimeout(this.#again)
+    clearTimeout(this.#loans)
     this.hosted.stop()
   }
 
@@ -231,25 +252,32 @@ export class Models {
     }))
     const providers = found.filter(provider => provider.upstream !== undefined || this.#lists.has(provider.id))
     const choices = await this.#choices(new Set(providers.map(provider => provider.id)))
+    const lender = this.ctx.get('quotaLoans')
+    // Worth as much as a sign-in, so only made for a device that gets it.
+    const loans = await this.#borrow(lender, new Set([...this.devices()].flatMap(device => device.linked ? Object.keys(this.passes(device.id)) : [])))
     this.providers = found.map(provider => ({
+      id: provider.id,
       name: provider.name,
       shared: providers.includes(provider),
       hosted: provider.upstream === undefined,
       local: provider.upstream !== undefined && onThisComputer(provider.upstream.baseUrl),
+      lends: lender?.providers.includes(provider.id) === true,
     }))
     this.changed()
     await Promise.all([...this.devices()].map(async (device) => {
       if (!device.linked) return
       const trusted = this.trusted(device.id)
-      const models = { providers: providers.map(provider => described(provider, trusted)), choices }
+      const passes = this.passes(device.id)
+      const models = { providers: providers.map(provider => described(provider, trusted, provider.id in passes ? loans.get(provider.id) : undefined)), choices }
       const text = JSON.stringify(models)
-      if (this.#sent.get(device.id) === text) return
       try {
-        // Noted before they leave: an answer that gets lost must not look like no keys.
-        if (trusted) this.holding(device.id, 'sent')
-        await device.ask({ op: 'setModels', models }, AbortSignal.timeout(SEND_MS))
-        this.#sent.set(device.id, text)
-        this.holding(device.id, trusted ? 'stored' : undefined)
+        if (this.#sent.get(device.id) !== text) {
+          // Noted before they leave: an answer that gets lost must not look like no keys.
+          if (trusted) this.holding(device.id, 'sent')
+          await device.ask({ op: 'setModels', models }, AbortSignal.timeout(SEND_MS))
+          this.#sent.set(device.id, text)
+        }
+        this.holding(device.id, trusted ? 'stored' : undefined, Object.fromEntries(models.providers.flatMap(({ id, loan }) => loan === undefined ? [] : [[id, loan.until]])))
       } catch (error) {
         this.#sent.delete(device.id)
         this.log(`${device.info.name} did not take over the AI providers: ${error instanceof Error ? error.message : String(error)}`)
@@ -258,6 +286,26 @@ export class Models {
         this.#again.unref()
       }
     }))
+  }
+
+  /**
+   * @param {{ providers: string[], lend(provider: string): Promise<Loan | undefined> } | undefined} lender
+   * @param {Set<string>} wanted - the providers for which a device may get one.
+   * @returns {Promise<Map<string, Loan>>}
+   */
+  async #borrow(lender, wanted) {
+    const loans = new Map()
+    await Promise.all((lender?.providers ?? []).filter(id => wanted.has(id)).map(async (id) => {
+      try {
+        const loan = await lender?.lend(id)
+        if (loan !== undefined) loans.set(id, loan)
+      } catch (error) {
+        this.log(`devices cannot use ${id} without this computer: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }))
+    clearTimeout(this.#loans)
+    if (wanted.size > 0) this.#loans = setTimeout(() => { this.refresh() }, LOANS_MS).unref()
+    return loans
   }
 
   /**
@@ -435,12 +483,13 @@ function scatteredBelow(root) {
  * With the keys, it goes to a provider on the internet by itself. One that runs
  * on this computer, or in the network around it, it still reaches through here.
  * Only while this computer is away does it look whether a provider answers at
- * the same address on its own side.
+ * the same address on its own side, or use what was lent for it.
  * @param {Provider} provider
  * @param {boolean} trusted
+ * @param {Loan} [loan]
  */
-function described({ id, adapter, profile, upstream }, trusted) {
-  if (upstream === undefined) return { id, adapter, route: 'parent', profile }
+function described({ id, adapter, profile, upstream }, trusted, loan) {
+  if (upstream === undefined) return { id, adapter, route: 'parent', ...(trusted && loan !== undefined ? { loan } : {}), profile }
   return {
     id, adapter,
     route: trusted && !isNearby(upstream.baseUrl) ? 'direct' : 'parent',

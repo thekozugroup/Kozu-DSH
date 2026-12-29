@@ -19,6 +19,11 @@ let lab, laptop, studio, project, thread
 const calls = () => readFileSync(join(laptop.folder, 'dsh/profiles/web/inside.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
 const own = () => calls().filter(call => call.sessionId === thread.id && call.purpose === undefined)
 
+const says = async (words, thread) => {
+  const { seq } = await thread.until(words, event => event.type === 'assistant/message' && JSON.stringify(event).includes(words), 60_000)
+  await thread.until('the end of its turn', event => event.type === 'turn/end' && event.seq > seq)
+}
+
 before(async () => {
   lab = await Lab.open()
   const model = await lab.model('unused')
@@ -35,7 +40,7 @@ after(() => lab?.close())
 
 test('a thread on the device uses it, with everything the model needs to know', async () => {
   const provider = await until('the provider', async () => (await laptop.state()).providers.find(({ name }) => name === 'Inside'))
-  assert.deepEqual(provider, { name: 'Inside', shared: true, hosted: true, local: false })
+  assert.deepEqual(provider, { id: 'inside', name: 'Inside', shared: true, hosted: true, local: false, lends: true })
   thread = await Thread.create(laptop.dsh, project)
   assert.equal(await thread.say('Hello there'), 'inner-large heard: Hello there')
   assert.equal(own().at(-1).reasoningEffort, 'low', 'the effort the provider suggests')
@@ -106,6 +111,44 @@ test('what the provider refuses is told as it said it', async () => {
   assert.ok(own().filter(call => call.asked === 'BUSY').length > 1, 'after some tries, as here')
 })
 
+test('a device that may keep the keys goes on with what the provider lent, and waits only for what that cannot do', async () => {
+  const { id } = await laptop.device('Studio')
+  const kept = () => readFileSync(join(studio.state, 'child/supplies.json'), 'utf8').includes('lent-token')
+  const there = join(studio.state, 'child/dsh/profiles/child/inside.log')
+  assert.ok(!kept())
+  await laptop.dsh.remote('trust', { device: id, trusted: true })
+  await until('the loan', kept)
+  assert.equal(await thread.say('Hello again'), 'inner-large heard: Hello again')
+  assert.ok(!existsSync(there), 'the Parent does it while it is there')
+
+  await thread.prompt('PAUSE alone')
+  await until('the call', () => own().at(-1).asked === 'PAUSE alone')
+  thread.close()
+  await laptop.stop('SIGKILL')
+  let dsh = studio.dsh()
+  let alone = new Thread(dsh, thread.id)
+  await says('inner-large heard: PAUSE alone', alone)
+  const [picture, text] = [{ type: 'image', mediaType: 'image/png', data: PNG }, 'Look']
+  assert.match(await (await alone.prompt(text, [picture, { type: 'text', text }])).reply(), /inner-large heard: Look \| Image .*request preview 1x1px/)
+
+  // Without the Parent it starts again as well.
+  alone.close()
+  await dsh.close()
+  await studio.stop()
+  await studio.start()
+  dsh = studio.dsh()
+  alone = new Thread(dsh, thread.id)
+  assert.match(await alone.say('RUN pwd'), /The command answered: [\s\S]*Solar-Tracker/)
+  await alone.prompt('ENDED')
+  alone.close()
+  await dsh.close()
+  await laptop.start()
+  thread = new Thread(laptop.dsh, thread.id)
+  await says('inner-large heard: ENDED', thread)
+  await laptop.dsh.remote('trust', { device: id, trusted: false })
+  await until('the end of the loan', () => !kept())
+})
+
 test('a thread waits for the Parent, and then goes on', async () => {
   await thread.prompt('RUN sleep 2; echo patient')
   thread.close()
@@ -113,7 +156,6 @@ test('a thread waits for the Parent, and then goes on', async () => {
   await new Promise(resolve => setTimeout(resolve, 6000))
   await laptop.start()
   thread = new Thread(laptop.dsh, thread.id)
-  const { seq } = await thread.until('the answer', event => event.type === 'assistant/message' && JSON.stringify(event).includes('The command answered: patient'), 60_000)
-  await thread.until('the end of its turn', event => event.type === 'turn/end' && event.seq > seq)
-  assert.equal(await thread.say('Thank you'), 'inner-large heard: Thank you')
+  await says('The command answered: patient', thread)
+  assert.match(await thread.say('Thank you'), /^inner-large heard: Thank you/)
 })

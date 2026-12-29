@@ -62,9 +62,11 @@ test('a device that is away keeps its place in the sidebar', async () => {
   assert.ok((await day.sessions()).some(item => item.sessionId === day.thread.id && !item.running))
   const device = await day.laptop.device('Studio')
   assert.ok(!device.online && device.trusted && device.icon.name === ICON)
+  for (const trusted of [false, true]) await day.laptop.dsh.remote('trust', { device: day.id, trusted })
+  assert.equal((await day.laptop.device('Studio')).keys, 'sent', 'what it has is open until it is back')
   await assert.rejects(day.laptop.dsh.call('session/create', { request: { workspaceId: day.solar } }), refuses('dshRemote/offline'))
   await day.studio.start()
-  await until('the return', async () => (await day.laptop.device('Studio')).online)
+  await until('the return', async () => (await day.laptop.device('Studio')).keys === 'stored')
   day.thread = new Thread(day.laptop.dsh, day.thread.id)
   assert.match(await day.thread.say('Welcome back'), /heard: Welcome back/)
 })
@@ -72,4 +74,5 @@ test('a device that is away keeps its place in the sidebar', async () => {
 test('the keys leave the device with the trust', async () => {
   await day.laptop.dsh.remote('trust', { device: day.id, trusted: false })
   await until('no key', () => !readFileSync(join(day.studio.state, 'child', 'supplies.json'), 'utf8').includes(KEY))
+  await until('the word of it', async () => (await day.laptop.device('Studio')).keys === undefined)
 })

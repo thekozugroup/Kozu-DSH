@@ -32,23 +32,26 @@ function dsh() {
     },
     agentDefaultModel: { currentSelection() { return this.owner.chosen } },
     content: settings,
+    // Services of other plugins, which may come and go.
+    get(name) { return this[name] },
+    inject([name], start) { if (this[name] !== undefined) start({ [name]: this[name], effect: (run) => { run() } }) },
   })
 }
 
-function sharing(trusted = [], log = assert.fail) {
-  const ctx = dsh()
+function sharing(trusted = [], log = assert.fail, services = {}, passes = {}) {
+  const ctx = Object.assign(dsh(), services)
   ctx.agentDefaultModel.owner = ctx
   const [told, choices] = [new Map(), new Map()]
   const device = id => ({ id, linked: true, info: { name: id }, ask: async ({ models }) => { told.set(id, models.providers); choices.set(id, models.choices) }, call: async (_endpoint, { args }) => { told.set(id, args.request); return { ok: true } } })
   const devices = [device('studio'), device('mini')]
-  const [keys, notices] = [[], []]
+  const [keys, notices, ends] = [[], [], new Map()]
   const hosted = { upstream: async provider => ({ baseUrl: `http://here/${provider}`, key: 'own', headers: [] }), stop() {} }
   const models = new Models({
     ctx, hosted, devices: () => devices, trusted: id => trusted.includes(id), log, changed: () => {},
-    holding: (id, state) => { keys.push([id, state]) }, notice: (text) => { notices.push(text) },
+    passes: id => passes[id] ?? {}, holding: (id, state, lasting) => { keys.push([id, state]); ends.set(id, lasting) }, notice: (text) => { notices.push(text) },
   })
   const sent = async () => { models.start(); await new Promise(resolve => setTimeout(resolve, 350)) }
-  return { ctx, models, told, choices, sent, devices, keys, notices }
+  return { ctx, models, told, choices, sent, devices, keys, notices, ends }
 }
 
 test('a device learns the providers, and a key only if the user trusts it', async () => {
@@ -63,11 +66,11 @@ test('a device learns the providers, and a key only if the user trusts it', asyn
   assert.deepEqual(mini.map(({ id, route }) => [id, route]), [['proxy', 'parent'], ['cloud', 'direct']])
   assert.deepEqual(mini[1].upstream, { baseUrl: 'https://ai.example/v1', key: KEY, headers: [] })
   assert.deepEqual(keys, [['mini', 'sent'], ['studio', undefined], ['mini', 'stored']])
-  assert.deepEqual(models.providers, [
-    { name: 'proxy', shared: true, hosted: false, local: true }, { name: 'cloud', shared: true, hosted: false, local: false },
-    // Their models could not be listed.
-    { name: 'signed-in', shared: false, hosted: true, local: false }, { name: 'of a plugin', shared: false, hosted: true, local: false },
-  ], 'a provider the user never set up is not mentioned')
+  const provider = { shared: true, hosted: false, local: false, lends: false }
+  // The models of the last two could not be listed.
+  const [cloud, inner] = [provider, { ...provider, shared: false, hosted: true }]
+  assert.deepEqual(models.providers, Object.entries({ proxy: { ...provider, local: true }, cloud, 'signed-in': inner, 'of a plugin': inner })
+    .map(([id, rest]) => ({ id, name: id, ...rest })), 'a provider the user never set up is not mentioned')
 })
 
 test('a device gets the models DeepSeek listed for this computer', async () => {
@@ -124,10 +127,64 @@ test('a device gets a provider that works only here, without its settings', asyn
   assert.deepEqual(models.providers.map(({ shared, hosted }) => [shared, hosted]), [[true, true], [true, true], [true, true]])
 })
 
+test('a device gets what a provider lends if the user agreed to it, and a new loan when there is one', async () => {
+  const logs = []
+  const lent = []
+  let news
+  const quotaLoans = {
+    providers: ['of a plugin', 'signed-in', 'not here'],
+    lend: async (id) => {
+      lent.push(id)
+      if (id === 'signed-in') throw new Error('no sign-in')
+      return id === 'of a plugin' ? { until: lent.length, module: 'code', data: { token: 'lent' } } : undefined
+    },
+    onChange: (listener) => { news = listener },
+  }
+  const passes = {}
+  const { ctx, models, told, sent, ends } = sharing(['mini', 'studio'], text => logs.push(text), { quotaLoans }, passes)
+  Object.assign(ctx.llm, { listModels: async () => [{ id: 'inner' }], resolveModelInfo: async (provider, id) => ({ provider, id }) })
+  await sent()
+  assert.deepEqual([lent, models.providers.find(({ id }) => id === 'of a plugin').lends], [[], true], 'keys are not passes')
+  passes.mini = { 'of a plugin': 0, 'signed-in': 0 }
+  await sent()
+  const loans = id => told.get(id).filter(provider => provider.loan !== undefined).map(({ id, route, loan }) => [id, route, loan.until])
+  assert.deepEqual([loans('mini'), loans('studio')], [[['of a plugin', 'parent', 1]], []])
+  assert.deepEqual([ends.get('mini'), lent], [{ 'of a plugin': 1 }, ['of a plugin', 'signed-in']])
+  assert.match(logs.join(), /signed-in without this computer: no sign-in/)
+  news()
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.deepEqual(loans('mini'), [['of a plugin', 'parent', 3]])
+  models.stop()
+})
+
+const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)) }
+
+test('a device gets a loan later if there was none at first', async (t) => {
+  const quotaLoans = { providers: ['of a plugin'], lend: async () => quotaLoans.loan, loan: undefined, onChange: () => {} }
+  const { ctx, told, models, ends } = sharing(['mini'], assert.fail, { quotaLoans }, { mini: { 'of a plugin': 0 } })
+  Object.assign(ctx.llm, { listModels: async () => [{ id: 'inner' }], resolveModelInfo: async (provider, id) => ({ provider, id }) })
+  const lent = () => told.get('mini').find(({ id }) => id === 'of a plugin').loan
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  // The first lists of models are news, so this device is told twice.
+  const pass = async (ms) => { for (const step of [ms, 300, 300]) { t.mock.timers.tick(step); await settle() } }
+  models.start()
+  await pass(300)
+  assert.equal(lent(), undefined)
+  quotaLoans.loan = { until: 1, module: 'code', data: {} }
+  await pass(300)
+  assert.equal(lent(), undefined, 'nothing asks for it yet')
+  await pass(600_000)
+  assert.deepEqual(lent(), quotaLoans.loan)
+  ends.clear()
+  models.refresh()
+  await pass(300)
+  assert.deepEqual(ends.get('mini'), { 'of a plugin': 1 }, 'what it has is noted again after a switch off and on')
+  models.stop()
+})
+
 test('a provider that does not list its models does not keep the others from the devices', async (t) => {
   const { ctx, told, models } = sharing()
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)) }
   /** @type {(models: any[]) => void} */
   let answer = () => {}
   ctx.llm.listModels = provider => provider === 'signed-in' ? new Promise((resolve) => { answer = resolve }) : Promise.resolve([])

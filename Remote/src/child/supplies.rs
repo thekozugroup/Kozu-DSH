@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::config;
 use crate::identity::Fingerprint;
 use crate::paths::StateDir;
-use crate::proto::{Models, Provider, Route, Rules, Upstream};
+use crate::proto::{Loan, Models, Provider, Route, Rules, Upstream};
 
 const FILE: &str = "supplies.json";
 
@@ -38,6 +38,7 @@ pub struct Source {
     pub parent: Fingerprint,
     pub route: Route,
     pub upstream: Option<Upstream>,
+    pub loan: Option<Loan>,
 }
 
 impl Offer {
@@ -84,15 +85,20 @@ impl Supplies {
     }
 
     /// Only news moves a Parent to the end. Otherwise two that connect in turn
-    /// would make DSH load the providers again each time.
+    /// would make DSH load the providers again each time. A loan is no news: it
+    /// is renewed all the time, and says nothing about what the person wants.
     fn set(&mut self, parent: Fingerprint, change: impl FnOnce(&mut Supply)) {
-        let known = self.list.iter().find(|supply| supply.parent == parent);
-        let mut supply = known.cloned().unwrap_or(Supply { parent, models: Models::default(), rules: Rules::default() });
+        let place = self.list.iter().position(|supply| supply.parent == parent);
+        let known = place.map(|place| self.list[place].clone());
+        let mut supply = known.clone().unwrap_or(Supply { parent, models: Models::default(), rules: Rules::default() });
         change(&mut supply);
-        if known != Some(&supply) {
-            self.list.retain(|known| known.parent != parent);
-            self.list.push(supply);
-            self.unsaved = true;
+        self.unsaved |= known.as_ref() != Some(&supply);
+        match place {
+            Some(place) if known.map(without_loans) == Some(without_loans(supply.clone())) => self.list[place] = supply,
+            _ => {
+                self.list.retain(|known| known.parent != parent);
+                self.list.push(supply);
+            }
         }
     }
 
@@ -114,9 +120,9 @@ impl Supplies {
         let mut offers: Vec<Offer> = Vec::new();
         for supply in self.list.iter().rev() {
             for provider in &supply.models.providers {
-                let source = Source { parent: supply.parent, route: provider.route, upstream: provider.upstream.clone() };
+                let source = Source { parent: supply.parent, route: provider.route, upstream: provider.upstream.clone(), loan: provider.loan.clone() };
                 match offers.iter_mut().find(|offer| offer.provider.id == provider.id) {
-                    None => offers.push(Offer { provider: Provider { upstream: None, ..provider.clone() }, sources: vec![source] }),
+                    None => offers.push(Offer { provider: Provider { upstream: None, loan: None, ..provider.clone() }, sources: vec![source] }),
                     Some(offer) if is_same_service(&offer.provider, provider) => {
                         add_models(&mut offer.provider, provider);
                         offer.sources.push(source);
@@ -148,6 +154,13 @@ pub fn delete(state: &StateDir) -> Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
     }
+}
+
+fn without_loans(mut supply: Supply) -> Supply {
+    for provider in &mut supply.models.providers {
+        provider.loan = None;
+    }
+    supply
 }
 
 /// Whether a request made for one of them makes sense to the other.
@@ -242,6 +255,21 @@ mod tests {
         supplies.set_rules(laptop, rules("Be kind."));
         supplies.set_rules(desktop, rules("Be brief."));
         assert_eq!(supplies.rules(), rules("Be kind."));
+    }
+
+    #[test]
+    fn a_new_loan_changes_nothing_else_and_stays_with_its_source() {
+        let (desktop, laptop) = (key(), key());
+        let lent = |until: u64| models(json!([{ "id": "inside", "adapter": "hosted", "profile": {}, "loan": { "until": until, "data": "hunter2" } }]));
+        let mut supplies = Supplies::default();
+        supplies.set_models(desktop, lent(1));
+        supplies.set_models(laptop, lent(2));
+        supplies.set_models(desktop, lent(3));
+        let [offer] = &supplies.offers()[..] else { panic!("one service") };
+        assert_eq!(offer.provider.loan, None);
+        let loans: Vec<_> = offer.sources.iter().map(|source| (source.parent, source.loan.as_ref().unwrap().until)).collect();
+        assert_eq!(loans, [(laptop, 2), (desktop, 3)]);
+        assert!(supplies.unsaved && !format!("{offer:?}").contains("hunter2"));
     }
 
     #[test]
