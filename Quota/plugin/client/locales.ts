@@ -85,7 +85,7 @@ export const en = {
   planUnknown: 'Quota could not read how much of this plan is used.',
   signIn: 'Sign in',
   addAccountTo: 'Add a {name} account',
-  noAccounts: 'No {name} accounts yet.',
+  noSubscriptions: 'No subscriptions yet.',
   all: 'All',
   accounts: '{count} accounts',
   oneAccount: '1 account',

@@ -1,4 +1,4 @@
-/** The Codex and Grok pools: what is left altogether, and each account. Below them, the plans DSH itself keeps. */
+/** The subscriptions the user has added: Quota's own pools with their accounts, then the plans DSH itself keeps. */
 import { useEffect, useId, useState } from 'react'
 import {
   Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconPlusOutlineRegular, Modal, SegmentedControl, Tag,
@@ -13,8 +13,9 @@ import type {
 
 type Props = { t: Translate; call: Call; source: Sources['subscriptions'] }
 
-export function Subscriptions(props: Props) {
+export function Subscriptions({ apis, ...props }: Props & { apis: Sources['apis'] }) {
   const { t, source } = props
+  const plans = useSource(apis).value?.apis.filter(({ plan }) => plan)
   return (
     <Loaded t={t} source={source}>
       {value => (
@@ -24,7 +25,9 @@ export function Subscriptions(props: Props) {
               <div className="kq-card">{value.importable.map(found => <ImportRow key={found.id} {...props} found={found} pools={value.pools} />)}</div>
             </Group>
           )}
-          {value.pools.map(pool => <PoolGroup key={pool.provider} {...props} pool={pool} />)}
+          {value.pools.filter(({ accounts }) => accounts.length > 0).map(pool => <PoolGroup key={pool.provider} {...props} pool={pool} />)}
+          {plans?.length === 0 && value.importable.length === 0 && value.pools.every(({ accounts }) => accounts.length === 0)
+            && <p className="kq-empty">{t('noSubscriptions')}</p>}
         </>
       )}
     </Loaded>
@@ -76,30 +79,25 @@ function PoolGroup({ pool, ...props }: Props & { pool: Pool }) {
   const open = chosen ?? signedOut > 0
   const id = useId()
   return (
-    <Group title={name} {...pool.provider === 'grok' && accounts.length > 0 ? { note: t('grokMedia') } : {}}>
-      {accounts.length === 0 && <p className="kq-empty">{t('noAccounts', { name })}</p>}
-      {accounts.length > 0 && included.length === 0 && <Notice text={t('noneIncluded', { name })} />}
-      {accounts.length > 0 && (
-        <div className="kq-card">
-          <Row title={<strong>{t('all')}</strong>}
-            tags={<><Tag tone="neutral">{t(several ? 'accounts' : 'oneAccount', { count: accounts.length })}</Tag>{signedOut > 0 && <Tag tone="danger">{t('needsLogin')}</Tag>}</>}>
-            <Button variant="ghost" size="sm" className="kq-expand" aria-label={t(open ? 'hideAccounts' : 'showAccounts', { name })} aria-expanded={open} aria-controls={id}
-              icon={open ? <IconChevronUpOutlineRegular size={16} /> : <IconChevronDownOutlineRegular size={16} />} onClick={() => { setChosen(!open) }} />
-          </Row>
-          {combined.length === 0
-            ? <Row title={t('usage')} hint={t('togetherUnknown')}><span className="kq-value">{t('unknown')}</span></Row>
-            : combined.map(window => <WindowRow key={window.id} t={t} window={window} owner={`${name}, ${t('all')}`} />)}
-          {credits.length > 0 && <Row title={t('paidCredits')}><span className="kq-value">{whole(Math.round(credits.reduce((sum, amount) => sum + amount, 0)))}</span></Row>}
-          {several && <RuleRow {...props} pool={pool} />}
-        </div>
-      )}
-      {accounts.length > 0 && (
-        <div id={id} className="kq-accounts" hidden={!open}>
-          {accounts.map(account => (
-            <AccountCard key={account.id} {...props} account={account} choice={several || account.paused} onSignIn={() => { setLogin(account) }} />
-          ))}
-        </div>
-      )}
+    <Group title={name} {...pool.provider === 'grok' ? { note: t('grokMedia') } : {}}>
+      {included.length === 0 && <Notice text={t('noneIncluded', { name })} />}
+      <div className="kq-card">
+        <Row title={<strong>{t('all')}</strong>}
+          tags={<><Tag tone="neutral">{t(several ? 'accounts' : 'oneAccount', { count: accounts.length })}</Tag>{signedOut > 0 && <Tag tone="danger">{t('needsLogin')}</Tag>}</>}>
+          <Button variant="ghost" size="sm" className="kq-expand" aria-label={t(open ? 'hideAccounts' : 'showAccounts', { name })} aria-expanded={open} aria-controls={id}
+            icon={open ? <IconChevronUpOutlineRegular size={16} /> : <IconChevronDownOutlineRegular size={16} />} onClick={() => { setChosen(!open) }} />
+        </Row>
+        {combined.length === 0
+          ? <Row title={t('usage')} hint={t('togetherUnknown')}><span className="kq-value">{t('unknown')}</span></Row>
+          : combined.map(window => <WindowRow key={window.id} t={t} window={window} owner={`${name}, ${t('all')}`} />)}
+        {credits.length > 0 && <Row title={t('paidCredits')}><span className="kq-value">{whole(Math.round(credits.reduce((sum, amount) => sum + amount, 0)))}</span></Row>}
+        {several && <RuleRow {...props} pool={pool} />}
+      </div>
+      <div id={id} className="kq-accounts" hidden={!open}>
+        {accounts.map(account => (
+          <AccountCard key={account.id} {...props} account={account} choice={several || account.paused} onSignIn={() => { setLogin(account) }} />
+        ))}
+      </div>
       {login !== null && <LoginDialog {...props} pool={pool} account={login} onClose={() => { setLogin(null) }} />}
     </Group>
   )
