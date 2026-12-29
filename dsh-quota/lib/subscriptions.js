@@ -15,6 +15,12 @@ function quotaError(code, message) {
 
 // subscriptions/choices.ts
 var KEPT = 1000;
+function chats(ctx) {
+  return function chatOf(session) {
+    const { origin, parentSession } = ctx.get("sessions")?.get(session)?.header ?? {};
+    return origin === "subagent" && parentSession !== undefined ? chatOf(parentSession) : session;
+  };
+}
 
 class Choices {
   store;
@@ -424,9 +430,9 @@ class Logins {
   async own(id) {
     return asOwn(await this.credentials.readRecord(recordKey(id)));
   }
-  async access(account) {
+  async access(account, lasting = false) {
     const { id, provider } = account;
-    const known = (access) => ({ access, upstream: null, plan: null, ...identify(provider, access) });
+    const known = ({ access, expires }) => ({ access, expires, upstream: null, plan: null, ...identify(provider, access) });
     const own = await this.own(id);
     if (own === null) {
       if (account.from === null)
@@ -435,19 +441,24 @@ class Logins {
       if (login?.id !== id || login.expires - this.io.now() < MARGIN) {
         throw quotaError("needs_login", `The login of a ${NAMES[account.provider]} account no longer works and only the Codex app may renew it. Use it there once, or sign in here.`);
       }
-      return { access: login.access, upstream: login.upstream, plan: login.plan };
+      return login;
     }
     const refused = this.isRefused(own.access);
-    if (own.refresh === "" || refused && this.io.now() - own.renewedAt < REFUSED_FOR) {
+    const left = own.expires - this.io.now();
+    const isFinal = own.refresh === "";
+    if (isFinal && refused && own.expires > 0) {
+      await this.credentials.modifyRecord(recordKey(id), async (current) => asOwn(current)?.access === own.access ? asRecord({ ...own, expires: 0 }) : undefined).catch(() => {});
+    }
+    if (isFinal && (refused || left <= RENEW_EARLY) || refused && this.io.now() - own.renewedAt < REFUSED_FOR) {
       throw quotaError("needs_login", `The login of a ${NAMES[account.provider]} account has ended. Sign in again.`);
     }
-    if (!refused && own.expires - this.io.now() > RENEW_EARLY)
-      return known(own.access);
+    if (!refused && (isFinal || left > (lasting ? Math.max(RENEW_EARLY, (own.expires - own.renewedAt) / 2) : RENEW_EARLY)))
+      return known(own);
     try {
-      return known((await this.renew(account, own)).access);
+      return known(await this.renew(account, own));
     } catch (error) {
-      if (error?.code !== "needs_login" && !refused && own.expires - this.io.now() > MARGIN)
-        return known(own.access);
+      if (!refused && own.expires - this.io.now() > (error?.code === "needs_login" ? RENEW_EARLY : MARGIN))
+        return known(own);
       throw error;
     }
   }
@@ -1532,6 +1543,8 @@ class SubscriptionAdapter extends LlmAdapter {
   }
   async count(account, model, tokens) {
     const { service: { provider, name, pricedAs }, record, warn } = this.options;
+    if (record === undefined)
+      return;
     try {
       const price = await priceOf({ provider: pricedAs, model, inputTokens: tokens?.inputTokens ?? 0 });
       await record({
@@ -2090,11 +2103,7 @@ function applySubscriptions(ctx, { record, dataDir, io: replaced }) {
   const resets = new Resets(io, store, logins, () => pool);
   const choices = new Choices(store);
   const ruleOf = (provider) => store.read("rules").find((entry) => entry.provider === provider)?.rule ?? "soonest";
-  const chatOf = (session) => {
-    const { origin, parentSession } = ctx.get("sessions")?.get(session)?.header ?? {};
-    return origin === "subagent" && parentSession !== undefined ? chatOf(parentSession) : session;
-  };
-  const pool = new Pool(io, logins, accounts, ruleOf, choices, chatOf, (id, credits, askedAt) => resets.settle(id, credits, askedAt));
+  const pool = new Pool(io, logins, accounts, ruleOf, choices, chats(ctx), (id, credits, askedAt) => resets.settle(id, credits, askedAt));
   const change = (id, named, added) => {
     store.update("accounts", (all) => added !== undefined && !all.some((old) => old.id === id) ? [...all, added] : all.map((old) => old.id === id ? { ...old, ...named } : old));
     pool.changed();
@@ -2204,6 +2213,7 @@ function applySubscriptions(ctx, { record, dataDir, io: replaced }) {
       if (rule !== "soonest" && rule !== "turns" && rule !== "off")
         throw quotaError("invalid", "rule must be soonest, turns or off.");
       store.update("rules", (all) => [...all.filter((entry) => entry.provider !== provider), { provider, rule }]);
+      pool.changed();
       return view();
     },
     "chat.options": async (params) => chatOptions(params),
@@ -2212,12 +2222,14 @@ function applySubscriptions(ctx, { record, dataDir, io: replaced }) {
         throw quotaError("invalid", "on must be true or false.");
       chatOptions(params);
       choices.pick(params.provider, params.chat, { fast: on });
+      pool.changed();
       return chatOptions(params);
     },
     "chat.account": async ({ id, ...params }) => {
       if (!chatOptions(params).account?.choices.some((choice) => choice.id === id))
         throw quotaError("invalid", "This account cannot be picked.");
       choices.pick(params.provider, params.chat, { account: id });
+      pool.changed();
       return chatOptions(params);
     },
     "login.start": async ({ provider }) => {
@@ -2235,6 +2247,23 @@ function applySubscriptions(ctx, { record, dataDir, io: replaced }) {
       return { result, subscriptions: await view() };
     }
   };
+  const lend = async (provider) => {
+    const lent = await Promise.all(accounts().filter((account) => account.provider === provider && !account.paused).map(async (account) => {
+      const { id, credits } = account;
+      const { access, expires } = await logins.access(account, true).catch(() => ({ access: "", expires: 0 }));
+      return { id, credits, access, expires };
+    }));
+    const ends = lent.map(({ expires }) => expires).filter(Boolean);
+    const latest = choices.of(provider);
+    const rule = ruleOf(provider);
+    return ends.length === 0 ? undefined : {
+      until: rule === "off" ? Math.min(...ends) : Math.max(...ends),
+      provider,
+      accounts: lent,
+      rule,
+      choices: store.read("choices").filter((choice) => choice.provider === provider && (choice.chat === null || choice.account !== latest.account || choice.fast !== latest.fast))
+    };
+  };
   ctx.effect(() => () => {
     signIn.close();
     store.close();
@@ -2249,6 +2278,7 @@ function applySubscriptions(ctx, { record, dataDir, io: replaced }) {
   }
   return {
     engine: pool,
+    lend,
     async call(method, params, signal) {
       signal?.throwIfAborted();
       if (!Object.hasOwn(actions, method))
