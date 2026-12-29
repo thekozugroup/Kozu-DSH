@@ -223,6 +223,7 @@ export class Mac {
     }
     const quota = applySubscriptions(context, { record: () => {}, dataDir: this.dataDir, io: { ...this.io, home: this.home } })
     this.engine = quota.engine
+    this.lend = quota.lend
     this.call = async (method, params = {}) => {
       try {
         const value = await quota.call(method, params)

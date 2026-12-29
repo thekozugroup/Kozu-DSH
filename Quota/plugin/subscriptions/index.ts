@@ -1,9 +1,10 @@
 // The subscription engine: Codex and Grok accounts, their quota, and the token for each request.
 import type { ChatOptions, Methods, PoolRule, QuotaWindow, SubscriptionAccount, SubscriptionProvider, Subscriptions, UsageRecord } from '../client/types'
 import { quotaError } from '../lib/failure.js'
-import { Choices } from './choices'
+import { Choices, chats } from './choices'
 import type { Engine } from './contract'
 import { type Account, type Credentials, type Io, realIo, Store } from './io'
+import type { Loan } from './loan'
 import { asRecord, Logins, recordKey } from './logins'
 import { applyModels } from './models/index'
 import { Pool } from './pool'
@@ -26,7 +27,7 @@ interface Options {
 type EngineMethod = 'subscriptions' | `account.${string}` | `pool.${string}` | `chat.${string}` | `login.${string}` | `reset.${string}`
 type Actions = { [M in keyof Methods as M extends EngineMethod ? M : never]: (params: Methods[M]['params']) => Promise<Methods[M]['value']> }
 
-export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced }: Options): { engine: Engine; call(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> } {
+export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced }: Options): { engine: Engine; lend(provider: SubscriptionProvider): Promise<Loan | undefined>; call(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> } {
   const io: Io = { ...realIo, ...replaced }
   const { credentials } = ctx
   const store = new Store(dataDir)
@@ -35,11 +36,7 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
   const resets: Resets = new Resets(io, store, logins, () => pool)
   const choices = new Choices(store)
   const ruleOf = (provider: SubscriptionProvider): PoolRule => store.read('rules').find(entry => entry.provider === provider)?.rule ?? 'soonest'
-  const chatOf = (session: string): string => {
-    const { origin, parentSession } = ctx.get('sessions')?.get(session)?.header ?? {}
-    return origin === 'subagent' && parentSession !== undefined ? chatOf(parentSession) : session
-  }
-  const pool = new Pool(io, logins, accounts, ruleOf, choices, chatOf, (id, credits, askedAt) => resets.settle(id, credits, askedAt))
+  const pool = new Pool(io, logins, accounts, ruleOf, choices, chats(ctx), (id, credits, askedAt) => resets.settle(id, credits, askedAt))
 
   /** Changes only what is named: another process may be changing the rest. `added` is for an account that is not there. */
   const change = (id: string, named: Partial<Account>, added?: Account) => {
@@ -145,6 +142,7 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
       known(provider)
       if (rule !== 'soonest' && rule !== 'turns' && rule !== 'off') throw quotaError('invalid', 'rule must be soonest, turns or off.')
       store.update('rules', all => [...all.filter(entry => entry.provider !== provider), { provider, rule }])
+      pool.changed()
       return view()
     },
     'chat.options': async params => chatOptions(params),
@@ -152,11 +150,13 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
       if (typeof on !== 'boolean') throw quotaError('invalid', 'on must be true or false.')
       chatOptions(params)
       choices.pick(params.provider, params.chat, { fast: on })
+      pool.changed()
       return chatOptions(params)
     },
     'chat.account': async ({ id, ...params }) => {
       if (!chatOptions(params).account?.choices.some(choice => choice.id === id)) throw quotaError('invalid', 'This account cannot be picked.')
       choices.pick(params.provider, params.chat, { account: id })
+      pool.changed()
       return chatOptions(params)
     },
     'login.start': async ({ provider }) => {
@@ -175,6 +175,25 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
     },
   }
 
+  /** What another computer of the user needs to go on with a subscription for a while, see loan.ts. */
+  const lend = async (provider: SubscriptionProvider): Promise<Loan | undefined> => {
+    const lent = await Promise.all(accounts().filter(account => account.provider === provider && !account.paused).map(async (account) => {
+      const { id, credits } = account
+      // One without a token goes along too: a chat on it has to wait, and not to go on with another account.
+      const { access, expires } = await logins.access(account, true).catch(() => ({ access: '', expires: 0 }))
+      return { id, credits, access, expires }
+    }))
+    const ends = lent.map(({ expires }) => expires).filter(Boolean)
+    const latest = choices.of(provider)
+    const rule = ruleOf(provider)
+    return ends.length === 0 ? undefined : {
+      // With pooling off every chat stays with its account, so the first token that ends counts.
+      until: rule === 'off' ? Math.min(...ends) : Math.max(...ends), provider, accounts: lent, rule,
+      choices: store.read('choices').filter(choice => choice.provider === provider
+        && (choice.chat === null || choice.account !== latest.account || choice.fast !== latest.fast)),
+    }
+  }
+
   ctx.effect(() => () => {
     signIn.close()
     store.close()
@@ -190,6 +209,7 @@ export function applySubscriptions(ctx: Context, { record, dataDir, io: replaced
 
   return {
     engine: pool,
+    lend,
     async call(method, params, signal) {
       signal?.throwIfAborted()
       if (!Object.hasOwn(actions, method)) throw quotaError('invalid', `There is no method ${method}.`)

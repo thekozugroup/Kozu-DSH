@@ -38,7 +38,7 @@ interface Call {
 export interface AdapterOptions {
   service: Service
   engine: Engine
-  record: (usage: UsageRecord) => unknown
+  record?: (usage: UsageRecord) => unknown
   /** Keeps the list of models. */
   file: string
   fetch: typeof fetch
@@ -269,6 +269,7 @@ export class SubscriptionAdapter extends LlmAdapter {
 
   private async count(account: string, model: string, tokens: Tokens & { cacheWriteTokens?: number } | null): Promise<void> {
     const { service: { provider, name, pricedAs }, record, warn } = this.options
+    if (record === undefined) return
     try {
       const price = await priceOf({ provider: pricedAs, model, inputTokens: tokens?.inputTokens ?? 0 })
       await record({

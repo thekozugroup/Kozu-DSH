@@ -42,7 +42,6 @@ export class Pool implements Engine {
     private readonly accounts: () => Account[],
     private readonly rule: (provider: SubscriptionProvider) => PoolRule,
     private readonly choices: Choices,
-    /** The chat a subagent works for, whose picks it follows. Any other session is its own. */
     private readonly chatOf: (session: string) => string,
     /** Told every list of resets, with the time it was asked for. */
     private readonly credits: (id: string, credits: Quota['credits'], askedAt: number) => void,

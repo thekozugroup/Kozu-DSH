@@ -37,3 +37,21 @@ export async function apply(ctx) {
 ```
 
 `state`, `images`, `questions` and the answers are those of `classify` in `@earendil-works/pi-ai`, whose catalogue also decides which models there are. Today that covers OpenAI and OpenRouter among the usual providers. Quota adds Google's own, which work with a Gemini API key.
+
+## Subscriptions on another computer
+
+Another plugin can lend a subscription to another computer of the user, which then uses its models while this Mac cannot be reached. [Remote](../Remote/README.md) does. Quota offers this as the service `quotaLoans`:
+
+```js
+export const inject = ['quotaLoans']
+export async function apply(ctx) {
+  for (const id of ctx.quotaLoans.providers) { // as DSH calls them, such as quota-codex
+    const loan = await ctx.quotaLoans.lend(id) // { until, module, data }, or undefined if no account works
+  }
+  const stop = ctx.quotaLoans.onChange(() => {}) // an account or a pick is new, so lend again
+}
+```
+
+A loan is plain JSON. `until` is how long every chat can use it, in milliseconds. `module` is the text of an ES module, made from `plugin/subscriptions/loan.ts`. A plugin in the DSH of the other computer imports it, and `borrow(ctx, data)` then gives the `LlmAdapter` of the provider, with the accounts, the rule and the picks the user has here.
+
+A loan is worth as much as a login, so it must only go where the user wants it. It holds access tokens, but never what renews them: that works once, and using it on two computers can end the login on both. Quota first renews its own logins that have less than half of their life left. So a loan lasts at least 5 days for Codex, whose tokens last 10, and at least 3 hours for Grok, whose tokens last 6. The login of the Codex app goes along as it is. Requests made there do not appear in **Usage**.

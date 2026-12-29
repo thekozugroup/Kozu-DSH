@@ -3,6 +3,7 @@
  * The Host half of Quota: it starts the core, answers the page, counts what
  * DSH's model requests use, and refuses those over a monthly limit.
  */
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { dshPath } from '@deepseek-ai/dsh-home-paths'
 import { apis, configured, OWN, payerOf } from './apis.js'
@@ -71,7 +72,7 @@ export function apply(ctx) {
     return limits.has(id) ? guarded(() => limits.refusal(id, () => provider(id).name, signal), counted) : counted()
   }, { global: true })
 
-  /** @type {Promise<{ engine: any, call: (method: string, params: unknown, signal: AbortSignal) => Promise<unknown> }> | undefined} */
+  /** @type {Promise<{ engine: any, lend: (provider: any) => Promise<any>, call: (method: string, params: unknown, signal: AbortSignal) => Promise<unknown> }> | undefined} */
   let subscriptions
   // Plugins of their own, so that nothing that goes wrong in them reaches the rest. DSH logs it.
   ctx.plugin({
@@ -80,7 +81,15 @@ export function apply(ctx) {
     apply: async (/** @type {any} */ scope) => {
       // @ts-ignore: build.mjs makes it.
       subscriptions = import('./subscriptions.js').then(({ applySubscriptions }) => applySubscriptions(scope, { record, dataDir }))
-      const { engine } = await subscriptions
+      const { engine, lend } = await subscriptions
+      scope.provide('quotaLoans', {
+        providers: [...OWN],
+        lend: async (/** @type {string} */ id) => {
+          const data = await lend(id.replace('quota-', ''))
+          return data && { until: data.until, module: await readFile(new URL('loan.js', import.meta.url), 'utf8'), data }
+        },
+        onChange: (/** @type {() => void} */ listener) => engine.onChange(listener),
+      })
       scope.plugin({
         name: 'dsh-quota-media',
         apply: async (/** @type {any} */ inner) => {
