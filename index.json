@@ -100,6 +100,19 @@
       "name": "@kozu/dsh-remote",
       "versions": [
         {
+          "version": "0.4.0",
+          "publishTimestamp": 1798514364,
+          "engines": {
+            "dsh": ">=0.4.0-rc.1 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/thekozugroup/Kozu-DSH",
+            "commit": "3399a04b4e6e9b0d6fdd07d10c98e189c1dff307",
+            "path": "dsh-remote"
+          }
+        },
+        {
           "version": "0.3.0",
           "publishTimestamp": 1798442744,
           "engines": {
