@@ -74,9 +74,12 @@ window.__ModuleLoader__.load({
       trustOff: 'Requests to your AI providers go through {computer}. While it is offline, sessions on {name} wait, and continue once it is back.',
       trustOn: '{name} has a copy of your provider keys and reaches the providers by itself.',
       trustSoon: 'Your provider keys are copied to {name} as soon as it connects.',
-      trustLeft: 'Your provider keys are still on {name}. They are deleted when it connects again. If it is lost, revoke them at the providers.',
+      trustLeft: 'Your provider keys are still on {name}. They are deleted when it connects again. If it is lost, revoke them and sign out at the providers.',
       trustLocal: '{providers} runs on {computer}. While {computer} is offline, {name} needs its own copy of it at the same address.',
       trustHosted: 'Models of {providers} work only while {computer} is on. Sessions that use them wait until it is back.',
+      trustLent: 'Passes for {providers} are copied too. They last for some hours or days, and only {computer} can renew them.',
+      trustUntil: 'While {computer} is offline, {name} can use {providers}. Only {computer} can renew these passes.',
+      trustEnd: '{provider} until {time}',
       trustTitle: 'Copy your provider keys to {name}?',
       trustBody: 'They are stored in a file that only your account on {name} can read. Anything that runs there as you can use them. Turn this off to delete them from {name}.',
       trustConfirm: 'Copy keys',
@@ -93,7 +96,7 @@ window.__ModuleLoader__.load({
       removeConfirm: 'Remove',
       untoldTitle: '{name} still trusts this Mac',
       untoldBody: 'It did not hear that you removed it. Run this command there once it is on again.',
-      untoldKeys: 'Until then, your provider keys stay on it. If it is lost, revoke them at the providers.',
+      untoldKeys: 'Until then, your provider keys stay on it. If it is lost, revoke them and sign out at the providers.',
       renameTitle: 'Rename {name}',
       name: 'Name',
       save: 'Save',
@@ -523,9 +526,22 @@ window.__ModuleLoader__.load({
           request('retry', { device: device.id }).catch((error) => { notify(error.message, false) })
         } else setDialog(id)
       }
-      /** What the device cannot do alone, even with the keys. */
-      const limits = [['local', 'trustLocal'], ['hosted', 'trustHosted']].flatMap(([kind, text]) => {
-        const names = state.providers.filter(provider => provider.shared && provider[kind]).map(provider => provider.name)
+      const time = new Intl.DateTimeFormat(locale, { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+      /** When the pass of a provider ends that the device has. 0 if it has none, nothing if the user did not agree to one. */
+      const end = provider => device.passes?.[provider.id]
+      /** Before 0.4.0 a device drops its passes. */
+      const lends = provider => device.trusted
+        ? !isOlder(device.version, '0.4.0') && (end(provider) > Date.now() || (end(provider) === 0 && device.keys !== 'stored'))
+        : provider.lends
+      /** What the device can do alone only for a while, or not at all, even with the keys. */
+      const limits = [
+        ['trustLent', provider => lends(provider) && !end(provider)],
+        ['trustUntil', provider => lends(provider) && end(provider)],
+        ['trustLocal', provider => provider.local],
+        ['trustHosted', provider => provider.hosted && !lends(provider)],
+      ].flatMap(([text, applies]) => {
+        const names = state.providers.filter(provider => provider.shared && applies(provider))
+          .map(provider => text === 'trustUntil' ? t('trustEnd', { provider: provider.name, time: time.format(end(provider)) }) : provider.name)
         return names.length === 0 ? [] : [t(text, { name, computer, providers: list(names, locale) })]
       })
       return h('li', { className: 'kdr-card', 'aria-labelledby': title },

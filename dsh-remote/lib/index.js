@@ -7,6 +7,7 @@
  */
 import { accessSync, chmodSync, constants, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { APP_IDENTITY } from '@deepseek-ai/dsh-llm'
 import { failed, remoteError } from './failure.js'
 import { Federation } from './federation.js'
@@ -119,9 +120,13 @@ export function apply(ctx) {
     notice: (text) => { federation.notice(text) },
     devices: () => hub.devices.values(),
     trusted: id => choices[id]?.trusted === true,
-    holding: (id, keys) => {
-      if (choices[id]?.keys === keys) return
-      choices[id] = { ...choices[id], keys }
+    passes: id => choices[id]?.passes ?? {},
+    holding: (id, keys, ends) => {
+      const known = { keys: undefined, passes: {}, ...choices[id] }
+      const passes = ends === undefined ? known.passes : Object.fromEntries(Object.keys(known.passes).map(provider => [provider, ends[provider] ?? 0]))
+      // What is there stays there while something newer is on its way.
+      if ((keys === 'sent' && known.keys === 'stored') || isDeepStrictEqual({ ...known, keys, passes }, known)) return
+      choices[id] = { ...known, keys, passes }
       store?.save('choices', choices)
       announce()
     },
@@ -139,6 +144,7 @@ export function apply(ctx) {
     devices: [...hub.devices.values()].map(device => ({
       ...device.info, id: device.id, online: device.online, linked: device.linked, addresses: device.snapshot.addresses,
       problem: device.snapshot.problem, updateProblem: device.snapshot.updateProblem?.message, trusted: choices[device.id]?.trusted === true, keys: choices[device.id]?.keys,
+      passes: choices[device.id]?.passes ?? {},
       ...federation.places(device.id),
     })),
   })
@@ -187,7 +193,10 @@ export function apply(ctx) {
     restartHost: ({ device }, signal) => deviceOf(device).ask({ op: 'restartHost' }, signal),
     trust: ({ device, trusted }) => {
       const { id } = deviceOf(device)
-      choices[id] = { ...choices[id], trusted: trusted === true }
+      // Only passes for the providers that the question named: the person agreed to these.
+      const lent = models.providers.filter(provider => trusted === true && provider.shared && provider.lends)
+      // Whatever the device had is open until it answers to this.
+      choices[id] = { trusted: trusted === true, keys: choices[id]?.keys && 'sent', passes: Object.fromEntries(lent.map(provider => [provider.id, 0])) }
       store?.save('choices', choices)
       models.refresh()
       announce()
