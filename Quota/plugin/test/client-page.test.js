@@ -148,6 +148,20 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
     return [h.sent('login.start'), h.sent('window.open'), h.sent('login.status').length, h.text(h.dialog()).includes('You are signed in.')]
   }, [[{ provider: 'grok' }], ['https://auth.example.com/start'], 1, true])
 
+  check('Subscriptions is empty until one is added', { tab: 'subscriptions', variant: 'empty' }, async h => {
+    const panel = h.text(document.querySelector('[role=tabpanel]'))
+    return [panel.includes('No subscriptions yet.'), /Codex|Grok/.test(panel)]
+  }, [true, false])
+
+  check('a provider goes with its last account, and the rest stays', { tab: 'subscriptions' }, async h => {
+    const groups = () => ['Codex', 'Grok'].filter(name => [...document.querySelectorAll('[role=tabpanel] h2, [role=tabpanel] h3')].some(title => h.text(title) === name))
+    const before = groups()
+    h.host.subscriptions = () => { const value = structuredClone(h.state.subscriptions); value.pools.find(({ provider }) => provider === 'grok').accounts = []; return h.ok(value) }
+    await h.press('Refresh')
+    await h.wait(400)
+    return [before, groups(), h.text(document.body).includes('No subscriptions yet.')]
+  }, [['Codex', 'Grok'], ['Codex'], false])
+
   check('closing a sign-in cancels it', { tab: 'subscriptions' }, async h => {
     h.host['login.status'] = () => h.ok({ flowId: 'f1', url: 'https://auth.example.com/start', state: 'waiting', message: null })
     await h.press('Add subscription')

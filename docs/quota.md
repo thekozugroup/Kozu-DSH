@@ -7,7 +7,7 @@
 
 <br />
 
-**Quota** lets DeepSeek Harness (DSH) use the subscriptions you already pay for. It puts several Codex or Grok accounts together, shows what is left of every limit, and keeps count of what your API keys cost.
+**Quota** lets DeepSeek Harness (DSH) use the subscriptions you already pay for, such as Codex, Grok, Kimi, GLM and MiniMax. It can put several Codex or Grok accounts together, shows what is left of every limit, and keeps count of what your API keys cost.
 
 <div align="center">
   <img src="images/quota-overview.png" alt="Quota's Overview tab, with sample data" width="760" />

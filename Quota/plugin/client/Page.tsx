@@ -42,7 +42,7 @@ export function Page({ t, call, sources, renderFactorySlot }: { t: Translate; ca
           <SegmentedTabs size="sm" items={[item('overview'), item('subscriptions'), item('apis')]} value={tab} onChange={setTab} label={t('tabs')} className="kq-tabs" />
           <div className="kq-panel" role="tabpanel" id={`kq-panel-${tab}`} aria-labelledby={`kq-tab-${tab}`}>
             {tab === 'overview' && <Overview t={t} sources={sources} range={range} onRange={setRange} slots={slots.current} />}
-            {tab === 'subscriptions' && <Subscriptions t={t} call={call} source={sources.subscriptions} />}
+            {tab === 'subscriptions' && <Subscriptions t={t} call={call} source={sources.subscriptions} apis={sources.apis} />}
             {tab === 'subscriptions' && <Plans t={t} source={sources.apis} />}
             {tab === 'apis' && <Apis t={t} call={call} source={sources.apis} />}
           </div>
