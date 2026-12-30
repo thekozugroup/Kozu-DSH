@@ -13,6 +13,8 @@ export const Config = z.object({
   dateFormat: z.string().max(40).default('YYMMDD').volatile(),
   text: z.string().max(40).default('').volatile(),
   svg: z.string().max(65536).default('').volatile(),
+  spacesView: z.boolean().default(true).volatile(),
+  spaces: z.array(z.object({ id: z.string().max(40), name: z.string().max(40), projects: z.array(z.string()) })).default([]).volatile(),
 });
 
 export const inject = ['webServer'];
