@@ -15,7 +15,7 @@ use hyper::body::Incoming;
 use hyper::header::{CONNECTION, CONTENT_TYPE, COOKIE, HOST, HeaderName, HeaderValue, ORIGIN, UPGRADE};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
@@ -144,7 +144,8 @@ impl Phones {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let problem = self.inside().problem.clone();
-        self.inside().offer = None;
+        // A newer code stays.
+        self.inside().offer.take_if(|offer| offer.secret == secret);
         bail!(Failure::new("dshRemote/no-tailnet", problem.unwrap_or_else(|| "Tailscale is not connected on this Mac".into())))
     }
 
@@ -220,12 +221,10 @@ impl Hub {
         }
     }
 
-    async fn save_phones(&self) {
+    async fn save_phones(&self) -> Result<()> {
         let _one = self.saving.lock().await;
-        let saved = serde_json::to_value(&self.phones.inside().saved);
-        if let Err(error) = saved.map_err(Into::into).and_then(|saved| self.state.write_json(PHONES_FILE, &saved)) {
-            tracing::error!(error = format!("{error:#}"), "cannot save the list of phones");
-        }
+        let saved = serde_json::to_value(&self.phones.inside().saved)?;
+        self.state.write_json(PHONES_FILE, &saved).inspect_err(|error| tracing::error!(error = format!("{error:#}"), "cannot save the list of phones"))
     }
 
     /// Unpair a phone and close what it has open.
@@ -243,8 +242,9 @@ impl Hub {
             }
         }
         self.phones.changed.notify_one();
-        self.save_phones().await;
+        let saved = self.save_phones().await;
         self.report_phones().await;
+        saved.context("The phone is locked out now, but this could not be saved. It can connect again after DSH restarts")?;
         Ok(Value::Null)
     }
 
@@ -314,7 +314,8 @@ impl Hub {
             (std::mem::replace(&mut inside.problem, problem.clone()) != problem, is_moved)
         };
         if is_moved {
-            self.save_phones().await;
+            // Logged there. The port is saved again with the next phone.
+            let _ = self.save_phones().await;
         }
         if is_news {
             self.report_phones().await;
@@ -346,7 +347,8 @@ impl Hub {
                 std::io::Result::Ok(answer)
             }
         });
-        let connection = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tls), service).with_upgrades();
+        // With a timer, hyper ends connections that are idle for 30 seconds. A phone that lost its network cannot say goodbye.
+        let connection = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).serve_connection(TokioIo::new(tls), service).with_upgrades();
         tokio::select! {
             ended = connection => ended?,
             () = stop.cancelled() => {}
@@ -370,7 +372,10 @@ impl Hub {
             let body = Limited::new(request.into_body(), PAIR_LIMIT).collect().await.map_err(|_| anyhow::anyhow!("the phone's request is not valid"))?;
             let pair: Pair = serde_json::from_slice(&body.to_bytes()).context("the phone's request is not valid")?;
             self.phones.admit(key, &pair.secret, &pair.name)?;
-            self.save_phones().await;
+            if let Err(error) = self.save_phones().await {
+                self.phones.inside().saved.phones.retain(|phone| phone.fingerprint != key);
+                return Err(error);
+            }
             self.report_phones().await;
             return Ok(said(StatusCode::OK, &json!({ "name": self.name })));
         }

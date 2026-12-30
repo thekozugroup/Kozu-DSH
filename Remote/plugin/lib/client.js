@@ -158,7 +158,7 @@ window.__ModuleLoader__.load({
       phoneRemoveBody: 'It is disconnected at once and can no longer see or control anything here.',
       phoneScan: 'In the DSH Remote app, tap “Scan code” and point the phone at this. Whoever scans it can read your sessions and let agents run commands here, so do not share it.',
       phoneCode: 'QR code that adds a phone',
-      phoneWaiting: 'Waiting for the phone. The code works once, until {time}.',
+      phoneWaiting: 'Waiting for the phone. The code works once, until {time}, while this is open.',
       phoneExpired: 'This code no longer works.',
       phoneAgain: 'New code',
       phoneCopy: 'Copy code',
@@ -879,7 +879,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'kdr-foot' }, h(Button, { variant: 'outline', onClick: onSwitch }, t('bySsh'))))
     }
 
-    function CopyButton({ text, copy, label = t('copy'), t }) {
+    function CopyButton({ text, copy, t, label = t('copy') }) {
       const [result, setResult] = useState()
       useEffect(() => {
         if (result !== 'copied') return undefined

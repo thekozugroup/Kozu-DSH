@@ -506,7 +506,7 @@ mod tests {
     struct Plugin {
         heard: ReadHalf<DuplexStream>,
         output: Output,
-        _folder: tempfile::TempDir,
+        folder: tempfile::TempDir,
     }
 
     impl Plugin {
@@ -516,7 +516,7 @@ mod tests {
             let (input, output) = tokio::io::split(far);
             tokio::spawn(run(StateDir::at(folder.path().join("parent")).unwrap(), input, output));
             let (heard, say) = tokio::io::split(near);
-            let mut plugin = Self { heard, output: Output::start(say).0, _folder: folder };
+            let mut plugin = Self { heard, output: Output::start(say).0, folder };
             plugin.hears(|message| message["event"] == "ready").await;
             plugin
         }
@@ -803,7 +803,12 @@ mod tests {
         plugin.hears(|message| message["event"] == "phones" && message["phones"].as_array().unwrap().len() == 1).await;
         assert_eq!(phone_asks(&other, &second, list()).await.status(), 401);
 
-        assert_eq!(plugin.ask(json!({ "op": "forgetPhone", "id": 2, "phone": id })).await["ok"], true);
+        // A full disk, say. The phone is out all the same, and the person hears that it may come back.
+        let saved = plugin.folder.path().join("parent/phones.json");
+        std::fs::remove_file(&saved).unwrap();
+        std::fs::create_dir(&saved).unwrap();
+        let forgotten = plugin.ask(json!({ "op": "forgetPhone", "id": 2, "phone": id })).await;
+        assert!(forgotten["ok"] == false && forgotten.to_string().contains("could not be saved"), "{forgotten}");
         let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut echo)).await.expect("the stream stays open");
         assert!(!matches!(ended, Ok(1..)));
         assert_eq!(phone_asks(&phone, &code, list()).await.status(), 401, "it is told");

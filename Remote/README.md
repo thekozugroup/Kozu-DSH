@@ -45,7 +45,7 @@ You choose models on the main Mac. A new session on a device starts with the mod
 
 1. Turn on Tailscale on the phone and on the main Mac, in the same tailnet.
 2. Install DSH Remote on the phone. [Development](#the-android-app) says how to build it.
-3. On the **Remote** page, under **Phones**, choose **Add phone**. Scan the code with the app, or paste it. It works once, for 15 minutes.
+3. On the **Remote** page, under **Phones**, choose **Add phone**. Scan the code with the app, or paste it. It works once, for 15 minutes, and only while the dialog is open.
 
 The app shows the sessions of the main Mac and of all devices. You can start, stop, rename, pin and archive sessions, choose their model, queue messages, answer questions, approvals and plans, and attach photos, pictures and files, also from the share menu of other apps.
 
@@ -115,7 +115,7 @@ Everything else is in `~/Library/Application Support/dsh-remote`, or `~/.local/s
 - A device does not get your provider keys. Its requests go through the main Mac, which adds them. Only **Keep working while … is offline** copies the keys, and passes for the subscriptions of Quota that end by themselves, to a file that only your account can read. What renews a sign-in never leaves the main Mac. Turning it off, or removing the device, deletes them there. A device that is away does so once it connects again or, if you removed it, once you run the command there that DSH shows you.
 - Threads run in DSH's sandbox. They can write to their workspace, to the shared downloads and to the temporary folders of the system. Anything else needs your approval, as usual.
 - A paired phone sees every session, can send messages in it, and can approve what its agent asks for. So whoever holds the unlocked phone can have commands run on your computers. It cannot read provider keys, change settings, or open terminals: the main Mac passes on only the calls that the app needs.
-- For phones, the main Mac listens on port 47801, or the next free one, on its Tailscale address only, and only while a phone is paired or being added. It uses TLS 1.3, and each end accepts only the key it saw while pairing. The phone's key is made in Android's key store and cannot be copied from there.
+- For phones, the main Mac listens on port 47801, or another free one, on its Tailscale address only, and only while a phone is paired or being added. It uses TLS 1.3, and each end accepts only the key it saw while pairing. The phone's key is made in Android's key store and cannot be copied from there.
 - A device listens on port 47800, or the next free one, in every network it is in. `dsh-remote setup --listen ADDRESS` limits that to one address, for example the one in your tailnet.
 
 ## Limits
@@ -157,7 +157,8 @@ A Linux without systemd cannot be set up over SSH. Run the command from **Add de
 | `src/child/hosted.mjs` | A plugin for the DSH of a device: the providers that work only on the main Mac, and what they lend through the service `quotaLoans` |
 | `plugin/lib/index.js` | Host half of the plugin. It merges the devices into the DSH of the main Mac |
 | `plugin/lib/client.js` | Page half: icons, dialogs, the Remote page |
-| `src/hub/phone.rs` | The way in for phones: pairing, and which calls they may make |
+| `src/hub/phone.rs` | The way in for phones: pairing and the connection |
+| `plugin/lib/phones.js` | Which calls phones may make |
 | `android` | The app DSH Remote for Android |
 | `tests/e2e` | Whole days with real DSH hosts, in a temporary folder, with a model that belongs to the tests |
 
