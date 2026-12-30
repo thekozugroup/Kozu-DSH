@@ -302,7 +302,7 @@ window.__ModuleLoader__.load({
     // A space's mark: its icon, or the first letter of its name.
     function SpaceMark({ space, icons }) {
       if (!space.id) return icon('M4 11l8-7 8 7', 'M6 9.5V20h4v-6h4v6h4V9.5');
-      if (spriteId(space.icon)) return icons.includes(space.icon) ? h(NativeIcon, { id: space.icon, height: 14, icons }) : null;
+      if (spriteId(space.icon)) return icons.includes(space.icon) ? h(NativeIcon, { id: space.icon, height: 16, icons }) : null;
       return space.icon || Array.from(space.name)[0]?.toUpperCase() || '';
     }
 
@@ -331,9 +331,12 @@ window.__ModuleLoader__.load({
     const EXTRA_CSS = `
       /* A line from each project's folder down past its threads. */
       ${GUIDE_ROW} { position:relative; }
-      ${GUIDE_ROW}:not([class*="drop"])::before { content:''; position:absolute; top:-2px; bottom:0; width:1px; pointer-events:none;
+      ${GUIDE_ROW}:where(:not([class*="drop"]))::before { content:''; position:absolute; top:-2px; bottom:0; width:1px; pointer-events:none;
         left:calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset) + var(--dsh-workspace-indent, 0px) + 7.5px);
         background:var(--dsw-alias-border-l3); }
+      /* It starts and ends inside the first and last thread, never past their highlight. */
+      ${LIST} div[style*="--dsh-workspace-indent"] > :not(:has(> [data-row-key^="session:"])) + * > [data-row-key^="session:"]::before { top:6px; }
+      ${LIST} div[style*="--dsh-workspace-indent"] > :not(:has(~ * > [data-row-key^="session:"])) > [data-row-key^="session:"]::before { bottom:6px; }
       /* A worded status says it already, so its dot does not cross the line. */
       ${GUIDE_ROW}:has(> :nth-child(3) > span:first-child[aria-hidden]) ${STATUS} { visibility:hidden; }
       /* A thread's loader or status dot takes the time's place on the right. A worded status keeps its own. */
@@ -350,18 +353,16 @@ window.__ModuleLoader__.load({
         color:var(--dsw-alias-label-primary); background:var(--dsw-alias-button-elevated-fill); border:0.5px solid var(--dsw-alias-border-l3); }
       .kozu-badge { position:absolute; top:-6px; right:-6px; box-sizing:border-box; min-width:16px; height:16px; padding:0 4px; border-radius:8px;
         font-size:11px; line-height:16px; font-weight:600; text-align:center; color:#fff; background:var(--dsw-alias-state-error-primary); }
-      .kozu-dots { display:flex; flex-wrap:wrap; justify-content:center; min-width:0; }
-      .kozu-dots button { position:relative; width:16px; height:20px; padding:0; display:flex; align-items:center; justify-content:center; border:0; background:none; cursor:pointer;
-        color:var(--dsw-alias-label-primary); transition:width .25s var(--ds-ease-in-out, ease); }
-      .kozu-dots button[aria-pressed=true] { width:22px; }
+      .kozu-dots { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; min-width:0; }
+      .kozu-dots button { position:relative; width:24px; height:28px; padding:0; display:flex; align-items:center; justify-content:center; border:0; background:none; cursor:pointer;
+        color:var(--dsw-alias-label-primary); }
       .kozu-dots button::before { content:''; width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-label-primary); opacity:.3;
         transition:opacity .2s, transform .2s; }
       .kozu-dots button[aria-pressed=true]::before { opacity:0; transform:scale(0); }
-      .kozu-mark { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:600; line-height:1;
+      .kozu-mark { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:600; line-height:1;
         opacity:0; transform:scale(.3); pointer-events:none; transition:opacity .2s, transform .32s cubic-bezier(.3,1.6,.5,1); }
       .kozu-dots button[aria-pressed=true] .kozu-mark { opacity:1; transform:none; }
       /* The main space is always a house: dimmed while another space is open. */
-      .kozu-dots button:first-child { width:22px; }
       .kozu-dots button:first-child::before { content:none; }
       .kozu-dots button:first-child .kozu-mark { opacity:.4; transform:none; }
       .kozu-dots button:first-child[aria-pressed=true] .kozu-mark { opacity:1; }
@@ -390,7 +391,7 @@ window.__ModuleLoader__.load({
       /* The same glass as the New session button on macOS. */
       [data-platform='darwin']:not([data-fullscreen]) .kozu-tool { background:var(--dsw-specific-sidebar-glass-fill); }
       @media (hover:hover) { [data-platform='darwin']:not([data-fullscreen]) .kozu-tool:hover { background:var(--dsw-specific-sidebar-glass-hover); } }
-      @media (prefers-reduced-motion: reduce) { .kozu-dots button, .kozu-dots button::before, .kozu-mark { transition:none; } }
+      @media (prefers-reduced-motion: reduce) { .kozu-dots button::before, .kozu-mark { transition:none; } }
     `;
 
     const icon = (...paths) => h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
