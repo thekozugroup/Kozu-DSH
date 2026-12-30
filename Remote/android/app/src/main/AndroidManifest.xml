@@ -7,9 +7,6 @@
 
     <queries>
         <package android:name="com.tailscale.ipn" />
-        <intent>
-            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
-        </intent>
     </queries>
 
     <!-- Nothing is backed up: the key of a pairing cannot leave the phone, and the rest is of no use without it. -->

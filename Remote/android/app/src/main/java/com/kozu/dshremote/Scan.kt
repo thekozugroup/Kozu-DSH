@@ -83,7 +83,10 @@ private class ScannerView(context: Context, private val failed: (String) -> Unit
                     if (isOver) return device.close()
                     runCatching { show(device, Surface(texture)) }.onFailure { fail() }
                 }
-                override fun onDisconnected(device: CameraDevice) = device.close()
+                override fun onDisconnected(device: CameraDevice) {
+                    device.close()
+                    fail()
+                }
                 override fun onError(device: CameraDevice, error: Int) {
                     device.close()
                     fail()

@@ -57,6 +57,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -118,7 +120,6 @@ object Icons {
     val Down = icon("M6.5 9.5l5.5 5.5 5.5-5.5")
     val Right = icon("M9.5 6l6 6-6 6")
     val Check = icon("M5 12.5l4.5 4.5L19 7.5", 2f)
-    val Mic = icon("M9 6.5a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3")
     val Chat = icon("M20.5 11.5c0 4.1-3.8 7.5-8.5 7.5-1.1 0-2.2-.2-3.2-.5L4 20l1.4-3.9c-1.2-1.3-1.9-2.9-1.9-4.6C3.5 7.4 7.3 4 12 4s8.5 3.4 8.5 7.5z")
     val Folder = icon("M3.5 7a2 2 0 0 1 2-2h3.8l2.2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z")
     val Terminal = icon("M3.5 6.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2zM7.5 9.5l3 2.5-3 2.5M13 15h3.5")
@@ -192,12 +193,12 @@ fun Chip(text: String, onClick: () -> Unit, icon: ImageVector? = null, modifier:
 }
 
 @Composable
-fun Dot(color: Color, isPulsing: Boolean = false) {
+fun Dot(color: Color, isPulsing: Boolean = false, meaning: String? = null) {
     val strength = if (!isPulsing) 1f else {
         val pulse by rememberInfiniteTransition().animateFloat(1f, 0.25f, infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Reverse))
         pulse
     }
-    Box(Modifier.size(8.dp).alpha(strength).background(color, CircleShape))
+    Box(Modifier.size(8.dp).alpha(strength).background(color, CircleShape).then(if (meaning == null) Modifier else Modifier.semantics { contentDescription = meaning }))
 }
 
 @Composable

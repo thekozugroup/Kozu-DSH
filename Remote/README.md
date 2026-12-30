@@ -47,7 +47,7 @@ You choose models on the main Mac. A new session on a device starts with the mod
 2. Install DSH Remote on the phone. [Development](#the-android-app) says how to build it.
 3. On the **Remote** page, under **Phones**, choose **Add phone**. Scan the code with the app, or paste it. It works once, for 15 minutes, and only while the dialog is open.
 
-The app shows the sessions of the main Mac and of all devices. You can start, stop, rename, pin and archive sessions, choose their model, queue messages, answer questions, approvals and plans, and attach photos, pictures and files, also from the share menu of other apps.
+The app shows the sessions of the main Mac and of all devices. You can start, stop, rename, pin and archive sessions, choose their model, queue messages, answer questions, approvals and plans, and attach photos, pictures and files, also from the share menu of other apps. A message can have 10 attachments, and a file 50 MB.
 
 The phone talks to the main Mac only, so that Mac has to be awake, with DSH open. The app does not notify you: it shows what happens while it is open.
 

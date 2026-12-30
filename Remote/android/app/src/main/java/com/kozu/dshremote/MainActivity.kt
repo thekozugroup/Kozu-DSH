@@ -59,6 +59,11 @@ class MainActivity : ComponentActivity() {
         setContent { Look { App(desk, shared) } }
     }
 
+    override fun onStop() {
+        super.onStop()
+        desk.keepDrafts()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         take(intent)
@@ -66,6 +71,8 @@ class MainActivity : ComponentActivity() {
 
     /** What another app shares goes into a new thread. Nothing is sent before the person sends it. */
     private fun take(intent: Intent) {
+        // Opened again from the list of recent apps, with what was shared before.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val files = when (intent.action) {
             Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
@@ -75,9 +82,7 @@ class MainActivity : ComponentActivity() {
             desk.notice = "Pair this phone with your Mac first"
             return
         }
-        val draft = desk.draft(null)
-        intent.getStringExtra(Intent.EXTRA_TEXT)?.let(draft::add)
-        desk.attachTo(draft, files)
+        desk.attachTo(desk.draft(null), files, intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
         shared++
     }
 }

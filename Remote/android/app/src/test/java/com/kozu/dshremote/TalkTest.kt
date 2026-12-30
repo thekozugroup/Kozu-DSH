@@ -77,4 +77,10 @@ class TalkTest {
         assertEquals(1, talk.items.size)
         assertTrue(talk.hasEarlier)
     }
+
+    @Test
+    fun aTurnThatBeganBeforeWhatWasSentStillRuns() {
+        assertTrue(Talk("s").apply { accept(snapshot(said("Go on"), more = true)) }.isRunning)
+        assertFalse(Talk("s").apply { accept(snapshot(said("Hi"))) }.isRunning)
+    }
 }

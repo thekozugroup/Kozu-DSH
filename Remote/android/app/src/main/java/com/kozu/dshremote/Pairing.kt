@@ -51,6 +51,16 @@ class HomeStore(context: Context) {
             clear()
             if (value != null) putString("address", value.address).putString("fingerprint", value.fingerprint).putString("name", value.name)
         }
+
+    private val written = context.getSharedPreferences("drafts", Context.MODE_PRIVATE)
+
+    /** What was written but not sent, by thread. */
+    var drafts: Map<String, String>
+        get() = written.all.mapValues { it.value.toString() }
+        set(value) = written.edit {
+            clear()
+            for ((thread, text) in value) putString(thread, text)
+        }
 }
 
 /** What this phone calls itself on the Mac. */

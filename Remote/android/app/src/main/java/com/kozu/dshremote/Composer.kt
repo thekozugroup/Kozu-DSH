@@ -1,11 +1,8 @@
 package com.kozu.dshremote
 
 import android.Manifest
-import android.app.Activity
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +70,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.isActive
 
 /** Where a message is written: a pill, and a card as soon as someone writes in it. `thread` is null for a new one. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -81,6 +80,7 @@ fun Composer(desk: Desk, thread: String?, placeholder: String, model: Choice?, i
     val draft = desk.draft(thread)
     var isFocused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val hasKeyboard = WindowInsets.isImeVisible
     // Putting the keyboard away closes the card, too.
     LaunchedEffect(hasKeyboard) { if (!hasKeyboard) focus.clearFocus() }
@@ -88,14 +88,13 @@ fun Composer(desk: Desk, thread: String?, placeholder: String, model: Choice?, i
     val isOpen = isFocused || !draft.isEmpty
     val send = {
         if (project != null) draft.project = project.id
-        desk.send(thread, opened)
+        // Not if another screen was opened in the meantime.
+        desk.send(thread) { if (scope.isActive) opened(it) }
     }
-    val add = @Composable { RoundButton(Icons.Plus, "Add to the message", { sheet = "add" }, color = colors.surfaceContainer, size = 38) }
+    val add = @Composable { RoundButton(Icons.Plus, "Add to the message", { sheet = "add" }, color = colors.surfaceContainer, isEnabled = !draft.isSending, size = 38) }
     val finish = @Composable {
-        val speak = rememberSpeech(draft)
-        if (speak != null && draft.text.text.isEmpty()) RoundButton(Icons.Mic, "Speak", speak, color = Color.Transparent, size = 38)
         when {
-            draft.isSending -> Box(Modifier.size(48.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), colors.onSurface, 2.dp) }
+            draft.isSending || draft.loading > 0 -> Box(Modifier.size(48.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), colors.onSurface, 2.dp) }
             isRunning && draft.isEmpty && thread != null -> RoundButton(Icons.Stop, "Stop", { desk.stop(thread) }, color = colors.inverseSurface, tint = colors.inverseOnSurface, size = 38)
             else -> RoundButton(Icons.Send, "Send", send, color = colors.inverseSurface, tint = colors.inverseOnSurface, isEnabled = !draft.isEmpty, size = 38)
         }
@@ -130,7 +129,7 @@ fun Composer(desk: Desk, thread: String?, placeholder: String, model: Choice?, i
             if (isOpen) Row(verticalAlignment = Alignment.CenterVertically) {
                 add()
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
-                    if (picksProject) Chip((desk.projects.find { it.id == draft.project } ?: desk.projects.firstOrNull())?.title ?: "Workspace", { sheet = "project" }, Icons.Folder, opens = true)
+                    if (picksProject) Chip(desk.projectFor(draft)?.title ?: "Workspace", { sheet = "project" }, Icons.Folder, opens = true)
                     val chosen = draft.model ?: model
                     Chip(desk.nameOf(chosen) ?: "Model", { sheet = "model" }, more = chosen?.effort?.let { "| ${it.replaceFirstChar(Char::uppercase)}" }, opens = true)
                 }
@@ -162,18 +161,6 @@ private fun Attached(attachment: Attachment, isRemovable: Boolean, remove: () ->
             Box(Modifier.size(22.dp).background(colors.inverseSurface, CircleShape), Alignment.Center) { Icon(Icons.Close, "Remove ${attachment.name}", Modifier.size(13.dp), colors.inverseOnSurface) }
         }
     }
-}
-
-/** The phone's own speech recognition. Null where there is none. */
-@Composable
-private fun rememberSpeech(draft: Draft): (() -> Unit)? {
-    val context = LocalContext.current
-    val intent = remember { Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(draft::add)
-    }
-    val isThere = remember { intent.resolveActivity(context.packageManager) != null }
-    return if (isThere) ({ launcher.launch(intent) }) else null
 }
 
 // ---- Sheets ----

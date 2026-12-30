@@ -29,6 +29,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 
 /** The Mac answered, and said no. Everything else that goes wrong is an [IOException]. */
 class Refusal(val code: String, message: String) : Exception(message) {
@@ -59,6 +62,8 @@ class Hub(address: String, fingerprint: String) {
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
+            // The Mac hangs up after 30 seconds of silence.
+            .connectionPool(ConnectionPool(5, 20, TimeUnit.SECONDS))
             .build()
     }
 
@@ -88,9 +93,9 @@ class Hub(address: String, fingerprint: String) {
         return (value as JSONObject).getString("receiptId")
     }
 
-    private suspend fun ask(path: String, method: String, payload: JSONObject): Any? {
+    private suspend fun ask(path: String, method: String, payload: JSONObject): Any? = withContext(Dispatchers.Default) {
         val body = json("type" to "client-request", "rpcId" to UUID.randomUUID().toString(), "method" to method, "payload" to payload)
-        return valueOf(JSONObject(post(path, body.toString().toRequestBody(JSON))).getJSONObject("result"))
+        valueOf(JSONObject(post(path, body.toString().toRequestBody(JSON))).getJSONObject("result"))
     }
 
     private fun valueOf(result: JSONObject): Any? {

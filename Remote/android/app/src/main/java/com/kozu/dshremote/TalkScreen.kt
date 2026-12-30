@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -85,7 +87,8 @@ fun TalkScreen(desk: Desk, id: String, back: () -> Unit, start: () -> Unit) {
         },
         bottom = {
             LinkNote(desk, device)
-            for (ask in desk.asks.filter { it.thread == id }) AskCard(desk, ask)
+            // The composer keeps its height, and a card scrolls in what is left.
+            for (ask in desk.asks.filter { it.thread == id }) key(ask.id) { AskCard(desk, ask, Modifier.weight(1f, fill = false)) }
             talk.queue.forEachIndexed { index, item -> Waiting(desk, id, item, talk.isRunning, talk.isRunning || index == 0) }
             Composer(desk, id, if (talk.isRunning) "Add to the queue" else "Reply", talk.model ?: desk.standard, isRunning = talk.isRunning)
         },
@@ -108,7 +111,7 @@ fun TalkScreen(desk: Desk, id: String, back: () -> Unit, start: () -> Unit) {
                 Shown(desk, id, item, isLast = if (index == 0) !talk.isRunning else items[index - 1] is Item.Said)
             }
             if (talk.hasEarlier) item("earlier") {
-                LaunchedEffect(talk.firstSeq) { desk.earlier(talk) }
+                LaunchedEffect(talk.firstSeq, desk.link) { desk.earlier(talk) }
                 Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), colors.onSurfaceVariant, 2.dp) }
             }
         }
@@ -177,8 +180,8 @@ private fun Shot(desk: Desk, thread: String, picture: Picture, isAlone: Boolean)
     val ratio = (picture.width.toFloat() / picture.height.coerceAtLeast(1)).coerceIn(0.5f, 2f)
     Box(
         (if (isAlone) Modifier.widthIn(max = if (ratio < 1) 180.dp else 260.dp).aspectRatio(ratio) else Modifier.size(104.dp))
-            .clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).clickable(onClickLabel = "Enlarge", role = Role.Button) { isLarge = true },
-    ) { image?.let { Image(it, "Attached picture", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } }
+            .clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).clickable(onClickLabel = "Enlarge", role = Role.Button) { isLarge = true }.semantics { contentDescription = "Attached picture" },
+    ) { image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } }
     if (isLarge) Dialog({ isLarge = false }, DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClickLabel = "Close") { isLarge = false }, Alignment.Center) {
             image?.let { Image(it, "Attached picture", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }

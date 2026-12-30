@@ -6,10 +6,12 @@ import android.util.Base64
 import android.util.LruCache
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -32,6 +34,8 @@ import java.io.IOException
 import java.util.TimeZone
 import java.util.UUID
 import javax.net.ssl.SSLException
+import kotlinx.coroutines.flow.first
+import org.json.JSONException
 
 data class Thread(val id: String, val title: String?, val at: Long, val isRunning: Boolean)
 
@@ -52,7 +56,7 @@ sealed interface Ask {
     data class Questions(override val id: String, override val thread: String, val questions: List<Question>) : Ask
 }
 
-data class Question(val id: String, val header: String?, val text: String, val detail: String?, val options: List<Pair<String, String?>>, val isMultiple: Boolean, val isPlan: Boolean) {
+data class Question(val id: String, val header: String?, val text: String, val detail: String?, val options: List<Pair<String, String?>>, val isMultiple: Boolean, val isPlan: Boolean, val isFixed: Boolean) {
     /** What was answered so far. It is kept here so that it outlives the screen. */
     var chosen by mutableStateOf<Set<String>>(emptySet())
     var custom by mutableStateOf("")
@@ -65,13 +69,22 @@ class Draft {
     var text by mutableStateOf(TextFieldValue(""))
     val attachments = mutableStateListOf<Attachment>()
     var isSending by mutableStateOf(false)
+    /** How many attachments are still being read. */
+    var loading by mutableIntStateOf(0)
     /** For a new thread. */
     var project by mutableStateOf<String?>(null)
     var model by mutableStateOf<Choice?>(null)
-    /** DSH takes a message with the same one only once, so sending again after a break in the connection is safe. */
-    var request = UUID.randomUUID().toString()
+    /** The workspace and the id of a new thread that has no message yet, because sending it failed. */
+    var begun: Pair<String, String>? = null
+    private var tried: Pair<Any, String>? = null
 
     val isEmpty get() = text.text.isBlank() && attachments.isEmpty()
+
+    /** DSH takes a message with the same id only once, so sending the same one again after a break in the connection is safe. A changed one gets a new id, or DSH would drop it. */
+    fun request(): String {
+        val what = text.text to attachments.toList()
+        return (tried?.takeIf { it.first == what } ?: (what to UUID.randomUUID().toString()).also { tried = it }).second
+    }
 
     fun add(said: String) {
         val all = listOf(text.text.trimEnd(), said).filter { it.isNotEmpty() }.joinToString(" ")
@@ -82,7 +95,10 @@ class Draft {
         text = TextFieldValue("")
         attachments.forEach { it.discard() }
         attachments.clear()
-        request = UUID.randomUUID().toString()
+        project = null
+        model = null
+        begun = null
+        tried = null
     }
 }
 
@@ -126,9 +142,12 @@ class Desk(app: Application) : AndroidViewModel(app) {
     private var client = ""
     /** What was open before the connection broke off, with the answers that were not sent yet. */
     private var former: List<Ask> = emptyList()
-    private val drafts = HashMap<String, Draft>()
+    // shortcut: only the text outlives the app; keep the files, too, when losing a picked photo turns out to matter.
+    private val drafts = HashMap(store.drafts.mapValues { (_, text) -> Draft().apply { add(text) } })
     private val talks = LruCache<String, Talk>(4)
-    private val pictures = LruCache<String, ImageBitmap>(24)
+    private val pictures = object : LruCache<String, ImageBitmap>(64 shl 20) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
     private var refreshing: Job? = null
 
     init {
@@ -145,6 +164,10 @@ class Desk(app: Application) : AndroidViewModel(app) {
     fun isWaiting(thread: String) = asks.any { it.thread == thread }
     fun talk(id: String): Talk = talks[id] ?: Talk(id).also { talks.put(id, it) }
     fun draft(thread: String?): Draft = drafts.getOrPut(thread.orEmpty()) { Draft() }
+    /** Android may end the app once it is off the screen. */
+    fun keepDrafts() { store.drafts = drafts.mapValues { it.value.text.text }.filterValues { it.isNotBlank() } }
+    /** Where a new thread goes. The first one, if none was chosen. */
+    fun projectFor(draft: Draft): Project? = if (draft.project == null) projects.firstOrNull() else projects.find { it.id == draft.project }
     fun nameOf(choice: Choice?): String? = choice?.let { wanted ->
         groups.find { it.provider == wanted.provider }?.models?.find { it.id == wanted.model }?.name ?: wanted.model
     }
@@ -195,12 +218,13 @@ class Desk(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             left?.leave()
             left?.close()
-            if (home == null) Identity.forget()
+            // Not the key of a pairing that began in the meantime.
+            if (home == null && !isPairing) Identity.forget()
         }
         hub = null
         store.home = null
         home = null
-        threads.clear(); unread.clear(); asks.clear(); drafts.values.forEach { it.clear() }; drafts.clear(); talks.evictAll(); pictures.evictAll()
+        threads.clear(); unread.clear(); asks.clear(); drafts.values.forEach { it.clear() }; drafts.clear(); keepDrafts(); talks.evictAll(); pictures.evictAll()
         projects = emptyList(); devices = emptyList(); pinned = emptySet(); archived = emptySet(); groups = emptyList(); isLoaded = false
     }
 
@@ -209,6 +233,8 @@ class Desk(app: Application) : AndroidViewModel(app) {
     /** Runs while the app is on the screen. */
     suspend fun stayConnected() {
         var failures = 0
+        // It was connected when the app left the screen.
+        if (link == Link.ONLINE) link = Link.CONNECTING
         while (true) {
             val hub = hub ?: return
             val socket = hub.connect()
@@ -233,6 +259,8 @@ class Desk(app: Application) : AndroidViewModel(app) {
                 notice = error.message
             } catch (_: IOException) {
                 // Said by `link`.
+            } catch (_: JSONException) {
+                notice = STRANGE
             } finally {
                 mux.value = null
                 socket.close()
@@ -360,6 +388,9 @@ class Desk(app: Application) : AndroidViewModel(app) {
             } catch (error: Refusal) {
                 notice = error.message
                 delay(5000)
+            } catch (_: JSONException) {
+                notice = STRANGE
+                delay(5000)
             } catch (_: IOException) {
                 return@collectLatest
             }
@@ -409,51 +440,67 @@ class Desk(app: Application) : AndroidViewModel(app) {
         } catch (_: IOException) {
             notice = "Your Mac does not answer"
             null
+        } catch (_: JSONException) {
+            notice = STRANGE
+            null
         }
     }
 
-    fun attachTo(draft: Draft, uris: List<Uri>) {
+    fun attachTo(draft: Draft, uris: List<Uri>, said: String? = null) {
         viewModelScope.launch {
-            for (uri in uris) {
-                try {
-                    draft.attachments += attach(getApplication(), uri)
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    notice = if (error is Refusal) error.message else "This file cannot be read"
+            // A message that is on its way is not changed any more.
+            snapshotFlow { draft.isSending }.first { !it }
+            said?.let(draft::add)
+            draft.loading++
+            try {
+                for (uri in uris) {
+                    if (draft.attachments.size >= MOST) {
+                        notice = "A message can have $MOST attachments"
+                        break
+                    }
+                    try {
+                        draft.attachments += attach(getApplication(), uri)
+                    } catch (error: Exception) {
+                        if (error is CancellationException) throw error
+                        notice = if (error is Refusal) error.message else "This file cannot be read"
+                    }
                 }
+            } finally {
+                draft.loading--
             }
         }
     }
 
     /**
-     * Send what is in a composer. `opened` gets the id of a new thread as soon
-     * as there is one. Until DSH has the message, it stays in the composer.
+     * Send what is in a composer. Until DSH has the message, it stays there.
+     * `opened` then gets the id of a new thread.
      */
     fun send(thread: String?, opened: (String) -> Unit = {}) {
         val draft = draft(thread)
-        if (draft.isSending || draft.isEmpty) return
+        if (draft.isSending || draft.loading > 0 || draft.isEmpty) return
         draft.isSending = true
         viewModelScope.launch {
             try {
                 attempt { hub ->
-                    val id = thread ?: begin(hub, draft).also {
-                        // It goes on in the composer of the new thread, also if sending fails.
-                        drafts[it] = draft
-                        drafts.remove("")
-                        opened(it)
+                    try {
+                        val id = thread ?: begin(hub, draft)
+                        val content = JSONArray()
+                        if (draft.text.text.isNotBlank()) content.put(json("type" to "text", "text" to draft.text.text.trim()))
+                        for (attachment in draft.attachments) {
+                            content.put(
+                                if (attachment.jpeg != null) {
+                                    json("type" to "image", "mediaType" to "image/jpeg", "name" to attachment.name, "data" to withContext(Dispatchers.Default) { Base64.encodeToString(attachment.jpeg, Base64.NO_WRAP) })
+                                } else json("type" to "file", "receiptId" to hub.upload(id, attachment.name, attachment.file!!)),
+                            )
+                        }
+                        hub.request("session/prompt", "requestId" to draft.request(), "sessionId" to id, "mode" to "queue", "content" to content, "clientTimeZone" to TimeZone.getDefault().id)
+                        draft.clear()
+                        threads[id]?.let { threads[id] = it.copy(at = System.currentTimeMillis()) }
+                        if (thread == null) opened(id)
+                    } catch (error: Refusal) {
+                        draft.begun = null
+                        throw error
                     }
-                    val content = JSONArray()
-                    if (draft.text.text.isNotBlank()) content.put(json("type" to "text", "text" to draft.text.text.trim()))
-                    for (attachment in draft.attachments) {
-                        content.put(
-                            if (attachment.jpeg != null) {
-                                json("type" to "image", "mediaType" to "image/jpeg", "name" to attachment.name, "data" to withContext(Dispatchers.Default) { Base64.encodeToString(attachment.jpeg, Base64.NO_WRAP) })
-                            } else json("type" to "file", "receiptId" to hub.upload(id, attachment.name, attachment.file!!)),
-                        )
-                    }
-                    hub.request("session/prompt", "requestId" to draft.request, "sessionId" to id, "mode" to "queue", "content" to content, "clientTimeZone" to TimeZone.getDefault().id)
-                    draft.clear()
-                    threads[id]?.let { threads[id] = it.copy(at = System.currentTimeMillis()) }
                 }
             } finally {
                 draft.isSending = false
@@ -462,8 +509,10 @@ class Desk(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun begin(hub: Hub, draft: Draft): String {
-        val project = projects.find { it.id == draft.project } ?: projects.firstOrNull() ?: throw Refusal("app/no-project", "Add a workspace on your Mac first")
-        val id = hub.request("session/create", "workspaceId" to project.id).getString("sessionId")
+        val project = projectFor(draft) ?: throw Refusal("app/no-project", if (projects.isEmpty()) "Add a workspace on your Mac first" else "This workspace is not there any more. Choose another one")
+        // It is used once more only after a broken connection. If DSH refuses the message, the next try gets a new one.
+        val id = draft.begun?.takeIf { it.first == project.id }?.second ?: hub.request("session/create", "workspaceId" to project.id).getString("sessionId")
+        draft.begun = project.id to id
         draft.model?.let { choose(hub, id, it) }
         return id
     }
@@ -506,8 +555,10 @@ class Desk(app: Application) : AndroidViewModel(app) {
         val asker = client
         viewModelScope.launch {
             val answered = attempt { it.call("\$events/result", "clientId" to asker, "eventId" to ask.id, "outcome" to outcome) ?: true }
-            // Still open. After a new connection, the Mac tells it again itself.
-            if (answered == null && asker == client && ask !in asks) asks.add(place.coerceAtMost(asks.size), ask)
+            if (answered != null) return@launch
+            // Still open, with what was typed. After a new connection, the Mac tells it again itself.
+            val now = asks.indexOf(ask)
+            if (now >= 0) asks[now] = ask else if (asker == client) asks.add(place.coerceAtMost(asks.size), ask) else former += ask
         }
     }
 
@@ -531,6 +582,9 @@ class Desk(app: Application) : AndroidViewModel(app) {
     private companion object {
         /** How many messages are loaded at once. */
         const val PAGE = 60
+        /** How many attachments a message can have. They are in memory together while it is sent. */
+        const val MOST = 10
+        const val STRANGE = "Your Mac sent something that this app does not understand. It may need an update."
     }
 }
 
@@ -550,6 +604,7 @@ internal fun askOf(frame: JSONObject): Ask? {
                 question.getString("id"), question.text("header"), question.optString("question"), question.text("detail"),
                 question.optJSONArray("options").objects().map { it.optString("label") to it.text("description") },
                 question.optBoolean("multiSelect"), question.optJSONObject("intent")?.optString("kind") == "plan-review",
+                question.optJSONObject("intent")?.optString("kind") == "approval",
             )
         })
         else -> null

@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /** Something an agent waits for. `open` is given where its thread is not on the screen. */
 @Composable
@@ -53,23 +54,28 @@ fun AskCard(desk: Desk, ask: Ask, modifier: Modifier = Modifier, open: (() -> Un
                 Icon(Icons.Right, null, Modifier.size(18.dp), colors.onSurfaceVariant)
             }
             when (ask) {
-                is Ask.Approval -> Approval(desk, ask)
-                is Ask.Questions -> Questions(desk, ask)
+                is Ask.Approval -> Approval(desk, ask, if (open == null) Modifier.weight(1f, fill = false) else Modifier)
+                is Ask.Questions -> Questions(desk, ask, if (open == null) Modifier.weight(1f, fill = false) else Modifier)
             }
         }
     }
 }
 
 @Composable
-private fun Approval(desk: Desk, ask: Ask.Approval) {
-    val tool by produceState<Result<Tool?>?>(null, ask) { value = runCatching { desk.tool(ask) } }
+private fun Approval(desk: Desk, ask: Ask.Approval, middle: Modifier) {
+    val tool by produceState<Result<Tool?>?>(null, ask) {
+        val loaded = runCatching { desk.tool(ask) }
+        // The second tap of a double tap must not allow the next one unseen.
+        delay(500)
+        value = loaded
+    }
     Text("Allow ${ask.tool}?", style = MaterialTheme.typography.titleMedium)
     if (ask.reason.isNotBlank()) Text(ask.reason, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     val told = tool
     when {
         told == null -> Text("Loading what it does…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         told.getOrNull() == null -> Text("What it does could not be loaded. Look at the thread before you allow it.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        else -> Box(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) { Code(told.getOrNull()!!.input, hasCopy = false) }
+        else -> Box(middle.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) { Code(told.getOrNull()!!.input, hasCopy = false) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         WideButton("Reject", { desk.approve(ask, false) }, Modifier.weight(1f), isMain = false)
@@ -78,8 +84,8 @@ private fun Approval(desk: Desk, ask: Ask.Approval) {
 }
 
 @Composable
-private fun Questions(desk: Desk, ask: Ask.Questions) {
-    Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(20.dp)) {
+private fun Questions(desk: Desk, ask: Ask.Questions, middle: Modifier) {
+    Column(middle.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(20.dp)) {
         for (question in ask.questions) Asked(question)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -116,7 +122,7 @@ private fun Asked(question: Question) {
                 }
             }
         }
-        Entry(question.custom, if (question.options.isEmpty()) "Your answer" else "Something else", {
+        if (!question.isFixed) Entry(question.custom, if (question.options.isEmpty()) "Your answer" else "Something else", {
             question.custom = it
             if (!question.isMultiple && it.isNotBlank()) question.chosen = emptySet()
         })

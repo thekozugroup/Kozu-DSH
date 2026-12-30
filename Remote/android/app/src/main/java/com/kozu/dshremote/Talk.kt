@@ -87,7 +87,8 @@ class Talk(val id: String) {
                 model = choiceOf(selection?.optJSONObject("next")) ?: choiceOf(selection?.optJSONObject("lastUsed"))
                 queue = values?.optJSONObject("inbox")?.optJSONArray("next-turn").objects().map(::queued)
                 val turns = events.values.filter { it.getString("type").startsWith("turn/") }
-                isRunning = turns.lastOrNull()?.getString("type") == "turn/start"
+                // In a long turn, its start is further back than what was sent.
+                isRunning = turns.lastOrNull()?.let { it.getString("type") == "turn/start" } ?: hasEarlier
                 lastTurn = turns.lastOrNull { it.getString("type") == "turn/end" }?.getJSONObject("data")?.optInt("turn") ?: 0
                 writing.clear()
                 frame.optJSONObject("assistantStream")?.optJSONObject("activeAttempt")?.optJSONArray("stream").objects().forEach(::write)

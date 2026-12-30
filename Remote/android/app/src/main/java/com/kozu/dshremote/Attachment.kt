@@ -29,7 +29,8 @@ class Attachment(val name: String, val preview: ImageBitmap?, val jpeg: ByteArra
 private const val LONGEST_SIDE = 2048
 private const val PREVIEW_SIDE = 256
 private const val QUALITY = 88
-private const val FILE_LIMIT = 100L * 1024 * 1024
+// shortcut: DSH ends an upload after 5 minutes, which is enough for this at 1.4 Mbit/s; send in parts when larger files matter.
+private const val FILE_LIMIT = 50L * 1024 * 1024
 
 private fun folder(context: Context) = File(context.cacheDir, "attachments")
 

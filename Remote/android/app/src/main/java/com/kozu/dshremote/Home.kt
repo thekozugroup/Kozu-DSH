@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -27,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -49,7 +46,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -248,9 +244,9 @@ fun ThreadRow(desk: Desk, thread: Thread, open: () -> Unit) {
                 Text(thread.title ?: "Untitled thread", style = MaterialTheme.typography.bodyLarge, fontWeight = if (isUnread) FontWeight.SemiBold else null, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                     when {
-                        desk.isWaiting(thread.id) -> Dot(colors.tertiary)
-                        thread.isRunning -> Dot(colors.primary, isPulsing = true)
-                        isUnread -> Dot(colors.primary)
+                        desk.isWaiting(thread.id) -> Dot(colors.tertiary, meaning = "Waiting for you")
+                        thread.isRunning -> Dot(colors.primary, isPulsing = true, meaning = "Working")
+                        isUnread -> Dot(colors.primary, meaning = "Unread")
                     }
                     Text(listOfNotNull(desk.projectOf(thread.id)?.title, desk.deviceOf(thread.id)?.name).joinToString(" · "), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
