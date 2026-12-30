@@ -16,6 +16,7 @@
 | **Main Mac** | The one you sit at. It has the DSH app and this plugin |
 | **Devices** | Your other Macs, with Apple silicon or an Intel processor, and 64-bit Linux computers, for example with Ubuntu, Debian, Fedora or Raspberry Pi OS. You install nothing on them beforehand. A device without the DSH app downloads DSH's command-line version, up to 1 GB |
 | **Network** | All computers in the same network, or in the same [Tailscale](https://tailscale.com) network, which works from anywhere |
+| **Phone** | Only if you want to work from it: Android 10 or later, with Tailscale |
 
 ## Install
 
@@ -57,6 +58,18 @@ Choose **Add workspace**, choose the device, and enter a name. The workspace get
 
 Removing a workspace from the sidebar keeps its folder.
 
+### Use it from your phone
+
+With the app **DSH Remote** for Android, you see all sessions, also those on your devices. You can answer questions and approvals, send messages, start sessions, and attach photos and files.
+
+1. Turn on Tailscale on the phone and on the main Mac, in the same tailnet.
+2. Install the app. For now, you [build it yourself](../Remote/README.md#the-android-app).
+3. In DSH, open **Remote**. Under **Phones**, choose **Add phone**, and scan the code with the app.
+
+The main Mac has to be awake, with DSH open. The app does not send notifications.
+
+A paired phone can approve commands on your computers. If you lose it, choose **Remove** beside it on the **Remote** page. That locks it out at once.
+
 ### Keep working while the main Mac is away
 
 A device has no provider keys. Its requests go through the main Mac, so its sessions wait while that Mac sleeps or DSH is closed, and go on by themselves afterwards.
@@ -97,6 +110,7 @@ These commands are for a terminal on the device:
 | **Offline** | Check that the device is on, logged in, and in the same network. Then choose **Connect again** in its **…** menu |
 | **Could not be set up** | The page shows what SSH said. Check that `ssh name@host` works in Terminal on the main Mac, then choose **Try again** |
 | **This command no longer works** | Choose **New command**. Each one works once, for 15 minutes |
+| The phone says **Your Mac does not answer** | Check that the Mac is awake, that DSH is open there, and that Tailscale is on, on both |
 | A session on a device waits | Open DSH on the main Mac, or answer the question or approval that it asks for |
 | Anything else | Run `~/.local/bin/dsh-remote doctor` on the device |
 

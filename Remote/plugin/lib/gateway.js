@@ -29,9 +29,10 @@ export function incompatibility(service) {
  * @param {any} service - a gateway without an {@link incompatibility}.
  * @param {import('./federation.js').Federation} federation
  * @param {unknown} self - the peer this Host's own window uses.
+ * @param {(peer: any, endpoint: string) => void} check - throws for a stream that this peer may not open.
  * @returns {() => void} restores the gateway.
  */
-export function federate(service, federation, self) {
+export function federate(service, federation, self, check) {
   const gateway = service[ORIGINAL] ?? service
   const { dispatchRpc, openWireStream } = gateway
   federation.openLocal = (endpoint, payload, signal) =>
@@ -49,6 +50,7 @@ export function federate(service, federation, self) {
       /** @type {string} */ endpoint, /** @type {any} */ payload, /** @type {AsyncIterable<unknown>} */ uplink,
       /** @type {any} */ peer, /** @type {AbortSignal} */ signal, /** @type {AbortController} */ control, /** @type {any} */ uplinkWindow,
     ) {
+      check(peer, endpoint)
       const local = (/** @type {AbortSignal} */ lifetime) =>
         Reflect.apply(openWireStream, gateway, [endpoint, payload, uplink, peer, lifetime, control, uplinkWindow])
       return covered(peer) ? federation.open(local, endpoint, payload, uplink, signal) : local(signal)

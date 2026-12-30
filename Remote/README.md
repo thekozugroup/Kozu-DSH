@@ -7,21 +7,23 @@ A plugin for DeepSeek Harness (DSH). It runs workspaces on your other Macs and L
 - You choose the provider and the model on the main Mac.
 - Every workspace gets its own folder on the device, and threads are told to keep it in order.
 - Every device has an icon, which you pick in DSH. The device remembers it.
+- With the app DSH Remote for Android, you work with all of these sessions from your phone, through Tailscale.
 
-The package has two parts: the plugin for the main Mac, and `dsh-remote`, a small program for each device that runs DSH there without a window.
+The package has two parts: the plugin for the main Mac, and `dsh-remote`, a small program for each device that runs DSH there without a window. The Android app is separate, in `android`.
 
 ## Requirements
 
 - **Main Mac:** the DSH app, 0.4.0-rc.1 or a later 0.4 version.
 - **Devices:** a Mac with Apple silicon or an Intel processor, or a 64-bit Linux computer with systemd and glibc 2.28 or later, such as Ubuntu 20.04, Debian 10, Fedora or Raspberry Pi OS. A device uses the DSH that it has. If it has none, it downloads DSH's command-line version from nodejs.org and npmjs.com, up to 1 GB. Set up from a terminal, it asks first.
 - **Network:** both computers in the same network, or in the same tailnet (Tailscale), which works from anywhere.
+- **Phone:** Android 10 or later with Tailscale, in the same tailnet as the main Mac.
 - **To build the package:** npm, [Zig](https://ziglang.org/download/), [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), and Rust with the targets `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`.
 
 ## Install
 
 To install the published version, follow the [guide](https://github.com/thekozugroup/Kozu-DSH/blob/main/docs/remote.md). To build it yourself:
 
-1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.4.0.tgz`.
+1. On the main Mac, run `./pack.sh`. It makes `dist/kozu-dsh-remote-0.5.0.tgz`.
 2. In DSH, open **Plugins**, **Add plugin**. Enter the full path of that file, then choose **Install** and **Enable now**. Leave the file where it is: DSH reads it again when it repairs its plugins, for example after another one failed to install.
 3. Open **Remote** in the sidebar, choose **Add device**, and enter the SSH address of the other computer, for example `name@192.168.1.20`. A name from your `~/.ssh/config` works too, and so does a whole command like `ssh -p 2222 name@host`.
 4. Choose **Set up**, and answer what SSH asks, for example for the password. It is not saved.
@@ -38,6 +40,18 @@ Choose **Add workspace**, then the device, and enter a name. "Solar Tracker" get
 Files that you attach to a session are copied to its device.
 
 You choose models on the main Mac. A new session on a device starts with the model, the agent preset and the teamwork setting that you chose there. Titles, subagents, and tasks that start on a device by themselves follow the main Mac's settings too. If a device has several main Macs, the latest change counts.
+
+### From your phone
+
+1. Turn on Tailscale on the phone and on the main Mac, in the same tailnet.
+2. Install DSH Remote on the phone. [Development](#the-android-app) says how to build it.
+3. On the **Remote** page, under **Phones**, choose **Add phone**. Scan the code with the app, or paste it. It works once, for 15 minutes, and only while the dialog is open.
+
+The app shows the sessions of the main Mac and of all devices. You can start, stop, rename, pin and archive sessions, choose their model, queue messages, answer questions, approvals and plans, and attach photos, pictures and files, also from the share menu of other apps. A message can have 10 attachments, and a file 50 MB.
+
+The phone talks to the main Mac only, so that Mac has to be awake, with DSH open. The app does not notify you: it shows what happens while it is open.
+
+**Remove** on the **Remote** page locks a phone out at once. Do that if you lose it.
 
 ### When one of the computers is away
 
@@ -100,6 +114,8 @@ Everything else is in `~/Library/Application Support/dsh-remote`, or `~/.local/s
 - The connection is direct, without an account or a server in between. It uses TLS 1.3, and each end accepts only the key it saw while pairing. A code works once, for 15 minutes.
 - A device does not get your provider keys. Its requests go through the main Mac, which adds them. Only **Keep working while … is offline** copies the keys, and passes for the subscriptions of Quota that end by themselves, to a file that only your account can read. What renews a sign-in never leaves the main Mac. Turning it off, or removing the device, deletes them there. A device that is away does so once it connects again or, if you removed it, once you run the command there that DSH shows you.
 - Threads run in DSH's sandbox. They can write to their workspace, to the shared downloads and to the temporary folders of the system. Anything else needs your approval, as usual.
+- A paired phone sees every session, can send messages in it, and can approve what its agent asks for. So whoever holds the unlocked phone can have commands run on your computers. It cannot read provider keys, change settings, or open terminals: the main Mac passes on only the calls that the app needs.
+- For phones, the main Mac listens on port 47801, or another free one, on its Tailscale address only, and only while a phone is paired or being added. It uses TLS 1.3, and each end accepts only the key it saw while pairing. The phone's key is made in Android's key store and cannot be copied from there.
 - A device listens on port 47800, or the next free one, in every network it is in. `dsh-remote setup --listen ADDRESS` limits that to one address, for example the one in your tailnet.
 
 ## Limits
@@ -141,6 +157,9 @@ A Linux without systemd cannot be set up over SSH. Run the command from **Add de
 | `src/child/hosted.mjs` | A plugin for the DSH of a device: the providers that work only on the main Mac, and what they lend through the service `quotaLoans` |
 | `plugin/lib/index.js` | Host half of the plugin. It merges the devices into the DSH of the main Mac |
 | `plugin/lib/client.js` | Page half: icons, dialogs, the Remote page |
+| `src/hub/phone.rs` | The way in for phones: pairing and the connection |
+| `plugin/lib/phones.js` | Which calls phones may make |
+| `android` | The app DSH Remote for Android |
 | `tests/e2e` | Whole days with real DSH hosts, in a temporary folder, with a model that belongs to the tests |
 
 ```sh
@@ -150,5 +169,17 @@ cargo build && DSH_REMOTE_PROGRAM="$PWD/target/debug/dsh-remote" node --test tes
 ```
 
 The end-to-end tests need the DSH app. `install.test.mjs` starts a login service for about a minute, and refuses to run on a Mac where `dsh-remote` is installed. It tests updates only if `DSH_REMOTE_OLDER` names a build with a lower version number. `linux.test.mjs` needs a real Linux computer, and says at its top how to name one.
+
+### The Android app
+
+It needs JDK 21 and the Android SDK. Name the SDK in `ANDROID_HOME`.
+
+```sh
+cd android
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleRelease
+```
+
+Android installs only signed apps, and updates an app only with the key that signed it before. Keep that key outside this repository, and keep a copy: without it, the app has to be uninstalled before a new version can be installed. `keytool -genkeypair -keystore FILE -alias dsh-remote -keyalg EC -groupname secp256r1 -validity 10000` makes one. Name the file in `DSH_REMOTE_ANDROID_KEY` and its password in `DSH_REMOTE_ANDROID_KEY_PASSWORD`, and the build signs `android/app/build/outputs/apk/release/app-release.apk`. Raise `versionCode` for every version that you install.
 
 DSH has no public interface for this, so a new version of DSH can break it. After an update, run the end-to-end tests: they use the installed app. The versions that the plugin accepts are in `plugin/package.json` under `engines`, and the oldest one for devices, which is also the one they download, is in `src/dsh/runtime.rs`.
