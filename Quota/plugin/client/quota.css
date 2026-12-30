@@ -369,6 +369,107 @@
   font-size: inherit;
 }
 
+/* Who used the most: two columns where there is room */
+
+.kq-ranks {
+  display: grid;
+  margin: 8px 0 0;
+  padding: 0;
+  gap: 16px 32px;
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+  list-style: none;
+}
+
+.kq-rank {
+  display: grid;
+  min-width: 0;
+  align-items: baseline;
+  column-gap: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  line-height: 20px;
+}
+
+.kq-rank > * {
+  grid-column: 2;
+}
+
+.kq-rank > .kq-rank-place {
+  color: var(--dsw-alias-label-tertiary);
+  grid-column: 1;
+}
+
+.kq-rank-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kq-rank > b {
+  font-weight: 500;
+  grid-column: 3;
+  text-align: right;
+}
+
+.kq-rank > small {
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+}
+
+.kq-rank > .kq-rank-name + b + small + small,
+.kq-rank > .kq-share + small + small {
+  grid-column: 3;
+  text-align: right;
+}
+
+.kq-rank > .kq-share {
+  overflow: hidden;
+  height: 6px;
+  margin: 6px 0 4px;
+  border-radius: 3px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  grid-column: 2 / -1;
+}
+
+.kq-share span {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  border-radius: 3px;
+}
+
+.kq-more {
+  align-self: flex-start;
+  margin-left: -12px;
+}
+
+/* One colour each for the biggest five, checked for colour-blind readers in this order in both themes, and "Other" */
+
+.kq-page [data-slot='0'] {
+  background: var(--dsw-alias-chart-messages);
+}
+
+.kq-page [data-slot='1'] {
+  background: var(--dsw-static-amber-600);
+}
+
+.kq-page [data-slot='2'] {
+  background: var(--dsw-static-violet-600);
+}
+
+.kq-page [data-slot='3'] {
+  background: #16a34a;
+}
+
+.kq-page [data-slot='4'] {
+  background: #e24d8b;
+}
+
+.kq-page [data-slot='5'] {
+  background: var(--dsw-alias-chart-system);
+}
+
 /* Daily tokens */
 
 .kq-chart {
@@ -412,22 +513,6 @@
   height: 8px;
   margin-right: 6px;
   border-radius: 2px;
-}
-
-.kq-chart [data-slot='0'] {
-  background: var(--dsw-alias-chart-messages);
-}
-
-.kq-chart [data-slot='1'] {
-  background: var(--dsw-static-amber-600);
-}
-
-.kq-chart [data-slot='2'] {
-  background: var(--dsw-static-violet-600);
-}
-
-.kq-chart [data-slot='3'] {
-  background: var(--dsw-alias-chart-system);
 }
 
 .kq-plot {
@@ -474,7 +559,7 @@
 
 .kq-bar {
   display: flex;
-  width: min(24px, 64%);
+  width: min(40px, 70%);
   flex-direction: column-reverse;
   gap: 2px;
   overflow: hidden;

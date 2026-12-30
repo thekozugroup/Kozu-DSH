@@ -56,12 +56,21 @@ struct Model {
 struct Day {
     date: String,
     sources: Vec<DaySource>,
+    models: Vec<DayModel>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DaySource {
     id: String,
+    total_tokens: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DayModel {
+    source: String,
+    model: String,
     total_tokens: u64,
 }
 
@@ -76,7 +85,7 @@ pub fn read(
         Range::Week => 7,
         Range::Month => 30,
     };
-    let mut days: BTreeMap<String, BTreeMap<String, u64>> = (0..length)
+    let mut days: BTreeMap<String, BTreeMap<(String, String), u64>> = (0..length)
         .map(|back| {
             (
                 now.date().saturating_sub(back.days()).to_string(),
@@ -98,7 +107,9 @@ pub fn read(
             let Some(day) = days.get_mut(&key.day) else {
                 continue;
             };
-            let total = day.entry(key.source.clone()).or_default();
+            let total = day
+                .entry((key.source.clone(), key.model.clone()))
+                .or_default();
             *total = total.saturating_add(tally.total);
             kinds.entry(key.kind).or_default().add(tally);
             sources.entry(key.source.clone()).or_default().add(tally);
@@ -137,12 +148,30 @@ pub fn read(
             .collect(),
         days: days
             .into_iter()
-            .map(|(date, sources)| Day {
-                date,
-                sources: sources
-                    .into_iter()
-                    .map(|(id, total_tokens)| DaySource { id, total_tokens })
-                    .collect(),
+            .map(|(date, tokens)| {
+                let mut sources: BTreeMap<&String, u64> = BTreeMap::new();
+                for ((source, _), tokens) in &tokens {
+                    let total = sources.entry(source).or_default();
+                    *total = total.saturating_add(*tokens);
+                }
+                Day {
+                    date,
+                    sources: sources
+                        .into_iter()
+                        .map(|(id, total_tokens)| DaySource {
+                            id: id.clone(),
+                            total_tokens,
+                        })
+                        .collect(),
+                    models: tokens
+                        .into_iter()
+                        .map(|((source, model), total_tokens)| DayModel {
+                            source,
+                            model,
+                            total_tokens,
+                        })
+                        .collect(),
+                }
             })
             .collect(),
     };

@@ -104,6 +104,7 @@ const VARIANTS = {
       date: new Date(Date.UTC(2026, 10, 27 + index)).toISOString().slice(0, 10),
       sources: index < 12 ? [] : sizes.map(([id, size], nth) => ({ id, totalTokens: Math.round(size * (1 + Math.sin(index * (nth + 1)))) })),
     }))
+    for (const day of usage.days) day.models = day.sources.map(({ id, totalTokens }) => ({ source: id, model: 'example-chat', totalTokens }))
   },
 }
 VARIANTS[query.variant]?.()

@@ -20,6 +20,22 @@ describe('the page', { skip: missing !== undefined && `${missing} is missing`, c
     return [words.includes('At least $41.27'), words.includes('At least $188.40'), words.includes('229.67')]
   }, [true, true, false])
 
+  check('sources and models are charts, and their tables open on request', {}, async h => {
+    const sections = [...document.querySelectorAll('section.kq-block')]
+    const shut = [...document.querySelectorAll('.kq-table')].every(table => table.offsetParent === null)
+    await h.press('Show table, Models')
+    const [sources, models] = [...document.querySelectorAll('.kq-table')].map(table => table.offsetParent !== null)
+    const first = h.text(document.querySelectorAll('.kq-ranks')[1].querySelector('li'))
+    return [sections.map(section => section.querySelectorAll('.kq-plot').length), shut, sources, models, /gpt-example-large.*by Codex.*47%/.test(first), h.text(document.querySelectorAll('.kq-legend')[1]).includes('gpt-example-large by OpenAI main')]
+  }, [[1, 1], true, false, true, true, true])
+
+  check('a model has one colour in the chart and in the ranking, and too many share Other', { variant: 'trouble' }, async h => {
+    const ranks = document.querySelectorAll('.kq-ranks')[0]
+    const slots = [...ranks.querySelectorAll('[data-slot]')].map(bar => bar.dataset.slot)
+    const none = [...ranks.children].find(rank => h.text(rank).includes('Grok'))
+    return [new Set(slots).size === slots.length, h.text(none).includes('Not counted'), h.text(none).includes('0%')]
+  }, [true, true, true])
+
   check('arrow keys move between tabs', {}, async h => {
     h.named('[role=tab]', 'Overview').focus()
     await h.key('ArrowRight')
