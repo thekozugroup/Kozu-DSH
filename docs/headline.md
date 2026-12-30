@@ -49,11 +49,11 @@ Change it at any time in the same place. **Restore default** brings the DeepSeek
 | Where | What it does |
 | --- | --- |
 | Bell, bottom left | Lists finished threads you have not opened, with their number |
-| Dots, bottom middle | One per Space, after one for all projects |
+| Bottom middle | A house for the main Space, then a dot for each other Space. The open Space shows its icon |
 | Gear, bottom right | Opens Settings. Right-click it for your account and feedback |
 | **+** beside Workspaces | Adds a new project or a new Space |
 
-Right-click a project, or choose its **…**, then **Move to space**. A project is in one Space at most. Switch Spaces with the dots or the left and right arrow keys. Rename or delete Spaces, or turn them off, under **Plugins**, **Headline**. Deleting a Space keeps its projects.
+Right-click a project, or choose its **…**, then **Move to space** or **Change icon**. Right-click a Space dot to change its icon (a DSH icon or any emoji). A project is in one Space at most, and then shows only there; the others stay in the main Space, marked with a house. Switch Spaces with the dots or the left and right arrow keys. Rename or delete Spaces, or turn them off, under **Plugins**, **Headline**. Deleting a Space keeps its projects.
 
 A thread's spinner or status dot stands on the right of its row, where the time is otherwise.
 

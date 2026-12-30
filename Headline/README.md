@@ -4,7 +4,7 @@ Customize the logo in the sidebar and on the new-chat page, and tidy the sidebar
 
 - A compact New session button at the right of the logo row.
 - A footer with completed threads (with a count) on the left, Space dots in the middle and Settings on the right. Right-click Settings for the account and feedback menu.
-- **Spaces:** group projects. Use **+** beside Workspaces to add a project or a Space, right-click a project (or its **…**) to move it, and switch with the dots or the left and right arrow keys. Turn this off under **Plugins → Headline**.
+- **Spaces:** group projects. A project in a Space shows only there; the rest stay in the main (house) Space. Use **+** beside Workspaces to add a project or a Space, right-click a project (or its **…**) to move it, and switch with the dots or the left and right arrow keys. Turn this off under **Plugins → Headline**.
 - A line from each project's folder down its threads, with each thread's spinner or status dot on the right in place of the time.
 
 The sidebar changes rely on DeepSeek Harness's current markup; after a Harness update, a part that no longer matches falls back to the stock look.
