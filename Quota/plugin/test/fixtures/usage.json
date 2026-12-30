@@ -52,12 +52,39 @@
     {
       "source": "codex",
       "model": "gpt-example-large",
-      "requests": 900,
-      "totalTokens": 7000000,
+      "requests": 576,
+      "totalTokens": 4480000,
       "cost": {
-        "usd": 188.4,
+        "usd": 120.58,
         "partial": true
       }
+    },
+    {
+      "source": "codex",
+      "model": "gpt-example-mini",
+      "requests": 324,
+      "totalTokens": 2520000,
+      "cost": {
+        "usd": 67.82,
+        "partial": true
+      }
+    },
+    {
+      "source": "api:openai-main",
+      "model": "gpt-example-large",
+      "requests": 210,
+      "totalTokens": 1800000,
+      "cost": {
+        "usd": 41.27,
+        "partial": false
+      }
+    },
+    {
+      "source": "api:workstation",
+      "model": "local-example-70b",
+      "requests": 90,
+      "totalTokens": 600000,
+      "cost": null
     },
     {
       "source": "api:example",
@@ -73,11 +100,46 @@
       "sources": [
         {
           "id": "codex",
-          "totalTokens": 800000
+          "totalTokens": 1312089
         },
         {
           "id": "api:openai-main",
-          "totalTokens": 180000
+          "totalTokens": 338224
+        },
+        {
+          "id": "api:workstation",
+          "totalTokens": 82301
+        },
+        {
+          "id": "api:example",
+          "totalTokens": 9689
+        }
+      ],
+      "models": [
+        {
+          "source": "codex",
+          "model": "gpt-example-large",
+          "totalTokens": 839737
+        },
+        {
+          "source": "codex",
+          "model": "gpt-example-mini",
+          "totalTokens": 472352
+        },
+        {
+          "source": "api:openai-main",
+          "model": "gpt-example-large",
+          "totalTokens": 338224
+        },
+        {
+          "source": "api:workstation",
+          "model": "local-example-70b",
+          "totalTokens": 82301
+        },
+        {
+          "source": "api:example",
+          "model": "example-chat",
+          "totalTokens": 9689
         }
       ]
     },
@@ -86,11 +148,46 @@
       "sources": [
         {
           "id": "codex",
-          "totalTokens": 840000
+          "totalTokens": 1127553
         },
         {
           "id": "api:openai-main",
-          "totalTokens": 189000
+          "totalTokens": 140003
+        },
+        {
+          "id": "api:workstation",
+          "totalTokens": 101010
+        },
+        {
+          "id": "api:example",
+          "totalTokens": 21935
+        }
+      ],
+      "models": [
+        {
+          "source": "codex",
+          "model": "gpt-example-large",
+          "totalTokens": 721634
+        },
+        {
+          "source": "codex",
+          "model": "gpt-example-mini",
+          "totalTokens": 405919
+        },
+        {
+          "source": "api:openai-main",
+          "model": "gpt-example-large",
+          "totalTokens": 140003
+        },
+        {
+          "source": "api:workstation",
+          "model": "local-example-70b",
+          "totalTokens": 101010
+        },
+        {
+          "source": "api:example",
+          "model": "example-chat",
+          "totalTokens": 21935
         }
       ]
     },
@@ -99,11 +196,46 @@
       "sources": [
         {
           "id": "codex",
-          "totalTokens": 880000
+          "totalTokens": 631978
         },
         {
           "id": "api:openai-main",
-          "totalTokens": 198000
+          "totalTokens": 319162
+        },
+        {
+          "id": "api:workstation",
+          "totalTokens": 70350
+        },
+        {
+          "id": "api:example",
+          "totalTokens": 18916
+        }
+      ],
+      "models": [
+        {
+          "source": "codex",
+          "model": "gpt-example-large",
+          "totalTokens": 404466
+        },
+        {
+          "source": "codex",
+          "model": "gpt-example-mini",
+          "totalTokens": 227512
+        },
+        {
+          "source": "api:openai-main",
+          "model": "gpt-example-large",
+          "totalTokens": 319162
+        },
+        {
+          "source": "api:workstation",
+          "model": "local-example-70b",
+          "totalTokens": 70350
+        },
+        {
+          "source": "api:example",
+          "model": "example-chat",
+          "totalTokens": 18916
         }
       ]
     },
@@ -112,11 +244,46 @@
       "sources": [
         {
           "id": "codex",
-          "totalTokens": 920000
+          "totalTokens": 551382
         },
         {
           "id": "api:openai-main",
-          "totalTokens": 207000
+          "totalTokens": 278644
+        },
+        {
+          "id": "api:workstation",
+          "totalTokens": 112193
+        },
+        {
+          "id": "api:example",
+          "totalTokens": 9090
+        }
+      ],
+      "models": [
+        {
+          "source": "codex",
+          "model": "gpt-example-large",
+          "totalTokens": 352884
+        },
+        {
+          "source": "codex",
+          "model": "gpt-example-mini",
+          "totalTokens": 198498
+        },
+        {
+          "source": "api:openai-main",
+          "model": "gpt-example-large",
+          "totalTokens": 278644
+        },
+        {
+          "source": "api:workstation",
+          "model": "local-example-70b",
+          "totalTokens": 112193
+        },
+        {
+          "source": "api:example",
+          "model": "example-chat",
+          "totalTokens": 9090
         }
       ]
     },
@@ -125,11 +292,46 @@
       "sources": [
         {
           "id": "codex",
-          "totalTokens": 960000
+          "totalTokens": 1003838
         },
         {
           "id": "api:openai-main",
-          "totalTokens": 216000
+          "totalTokens": 153477
+        },
+        {
+          "id": "api:workstation",
+          "totalTokens": 60214
+        },
+        {
+          "id": "api:example",
+          "totalTokens": 19985
+        }
+      ],
+      "models": [
+        {
+          "source": "codex",
+          "model": "gpt-example-large",
+          "totalTokens": 642456
+        },
+        {
+          "source": "codex",
+          "model": "gpt-example-mini",
+          "totalTokens": 361382
+        },
+        {
+          "source": "api:openai-main",
+          "model": "gpt-example-large",
+          "totalTokens": 153477
+        },
+        {
+          "source": "api:workstation",
+          "model": "local-example-70b",
+          "totalTokens": 60214
+        },
+        {
+          "source": "api:example",
+          "model": "example-chat",
+          "totalTokens": 19985
         }
       ]
     },
@@ -138,11 +340,46 @@
       "sources": [
         {
           "id": "codex",
-          "totalTokens": 1000000
+          "totalTokens": 1326498
         },
         {
           "id": "api:openai-main",
-          "totalTokens": 225000
+          "totalTokens": 360787
+        },
+        {
+          "id": "api:workstation",
+          "totalTokens": 121028
+        },
+        {
+          "id": "api:example",
+          "totalTokens": 21077
+        }
+      ],
+      "models": [
+        {
+          "source": "codex",
+          "model": "gpt-example-large",
+          "totalTokens": 848959
+        },
+        {
+          "source": "codex",
+          "model": "gpt-example-mini",
+          "totalTokens": 477539
+        },
+        {
+          "source": "api:openai-main",
+          "model": "gpt-example-large",
+          "totalTokens": 360787
+        },
+        {
+          "source": "api:workstation",
+          "model": "local-example-70b",
+          "totalTokens": 121028
+        },
+        {
+          "source": "api:example",
+          "model": "example-chat",
+          "totalTokens": 21077
         }
       ]
     },
@@ -151,11 +388,46 @@
       "sources": [
         {
           "id": "codex",
-          "totalTokens": 1040000
+          "totalTokens": 1046663
         },
         {
           "id": "api:openai-main",
-          "totalTokens": 234000
+          "totalTokens": 209703
+        },
+        {
+          "id": "api:workstation",
+          "totalTokens": 52903
+        },
+        {
+          "id": "api:example",
+          "totalTokens": 9307
+        }
+      ],
+      "models": [
+        {
+          "source": "codex",
+          "model": "gpt-example-large",
+          "totalTokens": 669864
+        },
+        {
+          "source": "codex",
+          "model": "gpt-example-mini",
+          "totalTokens": 376799
+        },
+        {
+          "source": "api:openai-main",
+          "model": "gpt-example-large",
+          "totalTokens": 209703
+        },
+        {
+          "source": "api:workstation",
+          "model": "local-example-70b",
+          "totalTokens": 52903
+        },
+        {
+          "source": "api:example",
+          "model": "example-chat",
+          "totalTokens": 9307
         }
       ]
     }

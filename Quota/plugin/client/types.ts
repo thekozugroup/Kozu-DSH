@@ -45,7 +45,11 @@ export interface UsageSource {
   cost: Money | null // null: price unknown
 }
 export interface UsageModel { source: string; model: string; requests: number; totalTokens: number; cost: Money | null }
-export interface UsageDay { date: string /* YYYY-MM-DD */; sources: { id: string; totalTokens: number }[] }
+export interface UsageDay {
+  date: string // YYYY-MM-DD
+  sources: { id: string; totalTokens: number }[]
+  models: { source: string; model: string; totalTokens: number }[]
+}
 
 export interface QuotaWindow {
   id: string

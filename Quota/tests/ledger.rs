@@ -289,9 +289,16 @@ fn usage_covers_every_day_and_keeps_plans_apart_from_spend() {
     assert_eq!(days.len(), 30);
     assert_eq!(
         days[0],
-        json!({ "date": "2027-01-31", "sources": [{ "id": "codex", "totalTokens": 1_000_000 }] })
+        json!({
+            "date": "2027-01-31",
+            "sources": [{ "id": "codex", "totalTokens": 1_000_000 }],
+            "models": [{ "source": "codex", "model": "m", "totalTokens": 1_000_000 }],
+        })
     );
-    assert_eq!(days[1], json!({ "date": "2027-02-01", "sources": [] }));
+    assert_eq!(
+        days[1],
+        json!({ "date": "2027-02-01", "sources": [], "models": [] })
+    );
     assert_eq!(days[29]["date"], "2027-03-01");
     assert_eq!(
         days[29]["sources"][0],

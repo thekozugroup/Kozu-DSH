@@ -2,19 +2,23 @@
 import { useState, type KeyboardEvent } from 'react'
 import { compact, day, niceTicks, spread } from './format.ts'
 import type { Translate } from './locales.ts'
-import type { Usage } from './types.ts'
+import type { Range } from './types.ts'
 
 /** As many colours as stay apart for colour-blind readers in both themes. The rest is "Other". */
-export const SLOTS = 3
+export const SLOTS = 5
 const X_LABELS = 7
 
-export function DailyChart({ t, usage, slots }: { t: Translate; usage: Usage; slots: ReadonlyMap<string, number> }) {
+export interface Part { id: string; totalTokens: number }
+
+export function DailyChart({ t, range, days, parts, label, slots }: {
+  t: Translate; range: Range; days: readonly { date: string; parts: readonly Part[] }[]
+  parts: readonly (Part & { name: string })[]; label: string; slots: ReadonlyMap<string, number>
+}) {
   const [picked, setPicked] = useState<number | null>(null)
-  const { days } = usage
   const slotOf = (id: string) => slots.get(id) ?? SLOTS
-  const stacks = days.map(({ sources }) => {
+  const stacks = days.map((day) => {
     const stack = Array<number>(SLOTS + 1).fill(0)
-    for (const { id, totalTokens } of sources) stack[slotOf(id)]! += totalTokens
+    for (const { id, totalTokens } of day.parts) stack[slotOf(id)]! += totalTokens
     return stack
   })
   const sum = (stack: readonly number[]) => stack.reduce((total, tokens) => total + tokens, 0)
@@ -23,7 +27,7 @@ export function DailyChart({ t, usage, slots }: { t: Translate; usage: Usage; sl
   const labelled = spread(days.length, X_LABELS)
   const at = picked === null ? null : Math.min(picked, days.length - 1)
 
-  const names = new Map(usage.sources.filter(source => slots.has(source.id)).map(source => [slotOf(source.id), source.name]))
+  const names = new Map(parts.filter(({ id }) => slots.has(id)).map(({ id, name }) => [slotOf(id), name]))
   if (stacks.some(stack => stack[SLOTS]! > 0)) names.set(SLOTS, t('otherSources'))
   const shown = at === null ? null : stacks[at]!
   const rangeTotal = (slot: number) => stacks.reduce((total, stack) => total + stack[slot]!, 0)
@@ -36,10 +40,10 @@ export function DailyChart({ t, usage, slots }: { t: Translate; usage: Usage; sl
     setPicked(next)
   }
   return (
-    <div className="kq-chart" role="group" tabIndex={0} aria-label={t('dailyHelp')} onKeyDown={onKeyDown}
+    <div className="kq-chart" role="group" tabIndex={0} aria-label={`${label}. ${t('dailyHelp')}`} onKeyDown={onKeyDown}
       onBlur={() => { setPicked(null) }} onPointerLeave={() => { setPicked(null) }}>
       <div className="kq-legend" role="status">
-        <span className="kq-legend-day">{at === null ? t(usage.range) : day(days[at]!.date, { weekday: 'short', month: 'short', day: 'numeric' })}</span>
+        <span className="kq-legend-day">{at === null ? t(range) : day(days[at]!.date, { weekday: 'short', month: 'short', day: 'numeric' })}</span>
         {[...names].sort(([a], [b]) => a - b).map(([slot, name]) => (
           <span key={slot} className="kq-legend-item">
             <span className="kq-swatch" data-slot={slot} />{name} <b>{compact(shown === null ? rangeTotal(slot) : shown[slot]!)}</b>

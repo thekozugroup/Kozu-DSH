@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { Button, IconRefreshOutlineRegular, SegmentedTabs, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { AddApi, Apis, ProviderDialog, type RenderFactorySlot } from './Apis.tsx'
 import type { Translate } from './locales.ts'
-import { Overview } from './Overview.tsx'
+import { Overview, type Slots } from './Overview.tsx'
 import { refreshShown, type Call, type Sources } from './state.ts'
 import { AddSubscription, Plans, Subscriptions } from './Subscriptions.tsx'
 import type { Range } from './types.ts'
@@ -17,7 +17,7 @@ export function Page({ t, call, sources, renderFactorySlot }: { t: Translate; ca
   const [refreshing, setRefreshing] = useState(false)
   /** The DSH provider of the plan that is being added. */
   const [plan, setPlan] = useState<string | null>(null)
-  const slots = useRef(new Map<string, number>())
+  const slots = useRef<Slots>({ sources: new Map(), models: new Map() })
   const refresh = async () => {
     setRefreshing(true)
     await refreshShown(sources, true)

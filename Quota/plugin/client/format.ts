@@ -73,10 +73,10 @@ export function spread(length: number, target: number): Set<number> {
 }
 
 /**
- * Gives each source a colour slot the first time it is seen, biggest first, and
- * never moves it: a source keeps its colour when the range changes.
+ * Gives each source or model a colour slot the first time it is seen, biggest first, and
+ * never moves it: it keeps its colour when the range changes.
  */
-export function assignSlots(slots: Map<string, number>, sources: readonly UsageSource[], size: number): Map<string, number> {
+export function assignSlots(slots: Map<string, number>, sources: readonly Pick<UsageSource, 'id' | 'totalTokens'>[], size: number): Map<string, number> {
   for (const source of sources) {
     if (slots.size < size && source.totalTokens > 0 && !slots.has(source.id)) slots.set(source.id, slots.size)
   }
