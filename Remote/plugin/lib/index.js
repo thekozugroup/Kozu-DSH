@@ -16,6 +16,7 @@ import { Hosted } from './hosted.js'
 import { Hub } from './hub.js'
 import { Models } from './models.js'
 import { Phones } from './phones.js'
+import { qr } from './qr.js'
 import { serveFiles } from './routes.js'
 import { Rules } from './rules.js'
 import { Store } from './store.js'
@@ -202,9 +203,11 @@ export function apply(ctx) {
     reply: ({ invitation, question, text }) => { hub.tell({ op: 'reply', invitation: Number(invitation), question: Number(question), text: String(text) }) },
     giveUp: ({ invitation }) => hub.request({ op: 'giveUp', invitation: Number(invitation) }),
     forget: ({ device }) => hub.request({ op: 'forget', device: deviceOf(device).id }),
-    invitePhone: () => {
+    invitePhone: async () => {
       introduce()
-      return hub.request({ op: 'invitePhone' })
+      const invitation = await hub.request({ op: 'invitePhone' })
+      // Without a picture, the code can still be sent to the phone.
+      return { ...invitation, picture: await qr(invitation.code).catch((error) => { log(`cannot draw a QR code: ${error.message}`) }) }
     },
     uninvitePhone: () => { hub.tell({ op: 'uninvitePhone' }) },
     forgetPhone: ({ phone }) => hub.request({ op: 'forgetPhone', phone: String(phone) }),

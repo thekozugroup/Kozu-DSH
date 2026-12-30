@@ -150,6 +150,19 @@ window.__ModuleLoader__.load({
       takenByFile: 'A file has this name. Choose another one.',
       cancel: 'Cancel',
       close: 'Close',
+      phones: 'Phones',
+      phonesIntro: 'With the DSH Remote app for Android, you see your sessions, answer questions and send pictures while you are out. The phone reaches this Mac through Tailscale, so both have to be in your tailnet, and this Mac has to be awake.',
+      addPhone: 'Add phone',
+      phoneSince: 'Added {date}',
+      phoneRemoveTitle: 'Remove {name}?',
+      phoneRemoveBody: 'It is disconnected at once and can no longer see or control anything here.',
+      phoneScan: 'In the DSH Remote app, tap “Scan code” and point the phone at this. Whoever scans it can read your sessions and let agents run commands here, so do not share it.',
+      phoneCode: 'QR code that adds a phone',
+      phoneWaiting: 'Waiting for the phone. The code works once, until {time}.',
+      phoneExpired: 'This code no longer works.',
+      phoneAgain: 'New code',
+      phoneCopy: 'Copy code',
+      phoneAdded: '{name} is connected',
       deviceRow: 'Device',
       icon_display: 'Display', icon_phone: 'Phone', icon_hub: 'Hub', icon_database: 'Database', icon_layers: 'Layers',
       icon_terminal: 'Terminal', icon_window: 'Window', icon_keyboard: 'Keyboard', icon_gauge: 'Gauge', icon_globe: 'Globe',
@@ -445,7 +458,74 @@ window.__ModuleLoader__.load({
         state.known && state.problem === undefined && h('p', { className: 'kdr-hint' },
           t(shared.length > 0 ? 'shared' : 'noneShared', { providers: list(shared, locale) }),
           shared.length > 0 && kept.length > 0 && ` ${t('kept', { providers: list(kept, locale) })}`),
+        state.known && state.problem === undefined && h(PhoneList, { state, locale, request, copy, t }),
         adding !== undefined && h(AddDialog, { ...adding, useRemoteDevices, locale, request, copy, onClose: () => { setAdding(undefined); keepFocus(heading) }, t }))
+    }
+
+    function PhoneList({ state, locale, request, copy, t }) {
+      /** `true` for the dialog that adds one, or the phone to remove. */
+      const [dialog, setDialog] = useState()
+      const heading = useRef(null)
+      const close = useCallback(() => {
+        setDialog(undefined)
+        keepFocus(heading)
+      }, [])
+      const day = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
+      return h(Fragment, null,
+        h('header', { className: 'kdr-head' }, h('h3', { ref: heading, tabIndex: -1 }, t('phones')), h('p', { className: 'kdr-intro' }, t('phonesIntro'))),
+        state.phoneProblem !== undefined && h(Notice, null, state.phoneProblem),
+        state.phones.length > 0 && h('ul', { className: 'kdr-list' }, state.phones.map(phone => h('li', { key: phone.id, className: 'kdr-card' },
+          h('div', { className: 'kdr-row' },
+            h('div', { className: 'kdr-text' },
+              h('div', { className: 'kdr-name' }, h('span', null, phone.name),
+                phone.online && h('span', { className: 'kdr-state' }, h(StateDot, { state: 'done' }), h('span', null, t('online')))),
+              h('p', { className: 'kdr-hint' }, t('phoneSince', { date: day.format(phone.pairedAt * 1000) }))),
+            h(Button, { size: 'sm', variant: 'outline', 'aria-label': t('phoneRemoveTitle', { name: phone.name }), onClick: () => { setDialog(phone) } }, t('removeConfirm')))))),
+        h('button', { type: 'button', className: 'kdr-add', onClick: () => { setDialog(true) } }, h(IconPlusOutlineRegular, { size: 14 }), t('addPhone')),
+        dialog === true && h(PhoneDialog, { phones: state.phones, locale, request, copy, onClose: close, t }),
+        dialog?.id !== undefined && h(Confirm, {
+          title: t('phoneRemoveTitle', { name: dialog.name }), body: [t('phoneRemoveBody')],
+          confirm: t('removeConfirm'), danger: true, request, action: 'forgetPhone', args: { phone: dialog.id }, onClose: close, t,
+        }))
+    }
+
+    function PhoneDialog({ phones, locale, request, copy, onClose, t }) {
+      const [invite, inviting] = useRequest(request, 'invitePhone')
+      const [invitation, setInvitation] = useState()
+      const [expired, setExpired] = useState(false)
+      const [before] = useState(() => new Map(phones.map(phone => [phone.id, phone.pairedAt])))
+      const added = phones.find(phone => before.get(phone.id) !== phone.pairedAt)
+      const start = useCallback(async () => {
+        setExpired(false)
+        setInvitation(await invite({}))
+      }, [invite])
+      useEffect(() => {
+        void start()
+        // A code that nobody looks at should not work.
+        return () => { request('uninvitePhone').catch(() => {}) }
+      }, [start, request])
+      useEffect(() => {
+        if (invitation === undefined) return undefined
+        const timer = setTimeout(() => { setExpired(true) }, Math.max(0, invitation.expiresAt * 1000 - Date.now()))
+        return () => { clearTimeout(timer) }
+      }, [invitation])
+      const until = invitation === undefined ? '' : new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(invitation.expiresAt * 1000)
+      return h(Modal, {
+        open: true, onClose, title: t('addPhone'), closeLabel: t('close'), backdropBlur: false,
+        footer: h(Button, { variant: added === undefined ? 'outline' : 'primary', 'data-modal-autofocus': '', onClick: onClose }, t(added === undefined ? 'cancel' : 'done')),
+      }, h('div', { className: 'kdr-body' },
+        added !== undefined && h('p', { className: 'kdr-state', role: 'status' }, h(StateDot, { state: 'done' }), h('span', null, t('phoneAdded', { name: added.name }))),
+        added === undefined && h(Fragment, null,
+          h('p', null, t('phoneScan')),
+          h(Problem, { error: inviting.error }),
+          invitation !== undefined && !expired && h(Fragment, null,
+            invitation.picture !== undefined && h('img', { className: 'kdr-qr', src: invitation.picture, alt: t('phoneCode') }),
+            h('div', { className: 'kdr-line' },
+              h('p', { className: 'kdr-hint kdr-state', role: 'status' }, h(StateDot, { state: 'ongoing' }), h('span', null, t('phoneWaiting', { time: until }))),
+              h(CopyButton, { text: invitation.code, label: t('phoneCopy'), copy, t }))),
+          (expired || inviting.error !== undefined) && h('div', { className: 'kdr-line' },
+            h('p', { className: 'kdr-hint' }, expired ? t('phoneExpired') : ''),
+            h(Button, { size: 'sm', variant: 'outline', disabled: inviting.busy, onClick: () => { void start() } }, t('phoneAgain'))))))
     }
 
     const RemotePage = props => h('div', { className: 'kdr-panel' }, h(DevicesPage, { ...props, panel: true }))
@@ -799,7 +879,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'kdr-foot' }, h(Button, { variant: 'outline', onClick: onSwitch }, t('bySsh'))))
     }
 
-    function CopyButton({ text, copy, t }) {
+    function CopyButton({ text, copy, label = t('copy'), t }) {
       const [result, setResult] = useState()
       useEffect(() => {
         if (result !== 'copied') return undefined
@@ -811,7 +891,7 @@ window.__ModuleLoader__.load({
         h(Button, {
           size: 'sm', variant: 'primary', className: 'kdr-copy', onClick: run,
           icon: h(result === 'copied' ? IconCheckOutlineRegular : IconCopyOutlineRegular, { size: 14 }),
-        }, t(result === 'copied' ? 'copied' : 'copy')))
+        }, result === 'copied' ? t('copied') : label))
     }
 
     // ---- Wiring ----
@@ -826,7 +906,7 @@ window.__ModuleLoader__.load({
       return { ...state, known: true, devices, bySession: by('sessionIds'), byWorkspace: by('workspaceIds') }
     }
 
-    const UNKNOWN = { known: false, computer: '', mark: '', version: '', dshVersion: '', problem: undefined, providers: [], guests: [], devices: [], bySession: new Map(), byWorkspace: new Map() }
+    const UNKNOWN = { known: false, computer: '', mark: '', version: '', dshVersion: '', problem: undefined, providers: [], guests: [], devices: [], phones: [], bySession: new Map(), byWorkspace: new Map() }
 
     // ---- Around DSH's own page ----
 
@@ -1181,6 +1261,7 @@ body:has(.kdr-said[data-instead]) > [role="alert"]:not(:has(.kdr-said)) { displa
 
 .kdr-body { display: flex; flex-direction: column; gap: 12px; margin: 0; outline: none; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
 .kdr-dialog { width: min(480px, 100%); }
+.kdr-qr { align-self: center; box-sizing: border-box; width: 240px; padding: 14px; border-radius: var(--dsw-radius-md); background: #fff; image-rendering: pixelated; }
 .kdr-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .kdr-field { display: flex; flex-direction: column; gap: 6px; margin: 0; }
 .kdr-field > label:not(.kdr-hint) { font-size: 13px; line-height: 20px; }
