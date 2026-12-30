@@ -92,6 +92,19 @@
       "name": "@kozu/machine-brand",
       "versions": [
         {
+          "version": "2.4.0",
+          "publishTimestamp": 1798607171,
+          "engines": {
+            "dsh": "^0.4.0-rc.1"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/thekozugroup/Kozu-DSH",
+            "commit": "43f5484530c9e369820893a026bd477ea9a47966",
+            "path": "machine-brand"
+          }
+        },
+        {
           "version": "2.3.1",
           "publishTimestamp": 1798606852,
           "engines": {
