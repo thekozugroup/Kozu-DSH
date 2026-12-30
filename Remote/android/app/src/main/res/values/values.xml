@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DSH Remote</string>
+    <color name="stage">#EDEDEB</color>
+    <color name="icon">#FFFFFF</color>
+    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/stage</item>
+    </style>
+</resources>

@@ -776,7 +776,10 @@ mod tests {
 
         let id = phone.fingerprint().id();
         let seen = read(phone_asks(&phone, &code, list()).await).await;
-        assert_eq!(seen, json!({ "path": "/api/session/list", "cookie": [format!("dsh-remote-phone=s3cret.{id}")], "host": [address], "origin": [format!("http://{address}")] }));
+        assert_eq!(
+            seen,
+            json!({ "path": "/api/session/list", "cookie": [format!("dsh-remote-phone=s3cret.{id}")], "host": [address], "origin": [format!("http://{address}")] })
+        );
         assert_eq!(phone_asks(&phone, &code, hyper::Request::get("/").body(full("")).unwrap()).await.status(), 404);
 
         let stream = hyper::Request::get("/api/remote.mux").header("connection", "upgrade").header("upgrade", "websocket").body(full("")).unwrap();
@@ -789,9 +792,21 @@ mod tests {
         assert_eq!(&echo, b"ping");
         plugin.hears(|message| message["event"] == "phones" && message["phones"][0]["online"] == true).await;
 
+        // A phone can leave by itself. Whether it hears an answer depends on who is faster.
+        let invited = plugin.ask(json!({ "op": "invitePhone", "id": 3 })).await;
+        let second = PairingCode::decode(PairingCode::PHONE, invited["value"]["code"].as_str().unwrap()).unwrap();
+        assert_eq!(phone_asks(&other, &second, pair(&second.secret)).await.status(), 200);
+        let tls = crate::transport::call(&other, second.fingerprint, &second.addresses[0]).await.unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls)).await.unwrap();
+        tokio::spawn(connection);
+        let _ = sender.send_request(hyper::Request::delete("/pair").body(full("")).unwrap()).await;
+        plugin.hears(|message| message["event"] == "phones" && message["phones"].as_array().unwrap().len() == 1).await;
+        assert_eq!(phone_asks(&other, &second, list()).await.status(), 401);
+
         assert_eq!(plugin.ask(json!({ "op": "forgetPhone", "id": 2, "phone": id })).await["ok"], true);
         let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut echo)).await.expect("the stream stays open");
         assert!(!matches!(ended, Ok(1..)));
+        assert_eq!(phone_asks(&phone, &code, list()).await.status(), 401, "it is told");
         // With no phone left, nobody listens any more.
         for _ in 0..50 {
             if tokio::net::TcpStream::connect(&code.addresses[0]).await.is_err() {

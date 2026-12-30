@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use http_body_util::{BodyExt, Limited};
@@ -37,6 +37,8 @@ const PHONES_FILE: &str = "phones.json";
 const PORT: u16 = DEFAULT_PORT + 1;
 /// How soon we notice that this computer joined or left the tailnet.
 const LOOK: Duration = Duration::from_secs(5);
+/// How long the port stays open after a phone was removed, for the phone to be told. A closed port would look like a sleeping Mac.
+const FAREWELL: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 const PAIR_PATH: &str = "/pair";
 const PAIR_LIMIT: usize = 4096;
 /// Tells which devices there are and what is on them.
@@ -77,6 +79,7 @@ struct Inside {
     offer: Option<Offer>,
     /// Open connections by the key they proved. Unpairing cancels them.
     links: HashMap<Fingerprint, (CancellationToken, usize)>,
+    removed: Option<Instant>,
     /// Where phones reach us now.
     address: Option<SocketAddr>,
     problem: Option<String>,
@@ -160,7 +163,7 @@ impl Phones {
         if inside.offer.as_ref().is_some_and(|offer| offer.expires_at <= now()) {
             inside.offer = None;
         }
-        inside.host.is_some() && (inside.offer.is_some() || !inside.saved.phones.is_empty())
+        inside.host.is_some() && (inside.offer.is_some() || !inside.saved.phones.is_empty() || inside.removed.is_some_and(|at| at.elapsed() < FAREWELL))
     }
 
     /// Spend the code. It works once.
@@ -233,6 +236,7 @@ impl Hub {
                 bail!(Failure::new("dshRemote/unknown-device", "This phone is not paired"));
             };
             let phone = inside.saved.phones.remove(place);
+            inside.removed = Some(Instant::now());
             // A new token: the phone may be paired again while the old connections still end.
             if let Some((stop, _)) = inside.links.get_mut(&phone.fingerprint) {
                 std::mem::take(stop).cancel();
@@ -373,6 +377,12 @@ impl Hub {
         if !self.phones.is_paired(key) {
             bail!(Failure::new("dshRemote/unpaired", "This phone is not paired with this Mac any more"));
         }
+        if request.method() == Method::DELETE && request.uri().path() == PAIR_PATH {
+            // A task of its own: forgetting the phone ends this connection, and what is still to be saved with it.
+            let hub = self.clone();
+            tokio::spawn(async move { hub.forget_phone(&key.id()).await });
+            return Ok(said(StatusCode::OK, &Value::Null));
+        }
         // The plugin's other actions pair and remove devices. They are for the window on this computer.
         if !is_api(request.uri().path()) && request.uri().path() != STATE_PATH {
             return Ok(said(StatusCode::NOT_FOUND, &Value::Null));
@@ -428,7 +438,8 @@ async fn forward(host: &Host, key: Fingerprint, request: Request<Incoming>) -> R
 
 /// Only paths that mean the same to DSH as they do here.
 fn is_api(path: &str) -> bool {
-    let is_plain = |segment: &str| !segment.is_empty() && !segment.starts_with('.') && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"$_-.".contains(&byte));
+    let is_plain =
+        |segment: &str| !segment.is_empty() && !segment.starts_with('.') && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"$_-.".contains(&byte));
     path.strip_prefix("/api/").is_some_and(|rest| rest.split('/').all(is_plain))
 }
 

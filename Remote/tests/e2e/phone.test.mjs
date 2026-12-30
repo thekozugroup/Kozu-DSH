@@ -95,7 +95,7 @@ test('a phone on the tailnet', { skip: !isOnTailnet && 'this Mac is not on a tai
     const [{ id }] = (await day.laptop.state()).phones
     await day.laptop.dsh.remote('forgetPhone', { phone: id })
     await until('the end of its streams', () => thread.failure)
-    await assert.rejects(phone.call('session/list', { _request: {} }))
+    await assert.rejects(phone.call('session/list', { _request: {} }), { code: 'dshRemote/unpaired' })
     // With no phone, no port is open.
     await until('the port to close', () => new Promise((resolve) => {
       const socket = connect(phone.address, () => { socket.destroy(); resolve(false) }).on('error', () => { resolve(true) })
