@@ -261,12 +261,12 @@ window.__ModuleLoader__.load({
     const ROW_SIZE = `width:${HEIGHT}px; height:${HEIGHT}px; border-radius:${RADIUS};`;
     const EXTRA_CSS = `
       /* A line from each project's folder down past its threads. */
-      ${GUIDE_ROW}::before { content:''; position:absolute; top:-2px; bottom:0; width:1px; pointer-events:none;
+      ${GUIDE_ROW} { position:relative; }
+      ${GUIDE_ROW}:not([class*="drop"])::before { content:''; position:absolute; top:-2px; bottom:0; width:1px; pointer-events:none;
         left:calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset) + var(--dsh-workspace-indent, 0px) + 7.5px);
         background:var(--dsw-alias-border-l3); }
-      /* Broken around a mark that stays beside the title. */
-      ${GUIDE_ROW}:has(> span:first-child > [data-slot] > *)::before, ${GUIDE_ROW}:has(${STATUS}):not(:has(${TIME}))::before {
-        background:linear-gradient(var(--dsw-alias-border-l3) 9px, transparent 9px calc(100% - 7px), var(--dsw-alias-border-l3) calc(100% - 7px)); }
+      /* A worded status says it already, so its dot does not cross the line. */
+      ${GUIDE_ROW}:has(> :nth-child(3) > span:first-child[aria-hidden]) ${STATUS} { visibility:hidden; }
       /* A thread's loader or status dot takes the time's place on the right. A worded status keeps its own. */
       ${MOVED} { position:relative; }
       ${MOVED} ${STATUS} { position:absolute; right:8px; top:0; bottom:0; margin:auto 0; height:fit-content; }
@@ -305,15 +305,17 @@ window.__ModuleLoader__.load({
       :is(.kozu-tool, .kozu-dots button, .kozu-pop button, .kozu-dialog button, .kozu-dialog input):focus-visible {
         outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset:1px; }
       @media (hover:hover) { .kozu-tool:hover, .kozu-pop button:hover { background:var(--dsw-alias-interactive-bg-hover); } }
+      /* The same glass as the New session button on macOS. */
+      [data-platform='darwin']:not([data-fullscreen]) .kozu-tool { background:var(--dsw-specific-sidebar-glass-fill); }
+      @media (hover:hover) { [data-platform='darwin']:not([data-fullscreen]) .kozu-tool:hover { background:var(--dsw-specific-sidebar-glass-hover); } }
       @media (prefers-reduced-motion: reduce) { .kozu-dots button::before { transition:none; } }
     `;
 
     const icon = (...paths) => h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
       strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, ...paths.map(d => h('path', { key: d, d })));
     const bellIcon = () => icon('M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15Z', 'M10 21h4');
-    const gearIcon = () => icon('M12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6Z',
-      'M10.3 3h3.4l.5 2.4 1.6.9 2.3-.8 1.7 3-1.8 1.6v1.8l1.8 1.6-1.7 3-2.3-.8-1.6.9-.5 2.4h-3.4l-.5-2.4-1.6-.9-2.3.8-1.7-3 1.8-1.6v-1.8L4.2 8.5l1.7-3 2.3.8 1.6-.9Z');
-
+    const GEAR = 'dsw-icon-settings-outline-regular';
+    const slidersIcon = () => icon('M4 8h16', 'M4 16h16', 'M9 5.5v5', 'M15 13.5v5');
     const ACTIVE_KEY = 'kozu.headline.space';
     // Shared by the footer, the header plus and the project menu.
     const ui = (() => {
@@ -371,6 +373,7 @@ window.__ModuleLoader__.load({
       const space = enabled ? spaces.find(item => item.id === active) : undefined;
       const completed = completedThreads(sessions, statuses, workspaces.archivedSessionIds ?? []);
       const list = React.useRef(null);
+      const icons = useNativeIcons();
       const index = space ? spaces.indexOf(space) + 1 : 0;
 
       // Slide the project list in from the side the user moved towards.
@@ -410,7 +413,8 @@ window.__ModuleLoader__.load({
         onClick: event => openPopover(list.current, event.currentTarget) },
       bellIcon(), completed.length > 0 && h('span', { className: 'kozu-badge', 'aria-hidden': true }, completed.length > 99 ? '99+' : completed.length));
       const gear = h('button', { type: 'button', className: 'kozu-tool', 'aria-label': t('settingsButton'), title: t('settingsHint'),
-        onClick: () => openSettings(), onContextMenu: event => { event.preventDefault(); openSettings(true); } }, gearIcon());
+        onClick: () => openSettings(), onContextMenu: event => { event.preventDefault(); openSettings(true); } },
+      icons.includes(GEAR) ? h(NativeIcon, { id: GEAR, height: 16, icons }) : slidersIcon());
       const dots = enabled && spaces.length > 0 ? h('div', { className: 'kozu-dots', role: 'group', 'aria-label': t('spaces') },
         [{ id: '', name: t('allProjects') }, ...spaces].map(item => h('button', { key: item.id, type: 'button', title: item.name,
           'aria-label': item.name, 'aria-pressed': (space?.id ?? '') === item.id, onClick: () => ui.set({ active: item.id }) }))) : h('span', null);
