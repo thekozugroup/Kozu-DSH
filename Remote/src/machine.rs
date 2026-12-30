@@ -57,6 +57,18 @@ pub fn addresses(listen: IpAddr, port: u16) -> Vec<String> {
     hosts(listen).into_iter().map(|host| format!("{host}:{port}")).collect()
 }
 
+/// The address of this machine in its tailnet. Some mobile networks use the
+/// same range, so the interface has to be a tunnel, too.
+pub fn tailnet() -> Option<Ipv4Addr> {
+    if cfg!(test) {
+        return Some(Ipv4Addr::LOCALHOST);
+    }
+    if_addrs::get_if_addrs().ok()?.into_iter().find_map(|interface| match interface.ip() {
+        IpAddr::V4(address) if is_tailnet(address) && ["utun", "tailscale"].iter().any(|kind| interface.name.starts_with(kind)) => Some(address),
+        _ => None,
+    })
+}
+
 /// Tailscale's range, 100.64.0.0/10.
 fn is_tailnet(address: Ipv4Addr) -> bool {
     let [first, second, ..] = address.octets();

@@ -20,11 +20,14 @@ use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_rustls::server::TlsStream;
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 use crate::identity::{Fingerprint, Identity, SERVER_NAME};
 
 const ALPN: &[u8] = b"dsh-remote/1";
+/// Phones speak plain HTTP inside.
+const PHONE_ALPN: &[u8] = b"http/1.1";
 /// A peer that has not finished the handshake by now is not going to.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Streams one peer may hold open at once.
@@ -224,38 +227,60 @@ impl ClientCertVerifier for AnyKeyHolder {
 
 /// Accepts links on a listening machine.
 #[derive(Clone)]
-pub struct Acceptor(tokio_rustls::TlsAcceptor);
+pub struct Acceptor {
+    tls: tokio_rustls::TlsAcceptor,
+    alpn: &'static [u8],
+}
 
 impl Acceptor {
     pub fn new(identity: &Identity) -> Result<Self> {
+        Self::speaking(ALPN, identity)
+    }
+
+    /// For [`greet`](Self::greet).
+    pub fn phones(identity: &Identity) -> Result<Self> {
+        Self::speaking(PHONE_ALPN, identity)
+    }
+
+    fn speaking(alpn: &'static [u8], identity: &Identity) -> Result<Self> {
         let provider = provider();
         let verifier = AnyKeyHolder { algorithms: provider.signature_verification_algorithms };
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(Arc::new(verifier))
             .with_single_cert(vec![identity.certificate()], identity.key())?;
-        config.alpn_protocols = vec![ALPN.to_vec()];
+        config.alpn_protocols = vec![alpn.to_vec()];
         // Resumption would let a session outlive the unpairing of its key.
         config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
         config.send_tls13_tickets = 0;
-        Ok(Self(tokio_rustls::TlsAcceptor::from(Arc::new(config))))
+        Ok(Self { tls: tokio_rustls::TlsAcceptor::from(Arc::new(config)), alpn })
     }
 
     /// Finish the handshake and report which key the peer proved it holds.
     pub async fn accept(&self, socket: TcpStream) -> Result<(Fingerprint, Link)> {
+        let (fingerprint, tls) = self.greet(socket).await?;
+        Ok((fingerprint, Link::start(tls, yamux::Mode::Server)))
+    }
+
+    /// The same without a link on top.
+    pub async fn greet(&self, socket: TcpStream) -> Result<(Fingerprint, TlsStream<TcpStream>)> {
         tune(&socket);
-        let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.0.accept(socket)).await.context("the handshake timed out")??;
+        let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.tls.accept(socket)).await.context("the handshake timed out")??;
         let connection = tls.get_ref().1;
-        if connection.alpn_protocol() != Some(ALPN) {
+        if connection.alpn_protocol() != Some(self.alpn) {
             bail!("the peer speaks another protocol");
         }
         let fingerprint = connection.peer_certificates().and_then(|chain| chain.first()).map(Fingerprint::of).context("the peer sent no certificate")?;
-        Ok((fingerprint, Link::start(tls, yamux::Mode::Server)))
+        Ok((fingerprint, tls))
     }
 }
 
 /// Open a link to a listening machine, refusing any key but `expected`.
 pub async fn connect(identity: &Identity, expected: Fingerprint, socket: TcpStream) -> Result<Link> {
+    Ok(Link::start(knock(identity, expected, ALPN, socket).await?, yamux::Mode::Client))
+}
+
+async fn knock(identity: &Identity, expected: Fingerprint, alpn: &[u8], socket: TcpStream) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
     tune(&socket);
     let provider = provider();
     let verifier = PinnedServer { expected, algorithms: provider.signature_verification_algorithms };
@@ -264,15 +289,21 @@ pub async fn connect(identity: &Identity, expected: Fingerprint, socket: TcpStre
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_client_auth_cert(vec![identity.certificate()], identity.key())?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = vec![alpn.to_vec()];
     config.resumption = rustls::client::Resumption::disabled();
     let name = ServerName::try_from(SERVER_NAME)?;
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
     let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, connector.connect(name, socket)).await.context("the handshake timed out")??;
-    if tls.get_ref().1.alpn_protocol() != Some(ALPN) {
+    if tls.get_ref().1.alpn_protocol() != Some(alpn) {
         bail!("the peer speaks another protocol");
     }
-    Ok(Link::start(tls, yamux::Mode::Client))
+    Ok(tls)
+}
+
+/// What a phone does.
+#[cfg(test)]
+pub async fn call(identity: &Identity, expected: Fingerprint, address: &str) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    knock(identity, expected, PHONE_ALPN, TcpStream::connect(address).await?).await
 }
 
 fn tune(socket: &TcpStream) {

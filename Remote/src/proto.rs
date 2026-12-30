@@ -490,6 +490,8 @@ impl PairingCode {
     pub const DEVICE: &'static str = "dshr1-";
     /// Shown by a Parent; run on the Child.
     pub const INVITE: &'static str = "dshi1-";
+    /// Shown by a Parent; scanned by a phone.
+    pub const PHONE: &'static str = "dshp1-";
 
     pub fn encode(&self, prefix: &str) -> Result<String> {
         Ok(format!("{prefix}{}", data_encoding::BASE64URL_NOPAD.encode(&serde_json::to_vec(self)?)))

@@ -49,6 +49,7 @@ const AWAY = new Set([
  * @property {(deviceId: string) => void} forgotten
  * @property {(guest: Guest) => void} invited - a device follows an invitation.
  * @property {(invitation: number) => void} uninvited - an invitation can no longer be followed.
+ * @property {(known: { phones: { id: string, name: string, pairedAt: number, online: boolean }[], problem?: string }) => void} phones - the paired phones changed.
  * @property {() => void} trouble - {@link Hub.problem} changed.
  * @property {(provider: string, deviceId: string) => Promise<Upstream>} credentials
  */
@@ -509,6 +510,8 @@ export class Hub {
       this.#tell(() => { this.options.invited(message.guest) })
     } else if (message.event === 'invitationEnded') {
       this.#tell(() => { this.options.uninvited(message.invitation) })
+    } else if (message.event === 'phones') {
+      this.#tell(() => { this.options.phones(message) })
     } else if (message.reply !== undefined) {
       const request = this.#requests.get(message.reply)
       this.#requests.delete(message.reply)

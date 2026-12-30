@@ -3,6 +3,7 @@
 
 pub mod device;
 pub mod invite;
+pub mod phone;
 pub mod pipe;
 pub mod ssh;
 
@@ -22,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{now, shown_name};
 use crate::hub::device::{Device, Record, ask, dial, known_addresses};
 use crate::hub::invite::Invitation;
+use crate::hub::phone::Phones;
 use crate::hub::pipe::{Output, kind};
 use crate::hub::ssh::Visit;
 use crate::identity::{Fingerprint, Identity, is_own};
@@ -90,6 +92,16 @@ enum Command {
     Retry {
         device: String,
     },
+    /// Where DSH listens, for the phones.
+    Host(phone::Host),
+    InvitePhone {
+        id: u64,
+    },
+    UninvitePhone,
+    ForgetPhone {
+        id: u64,
+        phone: String,
+    },
     /// Something for our log: DSH keeps none for its plugins.
     Log {
         text: String,
@@ -150,6 +162,7 @@ pub struct Hub {
     next_question: AtomicU64,
     providers: Providers,
     invitation: tokio::sync::Mutex<Option<Arc<Invitation>>>,
+    phones: Arc<Phones>,
     /// Devices that are being set up over SSH.
     visits: Mutex<HashMap<u64, Arc<Visit>>>,
     /// Writes to the device list happen one after the other.
@@ -164,6 +177,7 @@ where
 {
     let records: Vec<Record> = state.read_json(DEVICES_FILE)?.unwrap_or_default();
     let identity = Arc::new(Identity::load_or_create(&state)?);
+    let phones = Arc::new(Phones::new(&identity, &state)?);
     let (output, writer) = Output::start(output);
     let hub = Arc::new(Hub {
         identity,
@@ -176,6 +190,7 @@ where
         next_question: AtomicU64::new(1),
         providers: Providers::new()?,
         invitation: tokio::sync::Mutex::default(),
+        phones,
         visits: Mutex::default(),
         saving: tokio::sync::Mutex::default(),
     });
@@ -185,7 +200,10 @@ where
     for device in devices {
         hub.start(device);
     }
+    hub.report_phones().await;
+    let receiving = tokio::spawn(hub.clone().receive_phones());
     let ended = hub.read(&mut input).await;
+    receiving.abort();
     for device in hub.devices().values() {
         device.stop.cancel();
     }
@@ -275,6 +293,15 @@ impl Hub {
                 Command::SetUp { id, address } => (id, ssh::set_up(&self, &address).await),
                 Command::GiveUp { id, invitation } => (id, ssh::give_up(&self, invitation).await),
                 Command::Reply { invitation, question, text } => return ssh::answer(&self, invitation, question, text),
+                Command::Host(host) => {
+                    if let Err(error) = self.phones.serve_from(host) {
+                        tracing::warn!(error = format!("{error:#}"), "phones cannot use this DSH");
+                    }
+                    return;
+                }
+                Command::InvitePhone { id } => (id, self.phones.invite().await),
+                Command::UninvitePhone => return self.phones.uninvite(),
+                Command::ForgetPhone { id, phone } => (id, self.forget_phone(&phone).await),
                 Command::Log { text } => return tracing::warn!(target: "plugin", "{text}"),
                 Command::Retry { device } => {
                     if let Ok(device) = self.device(&device) {
@@ -689,5 +716,89 @@ mod tests {
         let event = plugin.hears(|message| message["event"] == "invited").await;
         assert_eq!((&event["guest"]["invitation"], &event["guest"]["device"]), (&shown["invitation"], &json!(fake.key.fingerprint().id())));
         plugin.hears(|message| message["event"] == "invitationEnded" && message["invitation"] == shown["invitation"]).await;
+    }
+
+    /// A DSH that tells who it thinks is asking, and echoes on a stream.
+    async fn fake_dsh(listener: TcpListener) {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let service = hyper::service::service_fn(|mut request: hyper::Request<hyper::body::Incoming>| async move {
+                let said = |name: &str| request.headers().get_all(name).iter().map(|value| value.to_str().unwrap().to_owned()).collect::<Vec<_>>();
+                let answer = json!({ "path": request.uri().path(), "cookie": said("cookie"), "host": said("host"), "origin": said("origin") });
+                let mut response = hyper::Response::new(full(answer.to_string()));
+                if request.headers().contains_key("upgrade") {
+                    *response.status_mut() = hyper::StatusCode::SWITCHING_PROTOCOLS;
+                    response.headers_mut().insert("connection", "upgrade".parse().unwrap());
+                    response.headers_mut().insert("upgrade", "websocket".parse().unwrap());
+                    let upgraded = hyper::upgrade::on(&mut request);
+                    tokio::spawn(async move {
+                        let (mut read, mut write) = tokio::io::split(hyper_util::rt::TokioIo::new(upgraded.await.unwrap()));
+                        let _ = tokio::io::copy(&mut read, &mut write).await;
+                    });
+                }
+                std::io::Result::Ok(response)
+            });
+            let connection = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(socket), service);
+            tokio::spawn(connection.with_upgrades());
+        }
+    }
+
+    /// One request of a phone on a connection of its own.
+    async fn phone_asks(phone: &Identity, code: &PairingCode, request: hyper::Request<crate::upstream::AnyBody>) -> hyper::Response<hyper::body::Incoming> {
+        let tls = crate::transport::call(phone, code.fingerprint, &code.addresses[0]).await.unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls)).await.unwrap();
+        tokio::spawn(connection.with_upgrades());
+        sender.send_request(request).await.unwrap()
+    }
+
+    async fn read(response: hyper::Response<hyper::body::Incoming>) -> Value {
+        serde_json::from_slice(&http_body_util::BodyExt::collect(response.into_body()).await.unwrap().to_bytes()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_phone_is_let_in_once_it_is_paired_and_until_it_is_forgotten() {
+        let mut plugin = Plugin::start().await;
+        let dsh = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = dsh.local_addr().unwrap().to_string();
+        tokio::spawn(fake_dsh(dsh));
+        plugin.output.control(&json!({ "op": "host", "address": address, "secret": "s3cret" })).await.unwrap();
+        let invited = plugin.ask(json!({ "op": "invitePhone", "id": 1 })).await;
+        let code = PairingCode::decode(PairingCode::PHONE, invited["value"]["code"].as_str().unwrap()).unwrap();
+        let (phone, other) = (Identity::ephemeral().unwrap(), Identity::ephemeral().unwrap());
+
+        let list = || hyper::Request::get("/api/session/list").header("cookie", "dsh-remote-phone=mine").header("host", "evil").body(full("")).unwrap();
+        let pair = |secret: &str| hyper::Request::post("/pair").body(full(json!({ "secret": secret, "name": "Pocket" }).to_string())).unwrap();
+        assert_eq!(phone_asks(&phone, &code, list()).await.status(), 401);
+        assert_eq!(phone_asks(&phone, &code, pair("wrong")).await.status(), 403);
+        assert_eq!(phone_asks(&phone, &code, pair(&code.secret)).await.status(), 200);
+        assert_eq!(phone_asks(&other, &code, pair(&code.secret)).await.status(), 403, "a code works once");
+        assert_eq!(phone_asks(&other, &code, list()).await.status(), 401);
+
+        let id = phone.fingerprint().id();
+        let seen = read(phone_asks(&phone, &code, list()).await).await;
+        assert_eq!(seen, json!({ "path": "/api/session/list", "cookie": [format!("dsh-remote-phone=s3cret.{id}")], "host": [address], "origin": [format!("http://{address}")] }));
+        assert_eq!(phone_asks(&phone, &code, hyper::Request::get("/").body(full("")).unwrap()).await.status(), 404);
+
+        let stream = hyper::Request::get("/api/remote.mux").header("connection", "upgrade").header("upgrade", "websocket").body(full("")).unwrap();
+        let mut response = phone_asks(&phone, &code, stream).await;
+        assert_eq!(response.status(), 101);
+        let mut stream = hyper_util::rt::TokioIo::new(hyper::upgrade::on(&mut response).await.unwrap());
+        tokio::io::AsyncWriteExt::write_all(&mut stream, b"ping").await.unwrap();
+        let mut echo = [0u8; 4];
+        stream.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"ping");
+        plugin.hears(|message| message["event"] == "phones" && message["phones"][0]["online"] == true).await;
+
+        assert_eq!(plugin.ask(json!({ "op": "forgetPhone", "id": 2, "phone": id })).await["ok"], true);
+        let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut echo)).await.expect("the stream stays open");
+        assert!(!matches!(ended, Ok(1..)));
+        // With no phone left, nobody listens any more.
+        for _ in 0..50 {
+            if tokio::net::TcpStream::connect(&code.addresses[0]).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the port is still open");
     }
 }

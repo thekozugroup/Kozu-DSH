@@ -15,6 +15,7 @@ import { federate, incompatibility } from './gateway.js'
 import { Hosted } from './hosted.js'
 import { Hub } from './hub.js'
 import { Models } from './models.js'
+import { Phones } from './phones.js'
 import { serveFiles } from './routes.js'
 import { Rules } from './rules.js'
 import { Store } from './store.js'
@@ -44,7 +45,7 @@ export function apply(ctx) {
   if (unsupported !== undefined) {
     const problem = `dsh-remote ${VERSION} does not work with DeepSeek Harness ${APP_IDENTITY.version}: ${unsupported}`
     ctx.logger.warn(problem)
-    answer(ctx, { state: () => ({ computer: '', mark: '', version: VERSION, dshVersion: APP_IDENTITY.version, problem, providers: [], guests: [], devices: [] }) })
+    answer(ctx, { state: () => ({ computer: '', mark: '', version: VERSION, dshVersion: APP_IDENTITY.version, problem, providers: [], guests: [], devices: [], phones: [] }) })
     return
   }
 
@@ -66,6 +67,16 @@ export function apply(ctx) {
     hub.tell({ op: 'log', text })
   }
   const federation = new Federation({ log, changed: () => { announce() } })
+  const phones = new Phones(ctx)
+  /** Until DSH listens, there is nothing to tell. */
+  const introduce = () => {
+    if (ctx.webServer.port === undefined) return
+    try {
+      hub.tell({ op: 'host', ...phones.host })
+    } catch (error) {
+      log(`phones cannot connect: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   /** @type {Hub} */
   const hub = new Hub({
     command: PROGRAM,
@@ -81,6 +92,11 @@ export function apply(ctx) {
       }
       // The hub reports its devices right after this, before any waiting request goes on.
       federation.begin(store)
+      introduce()
+    },
+    phones: (known) => {
+      phones.update(known)
+      announce()
     },
     changed: (device) => {
       federation.update(device)
@@ -140,7 +156,7 @@ export function apply(ctx) {
 
   const state = () => ({
     computer, mark, version: VERSION, dshVersion: APP_IDENTITY.version, problem: hub.problem, providers: models.providers,
-    guests: [...guests.values()],
+    guests: [...guests.values()], phones: phones.state.phones, phoneProblem: phones.state.problem,
     devices: [...hub.devices.values()].map(device => ({
       ...device.info, id: device.id, online: device.online, linked: device.linked, addresses: device.snapshot.addresses,
       problem: device.snapshot.problem, updateProblem: device.snapshot.updateProblem?.message, trusted: choices[device.id]?.trusted === true, keys: choices[device.id]?.keys,
@@ -186,6 +202,12 @@ export function apply(ctx) {
     reply: ({ invitation, question, text }) => { hub.tell({ op: 'reply', invitation: Number(invitation), question: Number(question), text: String(text) }) },
     giveUp: ({ invitation }) => hub.request({ op: 'giveUp', invitation: Number(invitation) }),
     forget: ({ device }) => hub.request({ op: 'forget', device: deviceOf(device).id }),
+    invitePhone: () => {
+      introduce()
+      return hub.request({ op: 'invitePhone' })
+    },
+    uninvitePhone: () => { hub.tell({ op: 'uninvitePhone' }) },
+    forgetPhone: ({ phone }) => hub.request({ op: 'forgetPhone', phone: String(phone) }),
     retry: ({ device }) => { hub.tell({ op: 'retry', device: deviceOf(device).id }) },
     // Name and icon belong to the device: every computer it works for shows the same.
     rename: ({ device, name: next }, signal) => deviceOf(device).ask({ op: 'setDevice', name: String(next) }, signal),
@@ -220,7 +242,7 @@ export function apply(ctx) {
   // ---- Start and stop ----
 
   ctx.effect(() => {
-    const release = federate(ctx.typertGateway, federation, ctx.connection.browserPeer)
+    const release = federate(ctx.typertGateway, federation, ctx.connection.browserPeer, (peer, endpoint) => { phones.check(peer, endpoint) })
     const late = setTimeout(() => { federation.begin() }, START_MS)
     executable(PROGRAM, log)
     hub.start()
@@ -229,8 +251,12 @@ export function apply(ctx) {
     reading.unref()
     // Until all plugins run, a provider may be missing that the user has.
     const ready = ctx.get('appReady')
-    const cancel = ready?.onReady(() => { models.start() })
-    if (ready === undefined) models.start()
+    const started = () => {
+      models.start()
+      introduce()
+    }
+    const cancel = ready?.onReady(started)
+    if (ready === undefined) started()
     return async () => {
       cancel?.()
       clearInterval(reading)
