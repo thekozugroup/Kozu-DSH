@@ -7,7 +7,7 @@
 
 <br />
 
-**Headline** changes what stands at the top of the sidebar and on the new-chat page of DeepSeek Harness (DSH): a logo, an icon, a few words, the name of the computer, or the date. It is handy for telling several Macs apart. The sidebar also gets a small **New session** button beside it.
+**Headline** changes what stands at the top of the sidebar and on the new-chat page of DeepSeek Harness (DSH): a logo, an icon, a few words, the name of the computer, or the date. It is handy for telling several Macs apart. The sidebar also gets a small **New session** button beside it, a tidier footer, and **Spaces** to group your projects.
 
 <div align="center">
   <img src="images/headline.jpg" alt="Headline's settings, with a text badge in the sidebar" width="760" />
@@ -42,7 +42,22 @@ Open DSH again. Until you choose something else, you see the DeepSeek logo.
 
 ## Use
 
-Change it at any time in the same place. **Restore default** brings the DeepSeek logo back.
+Change it at any time in the same place. **Restore default** brings the DeepSeek logo back and keeps your Spaces.
+
+### The sidebar
+
+| Where | What it does |
+| --- | --- |
+| Bell, bottom left | Lists finished threads you have not opened, with their number |
+| Dots, bottom middle | One per Space, after one for all projects |
+| Gear, bottom right | Opens Settings. Right-click it for your account and feedback |
+| **+** beside Workspaces | Adds a new project or a new Space |
+
+Right-click a project, or choose its **…**, then **Move to space**. A project is in one Space at most. Switch Spaces with the dots or the left and right arrow keys. Rename or delete Spaces, or turn them off, under **Plugins**, **Headline**. Deleting a Space keeps its projects.
+
+A thread's spinner or status dot stands on the right of its row, where the time is otherwise.
+
+### Date and time
 
 For the date and time, use these parts in any order:
 
@@ -59,6 +74,8 @@ For the date and time, use these parts in any order:
 - **Long text** is made narrower to fit the sidebar.
 - **The date and time** follow the clock of the device you are looking at.
 - If a logo or an icon cannot be shown, you see the DeepSeek logo.
+- **Searching** looks through all projects, whichever Space you are in.
+- **After a DSH update**, a sidebar change that no longer fits shows DSH's own look instead.
 
 ## Update and remove
 

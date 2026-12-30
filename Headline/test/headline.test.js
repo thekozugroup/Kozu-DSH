@@ -69,3 +69,31 @@ test('machine-name resource requires an owner and does not cache', async () => {
   ctx.dispose();
   assert.equal(disposed, true);
 });
+
+test('spaces, completed threads and the space filter', () => {
+  let factory;
+  runInNewContext(readFileSync(new URL('../client.js', import.meta.url), 'utf8'),
+    { window: { __ModuleLoader__: { load: value => { factory = value.factory; } } } });
+  const { moveProject, stepSpace, completedThreads, spaceCss } = factory(() => ({})).helpers;
+  const plain = value => JSON.parse(JSON.stringify(value));
+  const spaces = [{ id: 'a', name: 'A', projects: ['p'] }, { id: 'b', name: 'B', projects: [] }];
+  assert.deepEqual(plain(moveProject(spaces, 'p', 'b').map(space => space.projects)), [[], ['p']]);
+  assert.deepEqual(plain(moveProject(spaces, 'p', '').map(space => space.projects)), [[], []]);
+  assert.deepEqual([stepSpace(spaces, '', -1), stepSpace(spaces, '', 1), stepSpace(spaces, 'b', 1), stepSpace(spaces, 'gone', 1)], ['', 'a', 'b', 'a']);
+
+  const row = (displayTitle, extra = {}) => ({ displayTitle, updatedAt: displayTitle.length, ...extra });
+  const sessions = { ids: ['done', 'busy', 'side', 'old', 'seen'], byId: {
+    done: row('done'), busy: row('busy'), side: row('side', { origin: 'side' }), old: row('old'), seen: row('seen') } };
+  const unread = { completionUnread: true };
+  const statuses = new Map([['done', unread], ['busy', { ...unread, running: true }], ['side', unread], ['old', unread], ['seen', {}]]);
+  assert.deepEqual(plain(completedThreads(sessions, statuses, ['old']).map(item => item.id)), ['done']);
+
+  const css = spaceCss(spaces[0], [{ workspaceId: 'p', sessionIds: ['s1'] }, { workspaceId: 'q', sessionIds: ['s2'] }], ['s1', 's2', 'loose'], 'Empty');
+  for (const hidden of ['workspace:q', 'session:s2', 'session:loose', 'workspace:']) assert.ok(css.includes(`[data-row-key="${hidden}"]`), hidden);
+  assert.ok(!css.includes('[data-row-key="session:s1"]'));
+  assert.ok(css.includes(':not(:has([data-row-key="workspace:p"]))'));
+  assert.ok(!css.includes('content: "Empty"'));
+  assert.ok(spaceCss(spaces[1], [], [], 'Empty').includes('content: "Empty"'));
+  assert.equal(Config({}).spacesView.get(), true);
+  assert.deepEqual(plain(Config({ spaces }).spaces.get()), spaces);
+});

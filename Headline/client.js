@@ -211,6 +211,251 @@ window.__ModuleLoader__.load({
       style: { display: 'flex', position: 'relative', WebkitAppRegion: 'no-drag' },
     }, wide && h('style', null, SIDEBAR), children);
 
+    // ---- Spaces, footer and project guides ----
+
+    // Spaces are Arc-like groups; a project sits in at most one.
+    const moveProject = (spaces, projectId, spaceId) => spaces.map(space => {
+      const projects = space.projects.filter(id => id !== projectId);
+      return { ...space, projects: space.id === spaceId ? [...projects, projectId] : projects };
+    });
+    // Index 0 is "All"; the ends do not wrap, as in Arc.
+    const stepSpace = (spaces, active, step) => {
+      const ids = ['', ...spaces.map(space => space.id)];
+      return ids[Math.min(ids.length - 1, Math.max(0, Math.max(0, ids.indexOf(active)) + step))];
+    };
+    const completedThreads = (sessions, statuses, archived) => {
+      const hidden = new Set(archived);
+      return sessions.ids.map(id => ({ id, row: sessions.byId[id], status: statuses.get(id) }))
+        .filter(({ id, row, status }) => row && status?.completionUnread && !status.running && !hidden.has(id)
+          && !row.blank && row.origin !== 'side' && row.origin !== 'subagent')
+        .map(({ id, row, status }) => ({ id, title: row.displayTitle, updatedAt: row.updatedAt, failed: !!status.completionFailed }))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+    };
+
+    const quote = value => `"${String(value).replace(/["\\\n]/g, c => `\\${c === '\n' ? 'a ' : c}`)}"`;
+    const LIST = '[data-sidebar-list-area]';
+    // shortcut: DSH has no project filter, so rows are hidden by their row keys; a renamed key shows every project.
+    function spaceCss(space, workspaces, sessionIds, emptyText) {
+      const shown = new Set(space.projects);
+      const projects = workspaces.filter(workspace => shown.has(workspace.workspaceId));
+      const sessions = new Set(projects.flatMap(workspace => workspace.sessionIds));
+      const keys = [
+        ...[...workspaces.filter(workspace => !shown.has(workspace.workspaceId)).map(workspace => workspace.workspaceId), '']
+          .flatMap(id => [`workspace:${id}`, `overflow:${id}`]),
+        ...sessionIds.filter(id => !sessions.has(id)).map(id => `session:${id}`),
+      ];
+      const keep = projects.map(workspace => `[data-row-key=${quote(`workspace:${workspace.workspaceId}`)}]`);
+      return [
+        `${LIST} :is(${keys.map(key => `[data-row-key=${quote(key)}]`).join(',')}) { display: none !important; }`,
+        `${LIST} div[style*="--dsh-workspace-indent"]${keep.length ? `:not(:has(${keep.join(',')}))` : ''} { display: none !important; }`,
+        keep.length ? '' : `${LIST}::after { content: ${quote(emptyText)}; display: block; padding: 8px var(--dsh-sidebar-row-padding); font-size: 12px; color: var(--dsw-alias-label-tertiary); }`,
+        `[data-sidebar-workspace-header] > span:first-child { font-size: 0; }`,
+        `[data-sidebar-workspace-header] > span:first-child::after { content: ${quote(space.name)}; font-size: 13px; }`,
+      ].join('\n');
+    }
+
+    const GUIDE_ROW = `${LIST} div[style*="--dsh-workspace-indent"] [data-row-key^="session:"]`;
+    const STATUS = '> span:first-child > :not([data-slot])';
+    const TIME = '> :nth-child(3) > span:first-child:not([aria-hidden])';
+    const MOVED = `${LIST} [data-row-key^="session:"]:has(${STATUS}):has(${TIME})`;
+    const ROW_SIZE = `width:${HEIGHT}px; height:${HEIGHT}px; border-radius:${RADIUS};`;
+    const EXTRA_CSS = `
+      /* A line from each project's folder down past its threads. */
+      ${GUIDE_ROW}::before { content:''; position:absolute; top:-2px; bottom:0; width:1px; pointer-events:none;
+        left:calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset) + var(--dsh-workspace-indent, 0px) + 7.5px);
+        background:var(--dsw-alias-border-l3); }
+      /* Broken around a mark that stays beside the title. */
+      ${GUIDE_ROW}:has(> span:first-child > [data-slot] > *)::before, ${GUIDE_ROW}:has(${STATUS}):not(:has(${TIME}))::before {
+        background:linear-gradient(var(--dsw-alias-border-l3) 9px, transparent 9px calc(100% - 7px), var(--dsw-alias-border-l3) calc(100% - 7px)); }
+      /* A thread's loader or status dot takes the time's place on the right. A worded status keeps its own. */
+      ${MOVED} { position:relative; }
+      ${MOVED} ${STATUS} { position:absolute; right:8px; top:0; bottom:0; margin:auto 0; height:fit-content; }
+      ${MOVED} ${TIME} { visibility:hidden; min-width:16px; }
+      @media (hover:hover) { ${MOVED}:hover ${STATUS} { visibility:hidden; } }
+      /* The account button stays mounted for its dialogs and menu; the footer replaces its row. */
+      [data-slot='settings.launcher'] button[data-signed-out] { visibility:hidden; height:0 !important; min-height:0; padding:0 !important; }
+      div:has(> [data-slot='settings.launcher']) { height:0; margin:0 !important; overflow:hidden; }
+      .kozu-footer { display:flex; flex:1; min-width:0; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px 8px; }
+      .kozu-footer[data-rail] { flex-direction:column; padding:6px 0 8px; }
+      .kozu-tool { ${ROW_SIZE} position:relative; flex:none; display:flex; align-items:center; justify-content:center; padding:0; cursor:pointer;
+        color:var(--dsw-alias-label-primary); background:var(--dsw-alias-button-elevated-fill); border:0.5px solid var(--dsw-alias-border-l3); }
+      .kozu-badge { position:absolute; top:-6px; right:-6px; box-sizing:border-box; min-width:16px; height:16px; padding:0 4px; border-radius:8px;
+        font-size:11px; line-height:16px; font-weight:600; text-align:center; color:#fff; background:var(--dsw-alias-state-error-primary); }
+      .kozu-dots { display:flex; flex-wrap:wrap; justify-content:center; min-width:0; }
+      .kozu-dots button { width:16px; height:20px; padding:0; display:flex; align-items:center; justify-content:center; border:0; background:none; cursor:pointer; }
+      .kozu-dots button::before { content:''; width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-label-primary); opacity:.3;
+        transition:opacity .2s, transform .2s; }
+      .kozu-dots button[aria-pressed=true]::before { opacity:1; transform:scale(1.34); }
+      .kozu-pop { position:fixed; inset:auto; margin:0; box-sizing:border-box; min-width:160px; max-width:280px; max-height:50vh; overflow:auto; padding:4px;
+        color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2));
+        border:0.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-lg); box-shadow:0 8px 24px rgb(0 0 0 / .14); }
+      .kozu-pop button { display:block; width:100%; min-height:32px; padding:6px 10px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+        text-align:left; border:0; border-radius:var(--dsw-radius-md); background:none; color:inherit; font:inherit; font-size:13px; cursor:pointer; }
+      .kozu-pop p { margin:0; padding:6px 10px; font-size:12px; color:var(--dsw-alias-label-secondary); }
+      .kozu-dialog { width:280px; padding:16px; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2));
+        border:0.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-lg); font-size:13px; }
+      .kozu-dialog::backdrop { background:rgb(0 0 0 / .25); }
+      .kozu-dialog label { display:flex; flex-direction:column; gap:8px; font-weight:500; }
+      .kozu-dialog input { box-sizing:border-box; width:100%; min-height:32px; padding:4px 10px; font:inherit; color:inherit;
+        background:transparent; border:0.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-md); }
+      .kozu-dialog div { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+      .kozu-dialog button { min-height:28px; padding:4px 12px; font:inherit; color:inherit; background:transparent; cursor:pointer;
+        border:0.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-md); }
+      .kozu-dialog button[type=submit] { color:var(--dsw-alias-bg-base); background:var(--dsw-alias-label-primary); border-color:transparent; }
+      :is(.kozu-tool, .kozu-dots button, .kozu-pop button, .kozu-dialog button, .kozu-dialog input):focus-visible {
+        outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset:1px; }
+      @media (hover:hover) { .kozu-tool:hover, .kozu-pop button:hover { background:var(--dsw-alias-interactive-bg-hover); } }
+      @media (prefers-reduced-motion: reduce) { .kozu-dots button::before { transition:none; } }
+    `;
+
+    const icon = (...paths) => h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, ...paths.map(d => h('path', { key: d, d })));
+    const bellIcon = () => icon('M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15Z', 'M10 21h4');
+    const gearIcon = () => icon('M12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6Z',
+      'M10.3 3h3.4l.5 2.4 1.6.9 2.3-.8 1.7 3-1.8 1.6v1.8l1.8 1.6-1.7 3-2.3-.8-1.6.9-.5 2.4h-3.4l-.5-2.4-1.6-.9-2.3.8-1.7-3 1.8-1.6v-1.8L4.2 8.5l1.7-3 2.3.8 1.6-.9Z');
+
+    const ACTIVE_KEY = 'kozu.headline.space';
+    // Shared by the footer, the header plus and the project menu.
+    const ui = (() => {
+      let state = { active: '', naming: null };
+      try { state.active = window.localStorage.getItem(ACTIVE_KEY) || ''; } catch { /* private mode */ }
+      const listeners = new Set();
+      return {
+        get: () => state,
+        subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+        set(patch) {
+          state = { ...state, ...patch };
+          try { window.localStorage.setItem(ACTIVE_KEY, state.active); } catch { /* private mode */ }
+          listeners.forEach(listener => listener());
+        },
+      };
+    })();
+    const useUi = () => React.useSyncExternalStore(ui.subscribe, ui.get);
+
+    function openPopover(popover, anchor) {
+      const rect = anchor.getBoundingClientRect();
+      popover.showPopover();
+      popover.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - popover.offsetWidth - 8))}px`;
+      const below = rect.bottom + 4;
+      popover.style.top = `${below + popover.offsetHeight < window.innerHeight ? below : Math.max(8, rect.top - 4 - popover.offsetHeight)}px`;
+    }
+
+    function NameSpace({ request, spaces, save, t }) {
+      const ref = React.useRef(null);
+      const [name, setName] = React.useState('');
+      React.useEffect(() => { ref.current.showModal(); }, []);
+      return h('dialog', { ref, className: 'kozu-dialog', onClose: () => ui.set({ naming: null }) },
+        h('form', { onSubmit: event => {
+          event.preventDefault();
+          const trimmed = name.trim();
+          if (!trimmed) return;
+          const id = `space-${Date.now().toString(36)}`;
+          const next = [...spaces, { id, name: trimmed, projects: [] }];
+          save(request.projectId ? moveProject(next, request.projectId, id) : next);
+          if (!request.projectId) ui.set({ active: id });
+          ref.current.close();
+        } },
+        h('label', null, t('spaceName'), h('input', { autoFocus: true, maxLength: 40, value: name, onChange: event => setName(event.target.value) })),
+        h('div', null, h('button', { type: 'button', onClick: () => ref.current.close() }, t('cancel')),
+          h('button', { type: 'submit', disabled: !name.trim() }, t('create')))));
+    }
+
+    function Footer({ wide, t, useHeadlineSettings, useSessions, useSessionStatus, useWorkspaces, openSession, openSettings, saveSpaces }) {
+      const settings = useHeadlineSettings(selectValue);
+      const sessions = useSessions(selectValue);
+      const statuses = useSessionStatus(selectValue);
+      const workspaces = useWorkspaces(selectValue);
+      const { active, naming } = useUi();
+      const enabled = settings.value?.spacesView ?? true;
+      const spaces = settings.value?.spaces ?? [];
+      const space = enabled ? spaces.find(item => item.id === active) : undefined;
+      const completed = completedThreads(sessions, statuses, workspaces.archivedSessionIds ?? []);
+      const list = React.useRef(null);
+      const index = space ? spaces.indexOf(space) + 1 : 0;
+
+      // Slide the project list in from the side the user moved towards.
+      const previous = React.useRef(index);
+      React.useLayoutEffect(() => {
+        const step = Math.sign(index - previous.current);
+        previous.current = index;
+        if (!step || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        document.querySelector(LIST)?.animate([{ opacity: 0, transform: `translateX(${step * 32}px)` }, { opacity: 1, transform: 'none' }],
+          { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      }, [index]);
+
+      React.useEffect(() => {
+        if (!enabled || !spaces.length) return undefined;
+        const onKey = event => {
+          if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || event.defaultPrevented
+              || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          if (event.target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role=slider],[role=tablist],[role=listbox],[role=grid],pre')
+              || document.querySelector('dialog[open],[aria-modal="true"],[role=menu],:popover-open')) return;
+          ui.set({ active: stepSpace(spaces, ui.get().active, event.key === 'ArrowLeft' ? -1 : 1) });
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [enabled, spaces]);
+
+      // A project added while inside a space joins it, so it does not vanish from view.
+      const known = React.useRef(null);
+      React.useEffect(() => {
+        if (workspaces.phase !== 'ready') return;
+        const ids = workspaces.items.map(item => item.workspaceId);
+        const added = known.current ? ids.filter(id => !known.current.has(id)) : [];
+        known.current = new Set(ids);
+        if (space && added.length) saveSpaces(added.reduce((next, id) => moveProject(next, id, space.id), spaces));
+      }, [workspaces.phase, workspaces.items]);
+
+      const bell = h('button', { type: 'button', className: 'kozu-tool', 'aria-label': `${t('completed')}: ${completed.length}`, title: t('completed'),
+        onClick: event => openPopover(list.current, event.currentTarget) },
+      bellIcon(), completed.length > 0 && h('span', { className: 'kozu-badge', 'aria-hidden': true }, completed.length > 99 ? '99+' : completed.length));
+      const gear = h('button', { type: 'button', className: 'kozu-tool', 'aria-label': t('settingsButton'), title: t('settingsHint'),
+        onClick: () => openSettings(), onContextMenu: event => { event.preventDefault(); openSettings(true); } }, gearIcon());
+      const dots = enabled && spaces.length > 0 ? h('div', { className: 'kozu-dots', role: 'group', 'aria-label': t('spaces') },
+        [{ id: '', name: t('allProjects') }, ...spaces].map(item => h('button', { key: item.id, type: 'button', title: item.name,
+          'aria-label': item.name, 'aria-pressed': (space?.id ?? '') === item.id, onClick: () => ui.set({ active: item.id }) }))) : h('span', null);
+
+      return h('div', { className: 'kozu-footer', 'data-rail': wide ? undefined : '' },
+        h('style', null, EXTRA_CSS),
+        space && h('style', null, spaceCss(space, workspaces.items, sessions.ids, t('emptySpace'))),
+        bell, wide && dots, gear,
+        h('div', { ref: list, popover: 'auto', className: 'kozu-pop', 'aria-label': t('completed') },
+          completed.length === 0 ? h('p', null, t('noCompleted')) : completed.map(item => h('button', { key: item.id, type: 'button', title: item.title,
+            onClick: () => { list.current.hidePopover(); openSession(item.id); } }, item.failed ? `⚠ ${item.title}` : item.title))),
+        naming && h(NameSpace, { request: naming, spaces, save: saveSpaces, t }));
+    }
+
+    function AddButton({ busy, t, useHeadlineSettings, nativeLabel }) {
+      const enabled = useHeadlineSettings(selectValue).value?.spacesView ?? true;
+      const button = React.useRef(null);
+      const menu = React.useRef(null);
+      const native = `[data-sidebar-workspace-header] button[aria-label=${quote(nativeLabel())}]`;
+      // The host's button stays in place, unseen: its folder picker is only reachable through it.
+      const newProject = () => { menu.current.matches(':popover-open') && menu.current.hidePopover(); document.querySelector(native)?.click(); };
+      return h(React.Fragment, null,
+        h('style', null, `[data-sidebar-workspace-header]:has([data-headline-add]) button[aria-label=${quote(nativeLabel())}] { position:absolute; visibility:hidden; pointer-events:none; }`),
+        h('button', { ref: button, type: 'button', 'data-headline-add': '', disabled: busy, 'aria-label': t('add'), title: t('add'),
+          onClick: () => enabled ? openPopover(menu.current, button.current) : newProject() }, icon('M12 5v14', 'M5 12h14')),
+        h('div', { ref: menu, popover: 'auto', className: 'kozu-pop' },
+          h('button', { type: 'button', onClick: newProject }, t('newProject')),
+          h('button', { type: 'button', onClick: () => { menu.current.hidePopover(); ui.set({ naming: { projectId: null } }); } }, t('newSpace'))));
+    }
+
+    // "Move to space" in the menu a project opens by right click or its ... button.
+    const spaceMenu = (form, save, t) => ({ workspaceId }) => {
+      const value = form.getSnapshot().value;
+      if (!(value?.spacesView ?? true)) return [];
+      const spaces = value?.spaces ?? [];
+      const current = spaces.find(space => space.projects.includes(workspaceId));
+      const move = (id, spaceId, label, checked) => ({ id, label: checked ? `✓ ${label}` : label,
+        run: async () => { if (!await save(moveProject(spaces, workspaceId, spaceId))) throw new Error(t('failed')); } });
+      return [{ id: 'spaces', label: t('moveToSpace'), children: [
+        move('none', '', t('noSpace'), !current),
+        ...spaces.map(space => move(space.id, space.id, space.name, current?.id === space.id)),
+        { id: 'new', label: t('newSpace'), separatorBefore: true, run: () => ui.set({ naming: { projectId: workspaceId } }) },
+      ] }];
+    };
+
     const strings = {
       en: {
         summary: 'Choose an icon or a text badge.', title: 'Customize headline', mode: 'Headline',
@@ -227,6 +472,11 @@ window.__ModuleLoader__.load({
         invalidText: 'Enter badge text.', invalidSvg: 'Enter a valid SVG under 64 KiB without scripts or external resources.',
         invalidFormat: 'Enter a date/time format.', machineHint: 'Shows the Harness host computer’s name, including for authenticated remote owners.',
         failed: 'Could not save. Settings may have changed elsewhere. Copy your edits before reloading them.', reload: 'Discard edits and reload',
+        spaces: 'Spaces', spacesToggle: 'Spaces view', spacesHint: 'Group projects and switch with ← and →, or the dots under the list. Right-click a project to move it.',
+        noSpaces: 'No spaces yet. Use + beside Workspaces to make one.', invalidName: 'Give every space a name.', spaceName: 'Space name', deleteSpace: 'Delete',
+        allProjects: 'All projects', noSpace: 'No space', moveToSpace: 'Move to space', newSpace: 'New space…', newProject: 'New project',
+        add: 'New project or space', cancel: 'Cancel', create: 'Create', emptySpace: 'No projects here yet. Right-click one to move it in.',
+        completed: 'Completed threads', noCompleted: 'Nothing new.', settingsButton: 'Settings', settingsHint: 'Settings (right-click for account and feedback)',
       },
       zh: {
         summary: '选择图标或文字标牌。', title: '自定义标题', mode: '标题',
@@ -243,6 +493,11 @@ window.__ModuleLoader__.load({
         invalidText: '请输入标牌文字。', invalidSvg: '请输入小于 64 KiB 且不含脚本或外部资源的有效 SVG。',
         invalidFormat: '请输入日期和时间格式。', machineHint: '显示 Harness 主机的电脑名称，包括向已验证的远程所有者显示。',
         failed: '保存失败，设置可能已在别处更改。重新加载前请复制你的修改。', reload: '放弃更改并重新加载',
+        spaces: '空间', spacesToggle: '空间视图', spacesHint: '将项目分组，用 ← 和 → 或列表下方的圆点切换。右键点击项目即可移动。',
+        noSpaces: '还没有空间。使用“工作区”旁的 + 新建。', invalidName: '请为每个空间命名。', spaceName: '空间名称', deleteSpace: '删除',
+        allProjects: '所有项目', noSpace: '不属于任何空间', moveToSpace: '移到空间', newSpace: '新建空间…', newProject: '新建项目',
+        add: '新建项目或空间', cancel: '取消', create: '创建', emptySpace: '这里还没有项目。右键点击项目即可移入。',
+        completed: '已完成的对话', noCompleted: '没有新内容。', settingsButton: '设置', settingsHint: '设置（右键打开账户和反馈）',
       },
     };
 
@@ -256,6 +511,9 @@ window.__ModuleLoader__.load({
         color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2));
         border:0.5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2)); border-radius:var(--dsw-radius-md); font:inherit; font-weight:400;
       }
+      .kozu-settings label.toggle { flex-direction:row; align-items:center; }
+      .kozu-settings label.toggle input { width:auto; min-height:0; }
+      .kozu-settings .space-row { display:flex; gap:8px; padding-top:8px; }
       .kozu-settings textarea { min-height:120px; resize:vertical; font-family:monospace; }
       .kozu-settings small { color:var(--dsw-alias-label-secondary); font-size:12px; line-height:1.5; font-weight:400; }
       .kozu-settings button { min-height:32px; padding:5px 14px; cursor:pointer; color:var(--dsw-alias-label-primary);
@@ -305,8 +563,9 @@ window.__ModuleLoader__.load({
         if (!reset && draft.mode === 'text' && draft.textSource === 'date' && !draft.dateFormat?.trim()) { setError(t('invalidFormat')); return; }
         if (!reset && draft.mode === 'svg' && draft.graphic === 'icon' && !icons.includes(draft.icon)) { setError(t('chooseIcon')); return; }
         if (!reset && draft.mode === 'svg' && draft.graphic === 'custom' && (fileError || (draft.svg?.trim() && (!svgUrl(draft.svg) || imageError)))) { setError(t('invalidSvg')); return; }
+        if (!reset && changedFields.current.has('spaces') && draft.spaces.some(space => !space.name.trim())) { setError(t('invalidName')); return; }
         setBusy(true); setError(''); setMessage('');
-        const fields = ['mode', 'text', 'svg', 'graphic', 'icon', 'textSource', 'dateFormat'];
+        const fields = ['mode', 'text', 'svg', 'graphic', 'icon', 'textSource', 'dateFormat', 'spacesView', ...(reset ? [] : ['spaces'])];
         const ops = (reset ? fields : fields.filter(field => changedFields.current.has(field))).map(field => reset ? { op: 'unset', path: [field] }
           : { op: 'set', path: [field], value: draft[field] ?? '' });
         try {
@@ -359,6 +618,15 @@ window.__ModuleLoader__.load({
           h('div', { style: { minHeight: 28, display: 'flex', alignItems: 'center' } },
             h(CustomLogo, { mode: draft.mode, text: draft.text, svg: draft.svg, graphic: draft.graphic, icon: draft.icon,
               textSource: draft.textSource, dateFormat: draft.dateFormat, height: 20, onInvalid: () => setImageError(true) }))),
+        h('label', { className: 'toggle' }, h('input', { type: 'checkbox', checked: draft.spacesView ?? true,
+          disabled: busy || !form.state.writable, onChange: event => edit('spacesView', event.target.checked) }), t('spacesToggle')),
+        h('small', null, t('spacesHint')),
+        (draft.spacesView ?? true) && ((draft.spaces ?? []).length === 0 ? h('small', null, t('noSpaces'))
+          : draft.spaces.map((space, at) => h('div', { className: 'space-row', key: space.id },
+            h('input', { type: 'text', maxLength: 40, value: space.name, 'aria-label': t('spaceName'), disabled: busy || !form.state.writable,
+              onChange: event => edit('spaces', draft.spaces.map((item, i) => i === at ? { ...item, name: event.target.value } : item)) }),
+            h('button', { type: 'button', disabled: busy || !form.state.writable,
+              onClick: () => edit('spaces', draft.spaces.filter((_, i) => i !== at)) }, t('deleteSpace'))))),
         imageError && h('div', { role: 'alert' }, t('invalidSvg')),
         error && h('div', { role: 'alert' }, error),
         error === t('failed') && h('button', { type: 'button', onClick: () => { fileSequence.current++; changedFields.current.clear(); setReading(false); setFileError(false); setDirty(false); setError(''); setMessage(''); } }, t('reload')),
@@ -395,7 +663,8 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'configForms'],
+      helpers: { moveProject, stepSpace, completedThreads, spaceCss },
+      inject: ['slots', 'locale', 'configForms', 'contextMenus', 'uiWorkspace'],
       apply(ctx, config) {
         ctx.effect(() => ctx.locale.register('kozuLogo', strings), 'logo brand: translations');
         const settingsForm = ctx.configForms.get('machine-brand');
@@ -407,12 +676,29 @@ window.__ModuleLoader__.load({
         }) };
         const branding = { inject: () => ({ hooks: { mode: config.mode, text: config.text, svg: config.svg,
           graphic: config.graphic, icon: config.icon, textSource: config.textSource, dateFormat: config.dateFormat } }) };
+        const t = ctx.locale.bind('kozuLogo');
+        const saveSpaces = spaces => settingsForm.mutate([{ op: 'set', path: ['spaces'], value: spaces }]);
+        ctx.effect(() => ctx.contextMenus.register({ id: 'headline.spaces', target: 'workspace', order: 150,
+          resolve: spaceMenu(settingsForm, saveSpaces, t) }), 'headline: move to space');
+        // Right click, or no access to Settings, opens the host's own account menu instead.
+        const openSettings = account => {
+          const navigation = account ? undefined : ctx.get('settingsNavigation');
+          if (navigation) navigation.open({ section: 'general' });
+          else document.querySelector("[data-slot='settings.launcher'] button[data-signed-out]")?.click();
+        };
+        const hooks = { headlineSettings: settingsForm };
+        const footer = { order: -10, locale: 'kozuLogo', inject: () => ({ hooks, openSettings, saveSpaces,
+          openSession: id => ctx.uiWorkspace.openSession(id) }) };
+        const add = { locale: 'kozuLogo', inject: () => ({ hooks,
+          nativeLabel: () => ctx.locale.bind('workspace')('workspace.add') }) };
         // Lowest priority renders, so -10 shadows the shipped brand at 0.
         for (const [name, component, options] of [
           ['sidebar.brand.mark', SidebarLogo, { priority: -10, ...branding }],
           ['sidebar.brand.name', NoName, { priority: -10 }],
           ['conversation.hero.brand.mark', HeroLogo, { priority: -10, ...branding }],
           ['sidebar.session.action', NewSession, { id: 'kozu-compact-new-session', locale: 'sidebar' }],
+          ['sidebar.footer.action', Footer, { id: 'headline-footer', ...footer }],
+          ['sidebar.workspaces.header.action', AddButton, { id: 'headline-add', ...add }],
           ['plugins.bundle.config', BundleSettings, { key: '@kozu/machine-brand', locale: 'kozuLogo', ...settings }],
         ]) ctx.slots.inject(name, () => ctx.slots.register({ name, ...options }, component));
       },
