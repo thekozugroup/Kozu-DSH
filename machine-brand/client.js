@@ -235,22 +235,29 @@ window.__ModuleLoader__.load({
     const quote = value => `"${String(value).replace(/["\\\n]/g, c => `\\${c === '\n' ? 'a ' : c}`)}"`;
     const LIST = '[data-sidebar-list-area]';
     // shortcut: DSH has no project filter, so rows are hidden by their row keys; a renamed key shows every project.
-    function spaceCss(space, workspaces, sessionIds, emptyText) {
-      const shown = new Set(space.projects);
-      const projects = workspaces.filter(workspace => shown.has(workspace.workspaceId));
-      const sessions = new Set(projects.flatMap(workspace => workspace.sessionIds));
+    // `space` is undefined in the main space, which holds whatever no space holds.
+    function spaceCss(space, spaces, workspaces, sessionIds, emptyText) {
+      const categorised = new Set(spaces.flatMap(item => item.projects));
+      const inside = id => space ? space.projects.includes(id) : !categorised.has(id);
+      const projects = workspaces.filter(workspace => inside(workspace.workspaceId));
+      const others = workspaces.filter(workspace => !inside(workspace.workspaceId));
+      const listed = new Set((space ? projects : others).flatMap(workspace => workspace.sessionIds));
       const keys = [
-        ...[...workspaces.filter(workspace => !shown.has(workspace.workspaceId)).map(workspace => workspace.workspaceId), '']
-          .flatMap(id => [`workspace:${id}`, `overflow:${id}`]),
-        ...sessionIds.filter(id => !sessions.has(id)).map(id => `session:${id}`),
+        ...[...others.map(workspace => workspace.workspaceId), ...(space ? [''] : [])].flatMap(id => [`workspace:${id}`, `overflow:${id}`]),
+        // In a space, only its threads show; in the main space, all but the threads of categorised projects.
+        ...sessionIds.filter(id => space ? !listed.has(id) : listed.has(id)).map(id => `session:${id}`),
       ];
-      const keep = projects.map(workspace => `[data-row-key=${quote(`workspace:${workspace.workspaceId}`)}]`);
+      if (!keys.length) return '';
+      const keep = [...projects.map(workspace => workspace.workspaceId), ...(space ? [] : [''])]
+        .map(id => `[data-row-key=${quote(`workspace:${id}`)}]`);
       return [
         `${LIST} :is(${keys.map(key => `[data-row-key=${quote(key)}]`).join(',')}) { display: none !important; }`,
         `${LIST} div[style*="--dsh-workspace-indent"]${keep.length ? `:not(:has(${keep.join(',')}))` : ''} { display: none !important; }`,
-        keep.length ? '' : `${LIST}::after { content: ${quote(emptyText)}; display: block; padding: 8px var(--dsh-sidebar-row-padding); font-size: 12px; color: var(--dsw-alias-label-tertiary); }`,
-        `[data-sidebar-workspace-header] > span:first-child { font-size: 0; }`,
-        `[data-sidebar-workspace-header] > span:first-child::after { content: ${quote(space.name)}; font-size: 13px; }`,
+        ...(space ? [
+          keep.length ? '' : `${LIST}::after { content: ${quote(emptyText)}; display: block; padding: 8px var(--dsh-sidebar-row-padding); font-size: 12px; color: var(--dsw-alias-label-tertiary); }`,
+          '[data-sidebar-workspace-header] > span:first-child { font-size: 0; }',
+          `[data-sidebar-workspace-header] > span:first-child::after { content: ${quote(space.name)}; font-size: 13px; }`,
+        ] : []),
       ].join('\n');
     }
 
@@ -258,7 +265,69 @@ window.__ModuleLoader__.load({
     const STATUS = '> span:first-child > :not([data-slot])';
     const TIME = '> :nth-child(3) > span:first-child:not([aria-hidden])';
     const MOVED = `${LIST} [data-row-key^="session:"]:has(${STATUS}):has(${TIME})`;
+    const spriteId = value => /^dsw-icon-[a-z0-9-]+$/.test(value || '');
+    // A project row is drawn by DSH, so its folder is swapped with CSS: a mask for DSH icons, text for emoji.
+    function projectIconCss(icons, symbol = id => document.getElementById(id)) {
+      return Object.entries(icons).map(([id, value]) => {
+        const slot = `${LIST} [data-row-key=${quote(`workspace:${id}`)}] > span:first-child`;
+        let mark = `content:${quote(value)}; font-size:14px; line-height:20px;`;
+        if (spriteId(value)) {
+          const source = symbol(value);
+          if (!source) return '';
+          const attributes = Array.from(source.attributes).filter(a => a.name !== 'id').map(a => ` ${a.name}="${a.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`).join('');
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg"${attributes}>${source.innerHTML}</svg>`;
+          mark = `content:''; width:16px; height:16px; background:currentColor; mask:url("data:image/svg+xml,${encodeURIComponent(svg)}") center/contain no-repeat;`;
+        }
+        return `${slot} > * { display:none !important; }\n${slot}::before { ${mark} }`;
+      }).join('\n');
+    }
+
+    const EMOJI = ['🚀', '💼', '🏠', '🧪', '🎨', '📚', '🛠️', '🎮', '💡', '⭐️', '🔒', '🌱'];
+    function IconPicker({ value, onPick, t }) {
+      const icons = useNativeIcons().filter(id => id.endsWith('-regular'));
+      const [search, setSearch] = React.useState('');
+      const found = icons.filter(id => id.includes(search.trim().toLowerCase()));
+      const choice = (key, label, content) => h('button', { key, type: 'button', title: label, 'aria-label': label,
+        'aria-pressed': (value || '') === key, onClick: () => onPick(key) }, content);
+      return h('div', { className: 'kozu-picker' },
+        h('input', { type: 'text', maxLength: 8, value: value && !spriteId(value) ? value : '', 'aria-label': t('emoji'), placeholder: t('emoji'),
+          onChange: event => onPick(event.target.value.trim()),
+          onKeyDown: event => { if (event.key === 'Enter') event.preventDefault(); } }),
+        h('div', { className: 'kozu-grid' }, choice('', t('defaultIcon'), '∅'), ...EMOJI.map(emoji => choice(emoji, emoji, emoji))),
+        h('input', { type: 'search', value: search, 'aria-label': t('iconSearch'), placeholder: t('iconSearch'), onChange: event => setSearch(event.target.value),
+          onKeyDown: event => { if (event.key === 'Enter') event.preventDefault(); } }),
+        h('div', { className: 'kozu-grid' }, found.map(id => choice(id, id.replace(/^dsw-icon-|-regular$/g, ''), h(NativeIcon, { id, height: 16, icons })))));
+    }
+
+    // A space's mark: its icon, or the first letter of its name.
+    function SpaceMark({ space, icons }) {
+      if (!space.id) return icon('M4 11l8-7 8 7', 'M6 9.5V20h4v-6h4v6h4V9.5');
+      if (spriteId(space.icon)) return icons.includes(space.icon) ? h(NativeIcon, { id: space.icon, height: 14, icons }) : null;
+      return space.icon || Array.from(space.name)[0]?.toUpperCase() || '';
+    }
+
+    function PickIcon({ value, onPick, t }) {
+      const ref = React.useRef(null);
+      React.useEffect(() => { ref.current.showModal(); }, []);
+      return h('dialog', { ref, className: 'kozu-dialog', 'aria-label': t('changeIcon'), onClose: () => ui.set({ picking: null }) },
+        h(IconPicker, { value, onPick, t }),
+        h('div', { className: 'kozu-actions' }, h('button', { type: 'button', onClick: () => ref.current.close() }, t('done'))));
+    }
+
     const ROW_SIZE = `width:${HEIGHT}px; height:${HEIGHT}px; border-radius:${RADIUS};`;
+    const PICKER_CSS = `
+      .kozu-picker { display:flex; flex-direction:column; gap:8px; }
+      .kozu-picker input { box-sizing:border-box; width:100%; height:32px; flex:none; padding:0 8px; font:inherit; font-size:14px; color:inherit;
+        background:var(--dsw-alias-bg-layer-1); border:0.5px solid var(--dsw-alias-border-l4); border-radius:var(--dsw-radius-md); }
+      .kozu-picker input::placeholder { color:var(--dsw-alias-label-tertiary); }
+      .kozu-picker .kozu-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(30px,1fr)); gap:4px; max-height:140px; overflow:auto; }
+      .kozu-picker .kozu-grid button { display:flex; align-items:center; justify-content:center; height:30px; min-height:0; padding:0; color:inherit; font-size:15px;
+        background:none; border:0; border-radius:var(--dsw-radius-sm); cursor:pointer; }
+      .kozu-picker .kozu-grid button[aria-pressed=true] { background:var(--dsw-alias-interactive-bg-hover); box-shadow:inset 0 0 0 1px var(--dsw-alias-state-business-primary); }
+      .kozu-picker :is(input, button):focus-visible { outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset:-1px; }
+      @media (hover:hover) { .kozu-picker .kozu-grid button:hover { background:var(--dsw-alias-interactive-bg-hover); } }
+    `;
+
     const EXTRA_CSS = `
       /* A line from each project's folder down past its threads. */
       ${GUIDE_ROW} { position:relative; }
@@ -282,33 +351,46 @@ window.__ModuleLoader__.load({
       .kozu-badge { position:absolute; top:-6px; right:-6px; box-sizing:border-box; min-width:16px; height:16px; padding:0 4px; border-radius:8px;
         font-size:11px; line-height:16px; font-weight:600; text-align:center; color:#fff; background:var(--dsw-alias-state-error-primary); }
       .kozu-dots { display:flex; flex-wrap:wrap; justify-content:center; min-width:0; }
-      .kozu-dots button { width:16px; height:20px; padding:0; display:flex; align-items:center; justify-content:center; border:0; background:none; cursor:pointer; }
+      .kozu-dots button { position:relative; width:16px; height:20px; padding:0; display:flex; align-items:center; justify-content:center; border:0; background:none; cursor:pointer;
+        color:var(--dsw-alias-label-primary); transition:width .25s var(--ds-ease-in-out, ease); }
+      .kozu-dots button[aria-pressed=true] { width:22px; }
       .kozu-dots button::before { content:''; width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-label-primary); opacity:.3;
         transition:opacity .2s, transform .2s; }
-      .kozu-dots button[aria-pressed=true]::before { opacity:1; transform:scale(1.34); }
-      .kozu-pop { position:fixed; inset:auto; margin:0; box-sizing:border-box; min-width:160px; max-width:280px; max-height:50vh; overflow:auto; padding:4px;
-        color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2));
-        border:0.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-lg); box-shadow:0 8px 24px rgb(0 0 0 / .14); }
-      .kozu-pop button { display:block; width:100%; min-height:32px; padding:6px 10px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
-        text-align:left; border:0; border-radius:var(--dsw-radius-md); background:none; color:inherit; font:inherit; font-size:13px; cursor:pointer; }
-      .kozu-pop p { margin:0; padding:6px 10px; font-size:12px; color:var(--dsw-alias-label-secondary); }
-      .kozu-dialog { width:280px; padding:16px; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2));
-        border:0.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-lg); font-size:13px; }
-      .kozu-dialog::backdrop { background:rgb(0 0 0 / .25); }
-      .kozu-dialog label { display:flex; flex-direction:column; gap:8px; font-weight:500; }
-      .kozu-dialog input { box-sizing:border-box; width:100%; min-height:32px; padding:4px 10px; font:inherit; color:inherit;
-        background:transparent; border:0.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-md); }
-      .kozu-dialog div { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
-      .kozu-dialog button { min-height:28px; padding:4px 12px; font:inherit; color:inherit; background:transparent; cursor:pointer;
-        border:0.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-md); }
-      .kozu-dialog button[type=submit] { color:var(--dsw-alias-bg-base); background:var(--dsw-alias-label-primary); border-color:transparent; }
+      .kozu-dots button[aria-pressed=true]::before { opacity:0; transform:scale(0); }
+      .kozu-mark { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:600; line-height:1;
+        opacity:0; transform:scale(.3); pointer-events:none; transition:opacity .2s, transform .32s cubic-bezier(.3,1.6,.5,1); }
+      .kozu-dots button[aria-pressed=true] .kozu-mark { opacity:1; transform:none; }
+      /* The main space is always a house: dimmed while another space is open. */
+      .kozu-dots button:first-child { width:22px; }
+      .kozu-dots button:first-child::before { content:none; }
+      .kozu-dots button:first-child .kozu-mark { opacity:.4; transform:none; }
+      .kozu-dots button:first-child[aria-pressed=true] .kozu-mark { opacity:1; }
+      .kozu-pop { position:fixed; inset:auto; margin:0; box-sizing:border-box; min-width:180px; max-width:280px; max-height:50vh; overflow:auto; padding:4px; border:0;
+        color:var(--dsw-alias-label-primary); background:var(--dsw-menu-surface-fill, var(--dsw-alias-bg-layer-2)); backdrop-filter:var(--dsw-menu-backdrop-filter);
+        border-radius:var(--dsw-radius-lg); --dsw-elevation-stroke-color:var(--dsw-alias-border-l1); box-shadow:var(--dsw-elevation-prominent); }
+      .kozu-pop button { display:block; width:100%; min-height:34px; padding:6px 10px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+        text-align:left; border:0; border-radius:var(--dsw-radius-md); background:none; color:inherit; font:inherit; font-size:14px; line-height:22px; cursor:pointer; }
+      .kozu-pop p { margin:0; padding:6px 10px; font-size:13px; line-height:22px; color:var(--dsw-alias-label-secondary); }
+      .kozu-dialog { box-sizing:border-box; width:min(320px, calc(100vw - 32px)); padding:20px; border:0; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2);
+        border-radius:var(--dsw-radius-panel); box-shadow:var(--dsw-elevation-prominent); font-size:14px; line-height:22px; }
+      .kozu-dialog::backdrop { background:rgb(0 0 0 / .2); backdrop-filter:var(--dsw-mask-blur); }
+      .kozu-dialog label { display:flex; flex-direction:column; gap:8px; font-size:16px; line-height:24px; font-weight:500; }
+      .kozu-dialog label input { box-sizing:border-box; width:100%; height:32px; padding:0 8px; font:inherit; font-size:14px; font-weight:400; color:inherit;
+        background:var(--dsw-alias-bg-layer-1); border:0.5px solid var(--dsw-alias-border-l4); border-radius:var(--dsw-radius-md); }
+      .kozu-dialog .kozu-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }
+      .kozu-dialog .kozu-picker { margin-top:12px; }
+      .kozu-dialog .kozu-actions button { height:36px; padding:0 14px; font:inherit; color:inherit; background:transparent; cursor:pointer; border:0;
+        border-radius:var(--dsw-radius-md); box-shadow:inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsw-alias-border-l3); }
+      .kozu-dialog .kozu-actions button[type=submit] { color:var(--dsw-alias-label-primary-foreground); background:var(--dsw-alias-button-primary-fill); box-shadow:none; }
+      .kozu-dialog .kozu-actions button:disabled { opacity:.4; cursor:default; }
       :is(.kozu-tool, .kozu-dots button, .kozu-pop button, .kozu-dialog button, .kozu-dialog input):focus-visible {
         outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset:1px; }
-      @media (hover:hover) { .kozu-tool:hover, .kozu-pop button:hover { background:var(--dsw-alias-interactive-bg-hover); } }
+      @media (hover:hover) { .kozu-tool:hover, .kozu-pop button:hover, .kozu-dialog .kozu-actions button:not([type=submit]):hover { background:var(--dsw-alias-interactive-bg-hover); }
+        .kozu-dialog .kozu-actions button[type=submit]:not(:disabled):hover { background:var(--dsw-alias-button-primary-hover); } }
       /* The same glass as the New session button on macOS. */
       [data-platform='darwin']:not([data-fullscreen]) .kozu-tool { background:var(--dsw-specific-sidebar-glass-fill); }
       @media (hover:hover) { [data-platform='darwin']:not([data-fullscreen]) .kozu-tool:hover { background:var(--dsw-specific-sidebar-glass-hover); } }
-      @media (prefers-reduced-motion: reduce) { .kozu-dots button::before { transition:none; } }
+      @media (prefers-reduced-motion: reduce) { .kozu-dots button, .kozu-dots button::before, .kozu-mark { transition:none; } }
     `;
 
     const icon = (...paths) => h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -319,7 +401,7 @@ window.__ModuleLoader__.load({
     const ACTIVE_KEY = 'kozu.headline.space';
     // Shared by the footer, the header plus and the project menu.
     const ui = (() => {
-      let state = { active: '', naming: null };
+      let state = { active: '', naming: null, picking: null };
       try { state.active = window.localStorage.getItem(ACTIVE_KEY) || ''; } catch { /* private mode */ }
       const listeners = new Set();
       return {
@@ -345,6 +427,7 @@ window.__ModuleLoader__.load({
     function NameSpace({ request, spaces, save, t }) {
       const ref = React.useRef(null);
       const [name, setName] = React.useState('');
+      const [mark, setMark] = React.useState('');
       React.useEffect(() => { ref.current.showModal(); }, []);
       return h('dialog', { ref, className: 'kozu-dialog', onClose: () => ui.set({ naming: null }) },
         h('form', { onSubmit: event => {
@@ -352,22 +435,24 @@ window.__ModuleLoader__.load({
           const trimmed = name.trim();
           if (!trimmed) return;
           const id = `space-${Date.now().toString(36)}`;
-          const next = [...spaces, { id, name: trimmed, projects: [] }];
+          const next = [...spaces, { id, name: trimmed, icon: mark, projects: [] }];
           save(request.projectId ? moveProject(next, request.projectId, id) : next);
           if (!request.projectId) ui.set({ active: id });
           ref.current.close();
         } },
         h('label', null, t('spaceName'), h('input', { autoFocus: true, maxLength: 40, value: name, onChange: event => setName(event.target.value) })),
-        h('div', null, h('button', { type: 'button', onClick: () => ref.current.close() }, t('cancel')),
+        h(IconPicker, { value: mark, onPick: setMark, t }),
+        h('div', { className: 'kozu-actions' }, h('button', { type: 'button', onClick: () => ref.current.close() }, t('cancel')),
           h('button', { type: 'submit', disabled: !name.trim() }, t('create')))));
     }
 
-    function Footer({ wide, t, useHeadlineSettings, useSessions, useSessionStatus, useWorkspaces, openSession, openSettings, saveSpaces }) {
+    function Footer({ wide, t, useHeadlineSettings, useSessions, useSessionStatus, useWorkspaces, openSession, openSettings, saveSpaces, saveProjectIcon }) {
       const settings = useHeadlineSettings(selectValue);
       const sessions = useSessions(selectValue);
       const statuses = useSessionStatus(selectValue);
       const workspaces = useWorkspaces(selectValue);
-      const { active, naming } = useUi();
+      const { active, naming, picking } = useUi();
+      const projectIcons = settings.value?.projectIcons ?? {};
       const enabled = settings.value?.spacesView ?? true;
       const spaces = settings.value?.spaces ?? [];
       const space = enabled ? spaces.find(item => item.id === active) : undefined;
@@ -417,16 +502,27 @@ window.__ModuleLoader__.load({
       icons.includes(GEAR) ? h(NativeIcon, { id: GEAR, height: 16, icons }) : slidersIcon());
       const dots = enabled && spaces.length > 0 ? h('div', { className: 'kozu-dots', role: 'group', 'aria-label': t('spaces') },
         [{ id: '', name: t('allProjects') }, ...spaces].map(item => h('button', { key: item.id, type: 'button', title: item.name,
-          'aria-label': item.name, 'aria-pressed': (space?.id ?? '') === item.id, onClick: () => ui.set({ active: item.id }) }))) : h('span', null);
+          'aria-label': item.name, 'aria-pressed': (space?.id ?? '') === item.id, onClick: () => ui.set({ active: item.id }),
+          onContextMenu: event => { event.preventDefault(); if (item.id) ui.set({ picking: { space: item.id } }); } },
+        h('span', { className: 'kozu-mark', 'aria-hidden': true }, h(SpaceMark, { space: item, icons }))))) : h('span', null);
 
       return h('div', { className: 'kozu-footer', 'data-rail': wide ? undefined : '' },
-        h('style', null, EXTRA_CSS),
-        space && h('style', null, spaceCss(space, workspaces.items, sessions.ids, t('emptySpace'))),
+        h('style', null, PICKER_CSS + EXTRA_CSS),
+        h('style', null, projectIconCss(projectIcons)),
+        enabled && h('style', null, spaceCss(space, spaces, workspaces.items, sessions.ids, t('emptySpace'))),
         bell, wide && dots, gear,
         h('div', { ref: list, popover: 'auto', className: 'kozu-pop', 'aria-label': t('completed') },
           completed.length === 0 ? h('p', null, t('noCompleted')) : completed.map(item => h('button', { key: item.id, type: 'button', title: item.title,
-            onClick: () => { list.current.hidePopover(); openSession(item.id); } }, item.failed ? `⚠ ${item.title}` : item.title))),
-        naming && h(NameSpace, { request: naming, spaces, save: saveSpaces, t }));
+            onClick: () => {
+              list.current.hidePopover();
+              const project = workspaces.items.find(workspace => workspace.sessionIds.includes(item.id))?.workspaceId;
+              if (enabled) ui.set({ active: spaces.find(other => other.projects.includes(project))?.id ?? '' });
+              openSession(item.id);
+            } }, item.failed ? `⚠ ${item.title}` : item.title))),
+        naming && h(NameSpace, { request: naming, spaces, save: saveSpaces, t }),
+        picking?.project && h(PickIcon, { value: projectIcons[picking.project] ?? '', t, onPick: value => saveProjectIcon(picking.project, value) }),
+        picking?.space && h(PickIcon, { value: spaces.find(item => item.id === picking.space)?.icon ?? '', t,
+          onPick: value => saveSpaces(spaces.map(item => item.id === picking.space ? { ...item, icon: value } : item)) }));
     }
 
     function AddButton({ busy, t, useHeadlineSettings, nativeLabel }) {
@@ -448,12 +544,13 @@ window.__ModuleLoader__.load({
     // "Move to space" in the menu a project opens by right click or its ... button.
     const spaceMenu = (form, save, t) => ({ workspaceId }) => {
       const value = form.getSnapshot().value;
-      if (!(value?.spacesView ?? true)) return [];
+      const change = { id: 'icon', label: t('changeIcon'), run: () => ui.set({ picking: { project: workspaceId } }) };
+      if (!(value?.spacesView ?? true)) return [change];
       const spaces = value?.spaces ?? [];
       const current = spaces.find(space => space.projects.includes(workspaceId));
       const move = (id, spaceId, label, checked) => ({ id, label: checked ? `✓ ${label}` : label,
         run: async () => { if (!await save(moveProject(spaces, workspaceId, spaceId))) throw new Error(t('failed')); } });
-      return [{ id: 'spaces', label: t('moveToSpace'), children: [
+      return [change, { id: 'spaces', label: t('moveToSpace'), children: [
         move('none', '', t('noSpace'), !current),
         ...spaces.map(space => move(space.id, space.id, space.name, current?.id === space.id)),
         { id: 'new', label: t('newSpace'), separatorBefore: true, run: () => ui.set({ naming: { projectId: workspaceId } }) },
@@ -476,10 +573,10 @@ window.__ModuleLoader__.load({
         invalidText: 'Enter badge text.', invalidSvg: 'Enter a valid SVG under 64 KiB without scripts or external resources.',
         invalidFormat: 'Enter a date/time format.', machineHint: 'Shows the Harness host computer’s name, including for authenticated remote owners.',
         failed: 'Could not save. Settings may have changed elsewhere. Copy your edits before reloading them.', reload: 'Discard edits and reload',
-        spaces: 'Spaces', spacesToggle: 'Spaces view', spacesHint: 'Group projects and switch with ← and →, or the dots under the list. Right-click a project to move it.',
+        spaces: 'Spaces', spacesToggle: 'Spaces view', spacesHint: 'A project in a space shows only there; the rest stay in Main. Switch with ← and → or the dots under the list. Right-click a project to move it.',
         noSpaces: 'No spaces yet. Use + beside Workspaces to make one.', invalidName: 'Give every space a name.', spaceName: 'Space name', deleteSpace: 'Delete',
-        allProjects: 'All projects', noSpace: 'No space', moveToSpace: 'Move to space', newSpace: 'New space…', newProject: 'New project',
-        add: 'New project or space', cancel: 'Cancel', create: 'Create', emptySpace: 'No projects here yet. Right-click one to move it in.',
+        allProjects: 'Main', noSpace: 'Main', moveToSpace: 'Move to space', newSpace: 'New space…', newProject: 'New project',
+        add: 'New project or space', changeIcon: 'Change icon…', emoji: 'Or type an emoji', defaultIcon: 'Default', done: 'Done', cancel: 'Cancel', create: 'Create', emptySpace: 'No projects here yet. Right-click one to move it in.',
         completed: 'Completed threads', noCompleted: 'Nothing new.', settingsButton: 'Settings', settingsHint: 'Settings (right-click for account and feedback)',
       },
       zh: {
@@ -497,10 +594,10 @@ window.__ModuleLoader__.load({
         invalidText: '请输入标牌文字。', invalidSvg: '请输入小于 64 KiB 且不含脚本或外部资源的有效 SVG。',
         invalidFormat: '请输入日期和时间格式。', machineHint: '显示 Harness 主机的电脑名称，包括向已验证的远程所有者显示。',
         failed: '保存失败，设置可能已在别处更改。重新加载前请复制你的修改。', reload: '放弃更改并重新加载',
-        spaces: '空间', spacesToggle: '空间视图', spacesHint: '将项目分组，用 ← 和 → 或列表下方的圆点切换。右键点击项目即可移动。',
+        spaces: '空间', spacesToggle: '空间视图', spacesHint: '归入空间的项目只在该空间显示，其余留在主空间。用 ← 和 → 或列表下方的圆点切换。右键点击项目即可移动。',
         noSpaces: '还没有空间。使用“工作区”旁的 + 新建。', invalidName: '请为每个空间命名。', spaceName: '空间名称', deleteSpace: '删除',
-        allProjects: '所有项目', noSpace: '不属于任何空间', moveToSpace: '移到空间', newSpace: '新建空间…', newProject: '新建项目',
-        add: '新建项目或空间', cancel: '取消', create: '创建', emptySpace: '这里还没有项目。右键点击项目即可移入。',
+        allProjects: '主空间', noSpace: '主空间', moveToSpace: '移到空间', newSpace: '新建空间…', newProject: '新建项目',
+        add: '新建项目或空间', changeIcon: '更换图标…', emoji: '或输入表情符号', defaultIcon: '默认', done: '完成', cancel: '取消', create: '创建', emptySpace: '这里还没有项目。右键点击项目即可移入。',
         completed: '已完成的对话', noCompleted: '没有新内容。', settingsButton: '设置', settingsHint: '设置（右键打开账户和反馈）',
       },
     };
@@ -518,11 +615,13 @@ window.__ModuleLoader__.load({
       .kozu-settings label.toggle { flex-direction:row; align-items:center; }
       .kozu-settings label.toggle input { width:auto; min-height:0; }
       .kozu-settings .space-row { display:flex; gap:8px; padding-top:8px; }
+      .kozu-settings .space-row .space-icon { flex:none; width:34px; padding:0; display:flex; align-items:center; justify-content:center; }
+      .kozu-settings .kozu-picker { padding-top:8px; }
       .kozu-settings textarea { min-height:120px; resize:vertical; font-family:monospace; }
       .kozu-settings small { color:var(--dsw-alias-label-secondary); font-size:12px; line-height:1.5; font-weight:400; }
       .kozu-settings button { min-height:32px; padding:5px 14px; cursor:pointer; color:var(--dsw-alias-label-primary);
         background:transparent; border:0.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-md); font:inherit; font-size:13px; line-height:1.5; }
-      .kozu-settings button.kozu-save { background:var(--dsw-alias-label-primary); color:var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-base)); border-color:transparent; }
+      .kozu-settings button.kozu-save { background:var(--dsw-alias-button-primary-fill); color:var(--dsw-alias-label-primary-foreground); border-color:transparent; }
       .kozu-settings button:disabled { opacity:.4; cursor:default; }
       .kozu-settings :is(button,input,select,textarea):focus-visible { outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset:1px; }
       .kozu-settings .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding-top:16px; }
@@ -550,6 +649,7 @@ window.__ModuleLoader__.load({
       const fileSequence = React.useRef(0);
       const changedFields = React.useRef(new Set());
       const icons = useNativeIcons();
+      const [marking, setMarking] = React.useState('');
       React.useEffect(() => {
         if (!dirty) { setDraft({ ...form.state.value }); setRevision(form.state.revision); }
       }, [dirty, form.state.value, form.state.revision]);
@@ -580,7 +680,7 @@ window.__ModuleLoader__.load({
       const id = React.useId();
       const choice = draft.mode === 'text' ? (draft.textSource || 'custom') : 'svg';
       const filtered = icons.filter(icon => icon.toLowerCase().includes(search.trim().toLowerCase()));
-      return h('section', { className: 'kozu-settings', 'aria-labelledby': `${id}-heading` }, h('style', null, FORM_CSS),
+      return h('section', { className: 'kozu-settings', 'aria-labelledby': `${id}-heading` }, h('style', null, FORM_CSS + PICKER_CSS),
         h('h3', { id: `${id}-heading` }, t('title')),
         h('label', null, t('mode'), h('select', {
           value: choice, disabled: busy || !form.state.writable,
@@ -626,11 +726,15 @@ window.__ModuleLoader__.load({
           disabled: busy || !form.state.writable, onChange: event => edit('spacesView', event.target.checked) }), t('spacesToggle')),
         h('small', null, t('spacesHint')),
         (draft.spacesView ?? true) && ((draft.spaces ?? []).length === 0 ? h('small', null, t('noSpaces'))
-          : draft.spaces.map((space, at) => h('div', { className: 'space-row', key: space.id },
+          : draft.spaces.map((space, at) => h(React.Fragment, { key: space.id }, h('div', { className: 'space-row' },
+            h('button', { type: 'button', className: 'space-icon', 'aria-label': `${t('changeIcon')}: ${space.name}`, 'aria-expanded': marking === space.id,
+              disabled: busy || !form.state.writable, onClick: () => setMarking(marking === space.id ? '' : space.id) }, h(SpaceMark, { space, icons })),
             h('input', { type: 'text', maxLength: 40, value: space.name, 'aria-label': t('spaceName'), disabled: busy || !form.state.writable,
               onChange: event => edit('spaces', draft.spaces.map((item, i) => i === at ? { ...item, name: event.target.value } : item)) }),
             h('button', { type: 'button', disabled: busy || !form.state.writable,
-              onClick: () => edit('spaces', draft.spaces.filter((_, i) => i !== at)) }, t('deleteSpace'))))),
+              onClick: () => edit('spaces', draft.spaces.filter((_, i) => i !== at)) }, t('deleteSpace'))),
+          marking === space.id && h(IconPicker, { value: space.icon, t,
+            onPick: value => edit('spaces', draft.spaces.map((item, i) => i === at ? { ...item, icon: value } : item)) })))),
         imageError && h('div', { role: 'alert' }, t('invalidSvg')),
         error && h('div', { role: 'alert' }, error),
         error === t('failed') && h('button', { type: 'button', onClick: () => { fileSequence.current++; changedFields.current.clear(); setReading(false); setFileError(false); setDirty(false); setError(''); setMessage(''); } }, t('reload')),
@@ -667,7 +771,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      helpers: { moveProject, stepSpace, completedThreads, spaceCss },
+      helpers: { moveProject, stepSpace, completedThreads, spaceCss, projectIconCss },
       inject: ['slots', 'locale', 'configForms', 'contextMenus', 'uiWorkspace'],
       apply(ctx, config) {
         ctx.effect(() => ctx.locale.register('kozuLogo', strings), 'logo brand: translations');
@@ -682,6 +786,11 @@ window.__ModuleLoader__.load({
           graphic: config.graphic, icon: config.icon, textSource: config.textSource, dateFormat: config.dateFormat } }) };
         const t = ctx.locale.bind('kozuLogo');
         const saveSpaces = spaces => settingsForm.mutate([{ op: 'set', path: ['spaces'], value: spaces }]);
+        const saveProjectIcon = (projectId, value) => {
+          const next = { ...settingsForm.getSnapshot().value?.projectIcons };
+          if (value) next[projectId] = value; else delete next[projectId];
+          return settingsForm.mutate([{ op: 'set', path: ['projectIcons'], value: next }]);
+        };
         ctx.effect(() => ctx.contextMenus.register({ id: 'headline.spaces', target: 'workspace', order: 150,
           resolve: spaceMenu(settingsForm, saveSpaces, t) }), 'headline: move to space');
         // Right click, or no access to Settings, opens the host's own account menu instead.
@@ -691,7 +800,7 @@ window.__ModuleLoader__.load({
           else document.querySelector("[data-slot='settings.launcher'] button[data-signed-out]")?.click();
         };
         const hooks = { headlineSettings: settingsForm };
-        const footer = { order: -10, locale: 'kozuLogo', inject: () => ({ hooks, openSettings, saveSpaces,
+        const footer = { order: -10, locale: 'kozuLogo', inject: () => ({ hooks, openSettings, saveSpaces, saveProjectIcon,
           openSession: id => ctx.uiWorkspace.openSession(id) }) };
         const add = { locale: 'kozuLogo', inject: () => ({ hooks,
           nativeLabel: () => ctx.locale.bind('workspace')('workspace.add') }) };

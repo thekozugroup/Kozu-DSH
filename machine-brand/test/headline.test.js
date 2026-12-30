@@ -74,9 +74,9 @@ test('spaces, completed threads and the space filter', () => {
   let factory;
   runInNewContext(readFileSync(new URL('../client.js', import.meta.url), 'utf8'),
     { window: { __ModuleLoader__: { load: value => { factory = value.factory; } } } });
-  const { moveProject, stepSpace, completedThreads, spaceCss } = factory(() => ({})).helpers;
+  const { moveProject, stepSpace, completedThreads, spaceCss, projectIconCss } = factory(() => ({})).helpers;
   const plain = value => JSON.parse(JSON.stringify(value));
-  const spaces = [{ id: 'a', name: 'A', projects: ['p'] }, { id: 'b', name: 'B', projects: [] }];
+  const spaces = [{ id: 'a', name: 'A', icon: '🚀', projects: ['p'] }, { id: 'b', name: 'B', icon: '', projects: [] }];
   assert.deepEqual(plain(moveProject(spaces, 'p', 'b').map(space => space.projects)), [[], ['p']]);
   assert.deepEqual(plain(moveProject(spaces, 'p', '').map(space => space.projects)), [[], []]);
   assert.deepEqual([stepSpace(spaces, '', -1), stepSpace(spaces, '', 1), stepSpace(spaces, 'b', 1), stepSpace(spaces, 'gone', 1)], ['', 'a', 'b', 'a']);
@@ -88,12 +88,24 @@ test('spaces, completed threads and the space filter', () => {
   const statuses = new Map([['done', unread], ['busy', { ...unread, running: true }], ['side', unread], ['old', unread], ['seen', {}]]);
   assert.deepEqual(plain(completedThreads(sessions, statuses, ['old']).map(item => item.id)), ['done']);
 
-  const css = spaceCss(spaces[0], [{ workspaceId: 'p', sessionIds: ['s1'] }, { workspaceId: 'q', sessionIds: ['s2'] }], ['s1', 's2', 'loose'], 'Empty');
+  const css = spaceCss(spaces[0], spaces, [{ workspaceId: 'p', sessionIds: ['s1'] }, { workspaceId: 'q', sessionIds: ['s2'] }], ['s1', 's2', 'loose'], 'Empty');
   for (const hidden of ['workspace:q', 'session:s2', 'session:loose', 'workspace:']) assert.ok(css.includes(`[data-row-key="${hidden}"]`), hidden);
   assert.ok(!css.includes('[data-row-key="session:s1"]'));
   assert.ok(css.includes(':not(:has([data-row-key="workspace:p"]))'));
   assert.ok(!css.includes('content: "Empty"'));
-  assert.ok(spaceCss(spaces[1], [], [], 'Empty').includes('content: "Empty"'));
+  assert.ok(spaceCss(spaces[1], spaces, [], ['loose'], 'Empty').includes('content: "Empty"'));
+  const main = spaceCss(undefined, spaces, [{ workspaceId: 'p', sessionIds: ['s1'] }, { workspaceId: 'q', sessionIds: ['s2'] }], ['s1', 's2', 'loose'], 'Empty');
+  for (const hidden of ['workspace:p', 'session:s1']) assert.ok(main.includes(`[data-row-key="${hidden}"]`), hidden);
+  for (const shown of ['session:s2', 'session:loose']) assert.ok(!main.includes(`[data-row-key="${shown}"]`), shown);
+  assert.ok(main.includes(':not(:has([data-row-key="workspace:q"],[data-row-key="workspace:"]))'));
+  assert.equal(spaceCss(undefined, [], [{ workspaceId: 'p', sessionIds: ['s1'] }], ['s1'], 'Empty'), '');
   assert.equal(Config({}).spacesView.get(), true);
   assert.deepEqual(plain(Config({ spaces }).spaces.get()), spaces);
+  assert.deepEqual(plain(Config({ projectIcons: { p: '🚀' } }).projectIcons.get()), { p: '🚀' });
+
+  const symbol = { attributes: [{ name: 'id', value: 'dsw-icon-x-regular' }, { name: 'viewBox', value: '0 0 16 16' }], innerHTML: '<path d="M0 0"/>' };
+  const marks = projectIconCss({ p: '"}x', q: 'dsw-icon-x-regular' }, () => symbol);
+  assert.ok(marks.includes('content:"\\"}x"'), 'emoji text cannot leave its CSS string');
+  assert.ok(marks.includes('mask:url("data:image/svg+xml,%3Csvg') && marks.includes('viewBox%3D'));
+  assert.equal(projectIconCss({ q: 'dsw-icon-gone-regular' }, () => null), '');
 });
