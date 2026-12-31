@@ -1,6 +1,6 @@
 /** The building blocks both tabs share, in the style of DSH's own Settings pages. */
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
-import { Button, IconChevronDownOutlineRegular, IconWarningOutlineRegular, Menu, Modal, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentProps, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { Button, IconChevronDownOutlineRegular, IconWarningOutlineRegular, isBehindModal, Menu, Modal, StateDot, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Say } from './format.ts'
 import type { Squeaky, State } from './state.ts'
 import type { Settings } from './types.ts'
@@ -25,18 +25,38 @@ export interface Shared {
   change: <K extends keyof Settings>(field: K, value: Settings[K]) => Promise<boolean>
 }
 
+/**
+ * For something that can leave the page while the focus is in it. The focus then
+ * goes to the heading of its group, or to the whole tab if that leaves as well.
+ */
+export function useLeaving<T extends HTMLElement>(heading?: RefObject<HTMLElement | null>): (next: T | null) => void {
+  const element = useRef<T | null>(null)
+  return useCallback((next: T | null) => {
+    const gone = element.current
+    element.current = next
+    if (next !== null || gone === null || !gone.contains(gone.ownerDocument.activeElement)) return
+    // React says so before it takes the element off the page.
+    const target = heading?.current ?? gone.closest<HTMLElement>('[role=tabpanel]')
+    if (target !== null && !isBehindModal(target)) target.focus()
+  }, [heading])
+}
+
 /** A titled group of rows. */
 export function Group({ title, hint, action, children, titleRef }: {
-  title: ReactNode, hint?: string | undefined, action?: ReactNode, children: ReactNode, titleRef?: React.Ref<HTMLHeadingElement>
+  title: ReactNode, hint?: string | null | undefined, action?: ReactNode, children: ReactNode, titleRef?: RefObject<HTMLHeadingElement | null>
 }) {
   const id = useId()
+  const leaving = useLeaving<HTMLHeadingElement>()
+  const bind = useCallback((next: HTMLHeadingElement | null) => {
+    leaving(next)
+    if (titleRef !== undefined) titleRef.current = next
+  }, [leaving, titleRef])
   return (
     <section className="ksq-group" aria-labelledby={id}>
       <div className="ksq-group-head">
         <div>
-          {/* Focus comes here when the row that had it goes away. */}
-          <h3 id={id} ref={titleRef} tabIndex={-1}>{title}</h3>
-          {hint !== undefined && <p className="ksq-hint">{hint}</p>}
+          <h3 id={id} ref={bind} tabIndex={-1}>{title}</h3>
+          {hint != null && <p className="ksq-hint">{hint}</p>}
         </div>
         {action}
       </div>
@@ -58,6 +78,13 @@ export function Row({ title, hint, hintId, problem, children }: { title: string,
     </div>
   )
 }
+
+/** A button that may have to wait. It keeps the focus meanwhile, which a disabled one would lose. */
+export function Act({ waits = false, onClick, ...rest }: ComponentProps<typeof Button> & { waits?: boolean }) {
+  return <Button {...rest} aria-disabled={waits || undefined} onClick={waits ? undefined : onClick} />
+}
+
+export const Going = ({ children }: { children: ReactNode }) => <p className="ksq-going" role="status"><StateDot state="ongoing" />{children}</p>
 
 /** Shows what was asked for while DSH saves it, and the true value again if that fails. */
 function useSaved<T>(say: Say, value: T, save: (next: T) => Promise<boolean>) {
@@ -117,6 +144,26 @@ export const openWithArrow = (open: boolean, setOpen: (open: boolean) => void) =
   setOpen(true)
 }
 
+/** More than these are only shown when somebody asks. */
+const SHOWN = 5
+
+/** The first of them, and a button for the rest. */
+export function Few<T>({ say, items, className, children }: { say: Say, items: readonly T[], className: string, children: (item: T) => ReactNode }) {
+  const [all, setAll] = useState(false)
+  const list = useRef<HTMLUListElement>(null)
+  return (
+    <>
+      <ul ref={list} className={className} role="list" tabIndex={-1}>{(all ? items : items.slice(0, SHOWN)).map(children)}</ul>
+      {!all && items.length > SHOWN && <ShowAll say={say} count={items.length} onClick={() => { list.current?.focus(); setAll(true) }} />}
+    </>
+  )
+}
+
+/** It goes away with the click, so the caller first puts the focus somewhere else. */
+export const ShowAll = ({ say, count, onClick }: { say: Say, count: number, onClick: () => void }) => (
+  <button type="button" className="ksq-link" onClick={onClick}>{say('showAll', { count })}</button>
+)
+
 /** Something went wrong, or needs care. */
 export function Caution({ children, action, alert = false }: { children: ReactNode, action?: ReactNode, alert?: boolean }) {
   return (
@@ -133,23 +180,53 @@ const once = (event: KeyboardEvent<HTMLDivElement>) => {
   if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
 }
 
-/** A question. Cancel has the first focus, so Return alone never confirms what `danger` marks. */
-export function Question({ say, title, confirm, danger = false, disabled = false, onConfirm, onClose, children }: {
-  say: Say, title: string, confirm?: string, danger?: boolean, disabled?: boolean, onConfirm?: () => void, onClose: () => void, children?: ReactNode
+/**
+ * A question. Cancel has the first focus, so Return alone never confirms what `danger` marks.
+ * `about` is read out with it. Without `confirm` there is nothing to decide.
+ */
+export function Question({ say, title, about, confirm, danger = false, waits = false, onConfirm, onClose, children }: {
+  say: Say, title: string, about?: ReactNode, confirm?: string, danger?: boolean, waits?: boolean, onConfirm?: () => void, onClose: () => void, children?: ReactNode
 }) {
+  const id = useId()
+  const described = about === undefined || about === false ? undefined : id
+  const done = useRef<HTMLButtonElement>(null)
+  // Cancel had the focus as long as nobody knew that there is nothing to decide.
+  useEffect(() => { if (confirm === undefined && document.activeElement === document.body) done.current?.focus() }, [confirm])
   return (
     <Modal open title={title} closeLabel={say('close')} backdropBlur={false} className="ksq-dialog" onClose={onClose} onKeyDownCapture={once}
       footer={confirm === undefined
-        ? <Button variant="primary" data-modal-autofocus onClick={onClose}>{say('done')}</Button>
+        ? <Button ref={done} variant="primary" data-modal-autofocus aria-describedby={described} onClick={onClose}>{say('done')}</Button>
         : (
             <>
-              <Button variant="outline" data-modal-autofocus={danger || undefined} onClick={onClose}>{say('cancel')}</Button>
-              <Button variant="primary" className={danger ? 'ksq-danger' : ''} disabled={disabled} onClick={onConfirm}>{confirm}</Button>
+              <Button variant="outline" data-modal-autofocus={danger || undefined} aria-describedby={described} onClick={onClose}>{say('cancel')}</Button>
+              <Act variant="primary" className={danger ? 'ksq-danger' : ''} waits={waits} onClick={onConfirm}>{confirm}</Act>
             </>
           )}>
-      <div className="ksq-dialog-body">{children}</div>
+      <div className="ksq-dialog-body">
+        {described !== undefined && <div id={id} className="ksq-dialog-body">{about}</div>}
+        {children}
+      </div>
     </Modal>
   )
+}
+
+/** Something can be typed there, so its keys mean something else. */
+const FIELD = 'input:not([type=checkbox]), textarea, select, [contenteditable]'
+
+/** For keys that work wherever the focus is. `pressed` tells whether it took one. Without it, nobody listens. */
+export function useKeys(pressed: ((event: globalThis.KeyboardEvent) => boolean) | null): void {
+  const latest = useRef(pressed)
+  useEffect(() => { latest.current = pressed })
+  const on = pressed !== null
+  useEffect(() => {
+    if (!on) return undefined
+    const listen = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.target instanceof Element && event.target.closest(FIELD) !== null) return
+      if (latest.current?.(event) === true) event.preventDefault()
+    }
+    document.addEventListener('keydown', listen)
+    return () => { document.removeEventListener('keydown', listen) }
+  }, [on])
 }
 
 /** Draws again after a while, so that "5 minutes ago" stays true. */
@@ -162,12 +239,14 @@ export function useNow(everyMs = 30_000): number {
   return now
 }
 
-/** Whether the element is still there after something took a while. */
-export function useAlive(): () => boolean {
-  const alive = useRef(true)
+/** Asks for something when it appears. Nothing while the answer is on its way. */
+export function useAnswer<T>(ask: () => Promise<T>): T | null {
+  const [answer, setAnswer] = useState<{ value: T } | null>(null)
+  const first = useRef(ask)
   useEffect(() => {
-    alive.current = true
-    return () => { alive.current = false }
+    let here = true
+    void first.current().then((value) => { if (here) setAnswer({ value }) })
+    return () => { here = false }
   }, [])
-  return () => alive.current
+  return answer === null ? null : answer.value
 }

@@ -18,6 +18,8 @@ export function size(bytes: number): string {
   return `${figure} ${unit === 0 && figure === '1' ? 'byte' : units[unit]}`
 }
 
+export const sum = (items: readonly { bytes: number }[]): number => items.reduce((sum, { bytes }) => sum + bytes, 0)
+
 const clock = (at: number): string => new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(at)
 
 function date(at: number, now: number): string {
@@ -41,15 +43,22 @@ export function ago(at: number, now = Date.now()): string {
   return days < 30 ? words.format(-days, 'day') : `on ${date(at, now)}`
 }
 
-/** "today at 9:00 AM", "tomorrow at 9:00 AM", "on Nov 3 at 9:00 AM". */
-export function moment(at: number, now = Date.now()): string {
+/** "today", "tomorrow", "on Nov 3". */
+export function day(at: number, now = Date.now()): string {
   const days = daysApart(now, at)
-  const day = Math.abs(days) <= 1 ? new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(days, 'day') : `on ${date(at, now)}`
-  return `${day} at ${clock(at)}`
+  return Math.abs(days) <= 1 ? new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(days, 'day') : `on ${date(at, now)}`
 }
+
+/** "today at 9:00 AM", "tomorrow at 9:00 AM", "on Nov 3 at 9:00 AM". */
+export const moment = (at: number, now = Date.now()): string => `${day(at, now)} at ${clock(at)}`
 
 /** "a", "a and b", "a, b and c". */
 export const listed = (parts: readonly string[]): string => new Intl.ListFormat('en-GB', { type: 'conjunction' }).format(parts)
+
+/** One after the other. A single one stays as it is, also without a period. */
+export const sentences = (...parts: readonly (string | false | null | undefined)[]): string =>
+  parts.filter(part => typeof part === 'string' && part !== '')
+    .map((part, index, all) => index < all.length - 1 && !/[.?!…]$/.test(part as string) ? `${part}.` : part).join(' ')
 
 /** With `~` for the home folder. */
 export const short = (path: string, home: string): string =>
@@ -57,6 +66,13 @@ export const short = (path: string, home: string): string =>
 
 /** The folder that something is in. */
 export const parent = (path: string): string => path.slice(0, path.lastIndexOf('/')) || '/'
+
+/** The last part of a path, also of one that ends in a slash. */
+export const last = (path: string): string => path.replace(/\/+$/, '').split('/').at(-1) ?? ''
+
+/** To paste into Terminal. */
+export const command = (...parts: readonly string[]): string =>
+  parts.map(part => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll('\'', '\'\\\'\'')}'`).join(' ')
 
 /** Says things that fit the computer DSH runs on. */
 export interface Say {
@@ -69,6 +85,8 @@ export interface Say {
   names: (names: readonly string[], total?: number, most?: number) => string
 }
 
+export const figure = (count: number): string => new Intl.NumberFormat('en').format(count)
+
 export function sayFor(t: Translate, mac: boolean): Say {
   const kind = mac ? 'mac' : 'pc'
   const place = { here: t(`here.${kind}`), Here: t(`Here.${kind}`), finder: t(`finder.${kind}`) }
@@ -76,11 +94,11 @@ export function sayFor(t: Translate, mac: boolean): Say {
   return Object.assign(say, {
     here: (start: Local, params?: Record<string, string | number>) => say(`${start}.${kind}`, params),
     count: (start: Counted, count: number, params?: Record<string, string | number>) =>
-      say(`${start}.${count === 1 ? 'one' : 'other'}`, { count: new Intl.NumberFormat('en').format(count), ...params }),
+      say(`${start}.${count === 1 ? 'one' : 'other'}`, { count: figure(count), ...params }),
     names: (names: readonly string[], total = names.length, most = 3) => {
       const shown = names.slice(0, total > most ? most - 1 : most)
       const more = total - shown.length
-      return more > 0 && shown.length > 0 ? say('and', { names: shown.join(', '), count: more }) : shown.join(', ')
+      return more > 0 && shown.length > 0 ? say('and', { names: shown.join(', '), count: figure(more) }) : shown.join(', ')
     },
   })
 }

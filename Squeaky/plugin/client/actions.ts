@@ -1,6 +1,5 @@
 /** What the page starts, and what it says when that is over. It goes on when the page closes. */
-import type { Say } from './format.ts'
-import { size } from './format.ts'
+import { sentences, size, type Say } from './format.ts'
 import { wrong } from './says.ts'
 import type { Squeaky } from './state.ts'
 import type { Methods, Project, Removed } from './types.ts'
@@ -8,37 +7,58 @@ import type { Methods, Project, Removed } from './types.ts'
 /** Threads that DSH shows may be gone. */
 export type Gone = () => void
 
-export async function remove(squeaky: Squeaky, say: Say, projects: readonly Project[]): Promise<void> {
+export async function remove(squeaky: Squeaky, say: Say, projects: readonly Pick<Project, 'id' | 'title' | 'report'>[]): Promise<void> {
   const answer = await squeaky.act('remove', { items: projects.map(({ id, report }) => ({ id, seen: report?.seen ?? '' })) })
   if (!answer.ok) return squeaky.tell({ text: wrong(say, answer.error), good: false })
-  const { done, failed } = answer.value
+  const { done, failed, kept } = answer.value
   const [first] = failed
-  if (first !== undefined) return squeaky.tell({ text: say.count('notRemoved', failed.length, { name: first.title, why: wrong(say, first) }), good: false })
+  const nameOf = (id: string) => projects.find(project => project.id === id)?.title ?? ''
   squeaky.tell({
-    text: say.count('removed', done.length, { name: projects[0]?.title ?? '' }),
-    good: true,
-    undo: () => { void restore(squeaky, say, done.map((id, index) => ({ id, title: projects[index]?.title ?? '' }))) },
+    text: sentences(
+      done.length > 0 && say.count('removed', done.length, { name: done[0]?.title ?? '' }),
+      first !== undefined && say.count('notRemoved', failed.length, { name: first.title || nameOf(first.id), why: wrong(say, first) }),
+      kept.some(({ code }) => code === 'busy') && say('xcodeStays')),
+    good: failed.length === 0,
+    ...done.length > 0 && { undo: () => { void restore(squeaky, say, done) } },
   })
 }
 
 export async function restore(squeaky: Squeaky, say: Say, entries: readonly Pick<Removed, 'id' | 'title'>[]): Promise<void> {
   const answer = await squeaky.act('restore', { ids: entries.map(({ id }) => id) })
   if (!answer.ok) return squeaky.tell({ text: say.count('notRestored', entries.length, { name: entries[0]?.title ?? '', why: wrong(say, answer.error) }), good: false })
-  const { failed } = answer.value
+  const { done, failed } = answer.value
   const [first] = failed
-  if (first !== undefined) squeaky.tell({ text: say.count('notRestored', failed.length, { name: first.title, why: wrong(say, first) }), good: false })
-  else squeaky.tell({ text: say.count('restored', entries.length, { name: entries[0]?.title ?? '' }), good: true })
+  squeaky.tell({
+    text: sentences(
+      done.length > 0 && say.count('restored', done.length, { name: done[0]?.title ?? '' }),
+      first !== undefined && say.count('notRestored', failed.length, { name: first.title, why: wrong(say, first) })),
+    good: failed.length === 0,
+  })
 }
 
-/** Caches, or files that somebody only tried something out with. */
-export async function tidy(squeaky: Squeaky, say: Say, { id, title }: Pick<Project, 'id' | 'title'>, method: 'clear' | 'discard', names: string[] = []): Promise<void> {
-  const answer = method === 'clear' ? await squeaky.act('clear', { id }) : await squeaky.act('discard', { id, names })
+/** Throwaway files of one project go to the Trash. */
+export async function discard(squeaky: Squeaky, say: Say, { id, title }: Pick<Project, 'id' | 'title'>, names: string[]): Promise<void> {
+  const answer = await squeaky.act('discard', { id, names })
   if (!answer.ok) return squeaky.tell({ text: wrong(say, answer.error), good: false })
-  const { bytes, gone, kept } = answer.value
-  const [first] = kept
-  if (first !== undefined) squeaky.tell({ text: `${first.path}: ${wrong(say, first)}`, good: false })
-  else if (gone.length === 0) squeaky.tell({ text: say('cachesNone', { name: title }), good: true })
-  else squeaky.tell({ text: method === 'clear' ? say('cachesCleared', { name: title, size: size(bytes) }) : say.count('discarded', gone.length, { name: title }), good: true })
+  const { gone, kept: [first] } = answer.value
+  squeaky.tell({
+    text: sentences(gone.length > 0 && say.count('discarded', gone.length, { name: title }), first !== undefined && `${first.path}: ${wrong(say, first)}`),
+    good: first === undefined,
+  })
+}
+
+export async function clearCaches(squeaky: Squeaky, say: Say, ids: string[]): Promise<void> {
+  const answer = await squeaky.act('caches.clear', { ids })
+  if (!answer.ok) return squeaky.tell({ text: wrong(say, answer.error), good: false })
+  const { done, failed, freed, kept: [stuck] } = answer.value
+  const [first] = failed
+  squeaky.tell({
+    text: sentences(
+      freed > 0 ? say.count('cachesCleared', done.length, { name: done[0]?.title ?? '', size: size(freed) }) : first === undefined && stuck === undefined && say('cachesNone'),
+      first !== undefined && say.count('cachesKept', failed.length, { name: first.title, why: wrong(say, first) }),
+      stuck !== undefined && `${stuck.path}: ${wrong(say, stuck)}`),
+    good: first === undefined && stuck === undefined,
+  })
 }
 
 /** Something whose success can be seen elsewhere. */
@@ -58,6 +78,9 @@ export async function cleanUp(squeaky: Squeaky, say: Say, ticket: string, gone: 
   const answer = await squeaky.act('cleanup.use', { ticket })
   gone()
   if (!answer.ok) return squeaky.tell({ text: wrong(say, answer.error), good: false })
-  const { bytes } = answer.value
-  squeaky.tell({ text: bytes === 0 ? say('cleaned') : say('cleanedBytes', { size: size(bytes) }), good: true })
+  const { bytes, failed } = answer.value
+  squeaky.tell({
+    text: sentences(bytes === 0 ? say('cleaned') : say('cleanedBytes', { size: size(bytes) }), failed.length > 0 && `${say.count('did.failed', failed.length)}.`),
+    good: failed.length === 0,
+  })
 }

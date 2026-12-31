@@ -342,6 +342,16 @@ test('one thing that fails does not stop the rest', async (t) => {
   assert.deepEqual([dsh.titles.toSorted(), cleanup.running, dsh.warnings.length], [['a', 'b', 'c', 'd'], false, 2])
 })
 
+test('caches that stay are told, also those that are not in the project', async (t) => {
+  const { engine, cleanup } = setup(t, { ages: { 'a-1': 42 }, used: { c: 40 }, reports: { c: { caches: [cache(5_000_000)] } } })
+  const { remove } = engine.answers
+  engine.answers.remove = params => ({ ...remove(params), kept: [{ path: '/built/a-xyz', code: 'busy', message: 'Xcode' }] })
+  engine.answers.clear = { bytes: 7, gone: ['dist'], kept: [{ path: 'node_modules', code: 'busy', message: 'node' }, { path: 'target', code: 'busy', message: 'cargo' }] }
+  const last = await cleanup.use((await cleanup.preview()).ticket)
+  assert.deepEqual([titles(last.projects), last.caches.map(({ title, bytes }) => [title, bytes])], [['a'], [['c', 7]]])
+  assert.deepEqual(last.failed, [{ title: '/built/a-xyz', code: 'busy', message: 'Xcode' }, { title: 'c', code: 'busy', message: 'node' }])
+})
+
 test('a thread that is in use, or not archived on the disk, is not deleted', async (t) => {
   const { dsh, cleanup } = setup(t, { ages: { 'a-1': 40, 'b-1': 40 }, settings: { projectsAfter: 0 } })
   dsh.active.add('a-1')

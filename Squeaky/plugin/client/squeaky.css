@@ -1,10 +1,12 @@
 /* The sizes are those of DSH's own Settings pages. DSH sets no box sizes and no margins to zero for a plugin. */
 .ksq-page { display: flex; flex-direction: column; gap: 24px; width: 100%; max-width: 720px; min-width: 0; color: var(--dsw-alias-label-primary); }
-.ksq-page h2, .ksq-page h3, .ksq-page p, .ksq-page ul, .ksq-page dl, .ksq-page dd, .ksq-dialog p, .ksq-dialog ul { margin: 0; padding: 0; }
-.ksq-page ul, .ksq-dialog ul { list-style: none; }
+.ksq-page :is(h2, h3, p, ul, dl, dd), .ksq-dialog :is(p, ul) { margin: 0; padding: 0; }
+.ksq-page ul, .ksq-dialog ul { list-style: none; outline: none; }
+/* These keep the focus while they wait, so they are not really disabled. */
+.ksq-page button[aria-disabled='true'], .ksq-dialog button[aria-disabled='true'] { opacity: .4; pointer-events: none; }
 .ksq-head { display: flex; flex-direction: column; gap: 6px; }
 .ksq-head h2 { font-size: 16px; line-height: 24px; font-weight: 500; }
-.ksq-head p { font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
+.ksq-head p { font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); }
 .ksq-panel { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
 .ksq-panel:focus { outline: none; }
 
@@ -27,9 +29,12 @@
 .ksq-select { box-sizing: border-box; display: inline-flex; flex: none; align-items: center; gap: 12px; height: 36px; padding: 0 14px; border: none; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); font: inherit; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); cursor: pointer; }
 .ksq-select svg { width: 12px; height: 12px; }
 .ksq-select:disabled { opacity: .4; cursor: not-allowed; }
-.ksq-link { flex: none; padding: 0; border: none; background: none; font: inherit; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.ksq-link { flex: none; padding: 4px 0; border: none; background: none; font: inherit; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
 .ksq-select:focus-visible, .ksq-link:focus-visible, .ksq-input:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; border-radius: var(--dsw-radius-xs); }
 .ksq-select:focus-visible { border-radius: var(--dsw-radius-md); }
+
+/* In a line of text it must not make that line higher. */
+.ksq-hint .ksq-link, .ksq-lost .ksq-link { margin: -4px 0; text-decoration: underline; text-underline-offset: 2px; }
 
 /* In the space below the text, so that nothing moves when a check begins or ends. */
 .ksq-row:has(> .ksq-row-text > .ksq-progress) { position: relative; }
@@ -37,38 +42,49 @@
 .ksq-progress > span { display: block; height: 100%; border-radius: inherit; corner-shape: round; background: var(--dsw-alias-state-business-primary); transition: inline-size var(--ds-transition-duration, .2s) ease-out; }
 
 /* Projects. Names start where the text of a checkbox does: 16px box, 8px gap. */
-.ksq-item { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; column-gap: 4px; padding: 12px 0 14px; }
+.ksq-item { --ksq-button: 28px; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--ksq-button) var(--ksq-button); align-items: start; column-gap: 4px; padding: 12px 0 14px; }
 .ksq-item + .ksq-item::before { content: ''; position: absolute; inset-block-start: 0; inset-inline: 24px 0; border-block-start: .5px solid var(--dsw-alias-border-l2); }
-.ksq-item[aria-busy] { opacity: .6; }
+.ksq-item[aria-busy] > .ksq-item-main { opacity: .6; }
 .ksq-item-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding-inline-end: 12px; }
 .ksq-item-main > label, .ksq-name { min-width: 0; font-size: 14px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; }
-.ksq-name { display: flex; align-items: center; gap: 8px; }
-.ksq-name > svg, .ksq-name > :not(span:last-child) { flex: none; }
+.ksq-item-main > label, .ksq-name { display: flex; align-items: flex-start; gap: 8px; }
+.ksq-item-main > label { align-self: flex-start; }
+.ksq-item-main > label > :first-child, .ksq-name > :not(span:last-child) { flex: none; margin-top: 2px; }
 .ksq-item > .ksq-item-main > :not(label, .ksq-name) { margin-inline-start: 24px; }
+.ksq-name > svg { color: var(--dsw-alias-label-tertiary); }
 .ksq-item[data-group='notBackedUp'] .ksq-name > svg { color: var(--dsw-alias-state-warn-primary); }
-.ksq-item[data-group='unknown'] .ksq-name > svg, .ksq-item[data-group='nothing'] .ksq-name > svg, .ksq-item[data-group='waiting'] .ksq-name > svg { color: var(--dsw-alias-label-tertiary); }
 .ksq-item[data-group='backedUp'] .ksq-name > svg { color: var(--dsw-alias-state-success-primary); }
+.ksq-item[data-stays] .ksq-name > svg { color: var(--dsw-alias-label-secondary); }
+.ksq-item[data-plain] { grid-template-columns: minmax(0, 1fr) auto var(--ksq-button); }
 .ksq-item[data-plain] > .ksq-item-main > :not(label, .ksq-name) { margin-inline-start: 0; }
 .ksq-item[data-plain]::before { inset-inline-start: 0; }
-.ksq-where { display: flex; align-items: baseline; gap: 12px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.ksq-where { display: flex; align-items: baseline; gap: 0 12px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
 .ksq-where > :first-child { min-width: 0; }
 .ksq-where [data-path-label] * { color: inherit; }
 .ksq-where > :last-child:not(:first-child) { flex: none; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-.ksq-said { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.ksq-said, .ksq-warning { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.ksq-warning { display: flex; align-items: flex-start; gap: 6px; color: var(--dsw-alias-label-primary); }
+.ksq-warning > svg { flex: none; margin-top: 3px; color: var(--dsw-alias-state-warn-primary); }
 /* DSH's own padding for a small button would win over a single class. */
-button.ksq-icon { width: 28px; margin-top: -4px; padding: 0; color: var(--dsw-alias-label-secondary); }
+button.ksq-icon { width: var(--ksq-button); padding: 0; color: var(--dsw-alias-label-secondary); }
+button:is(.ksq-icon, .ksq-back) { margin-top: -4px; }
+button.ksq-arrow, button.ksq-back { grid-column: 2; }
+button.ksq-more { grid-column: 3; }
 button.ksq-icon svg { transition: rotate var(--ds-transition-duration, .2s) var(--ds-ease-in-out, ease-in-out); }
-button.ksq-icon[aria-controls][aria-expanded='true'] svg { rotate: 180deg; }
-button.ksq-icon[aria-haspopup][aria-expanded='true'] { background: var(--dsw-alias-interactive-bg-hover); }
+button.ksq-arrow[aria-expanded='true'] svg { rotate: 180deg; }
+button.ksq-more[aria-expanded='true'] { background: var(--dsw-alias-interactive-bg-hover); }
 
 .ksq-details { grid-column: 1 / -1; display: flex; flex-direction: column; margin-top: 12px !important; margin-inline-start: 24px !important; padding: 4px 12px !important; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); font-size: 12px; line-height: 18px; }
-.ksq-fact { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 8px 0; }
+.ksq-fact { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; padding: 8px 0; }
 .ksq-fact + .ksq-fact { border-top: .5px solid var(--dsw-alias-border-l2); }
 .ksq-fact dt { color: var(--dsw-alias-label-secondary); }
-.ksq-fact dd { overflow-wrap: anywhere; }
+.ksq-fact dd { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.ksq-fact dd > :first-child { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.ksq-fact dd > button { flex: none; }
 .ksq-fact code { font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 11px; }
 
-.ksq-bar { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: .5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2); font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+/* It comes right after the heading for the keyboard, and stays at the bottom of the window for the eye. */
+.ksq-bar { position: sticky; bottom: 0; z-index: 2; order: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: .5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2); font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
 /* Settings leaves 24px below, where the list would show again. */
 .ksq-bar::after { content: ''; position: absolute; top: 100%; left: 0; right: 0; height: 24px; background: inherit; }
 
@@ -76,25 +92,39 @@ button.ksq-icon[aria-haspopup][aria-expanded='true'] { background: var(--dsw-ali
 .ksq-caution { display: flex; align-items: flex-start; gap: 8px; padding: 12px; border: .5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 40%, transparent); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-state-warn-tertiary); font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); }
 .ksq-caution > svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--dsw-alias-state-warn-primary); }
 .ksq-caution > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.ksq-dialog { width: min(440px, 100%) !important; }
-.ksq-dialog-body { display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
+.ksq-caution button { margin-top: 8px; }
+.ksq-caution > button { flex: none; margin-top: 0; }
+/* What does not fit into the window scrolls between the title and the buttons. */
+.ksq-dialog { width: min(440px, 100%) !important; max-height: 100%; }
+.ksq-dialog > :first-child { min-height: 0; overflow-y: auto; }
+.ksq-dialog > :first-child > :first-child { position: sticky; top: 0; z-index: 1; background: var(--dsw-alias-bg-layer-2); }
+.ksq-dialog > :last-child { flex: none; }
+.ksq-dialog-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
 .ksq-dialog-body strong { font-weight: 500; }
-.ksq-names { max-height: 154px; overflow: auto; padding: 0 12px !important; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); font-size: 13px; line-height: 20px; }
-.ksq-names > li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
-.ksq-names > li > :last-child { flex: none; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+.ksq-dialog-body .ksq-link, .ksq-part > .ksq-link { align-self: flex-start; }
+.ksq-lost { display: flex; flex-direction: column; gap: 4px; margin-top: 4px !important; }
+.ksq-lost span { outline: none; }
+.ksq-names, .ksq-picks { padding: 0 12px !important; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); font-size: 13px; line-height: 20px; }
+.ksq-names > li, .ksq-picks > li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.ksq-names > li > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.ksq-names > li > :last-child { flex: none; max-width: 50%; text-align: end; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* A sentence needs a line of its own. */
+.ksq-names > li[data-long] { flex-direction: column; gap: 0; }
+.ksq-names > li[data-long] > :last-child { max-width: none; text-align: start; font-size: 12px; line-height: 18px; }
+.ksq-picks > li > label { min-width: 0; overflow-wrap: anywhere; }
 .ksq-input { box-sizing: border-box; width: 100%; padding: 8px 12px; border: .5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); background: transparent; font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 13px; line-height: 20px; color: inherit; resize: vertical; }
-.ksq-parts { display: flex; flex-direction: column; gap: 8px; font-size: 13px; line-height: 20px; }
-.ksq-parts > li { display: flex; justify-content: space-between; gap: 16px; }
-.ksq-parts > li > :first-child { min-width: 0; }
-.ksq-parts .ksq-hint { display: block; }
+.ksq-part { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13px; line-height: 20px; }
+.ksq-part > p { display: flex; justify-content: space-between; gap: 16px; }
 .ksq-figure { flex: none; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
-.ksq-last { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px !important; font-size: 13px; line-height: 20px; }
+.ksq-last { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px !important; font-size: 13px; line-height: 20px; }
 button.ksq-danger { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 74%, var(--dsw-alias-label-primary)); color: var(--dsw-alias-label-primary-foreground); }
 
 /* The sidebar */
 .ksq-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; height: 20px; color: var(--dsw-alias-label-tertiary); }
 /* While a thread works or waits for an answer, its files may still change, so the mark waits too. */
 [data-sidebar-list-area] [data-row-key^='session:']:has(> span:first-child > :is([data-state='ongoing'], [data-state='warning'])) .ksq-mark { display: none; }
+/* Headline puts the state of a thread where the mark is. With it, that moves one place on. */
+:root:has([data-kozu-new-session]) [data-sidebar-list-area] [data-row-key^='session:']:has(.ksq-mark) > span:first-child > :not([data-slot]) { right: 30px !important; }
 .ksq-hover { display: flex; align-items: flex-start; gap: 8px; min-width: 0; font-size: 12px; line-height: 16px; color: var(--dsw-alias-hovercard-label-primary); }
 .ksq-hover > svg { flex: none; margin-top: 2px; color: var(--dsw-alias-hovercard-label-tertiary); }
 .ksq-hover[data-safe] > svg { color: var(--dsw-alias-state-success-primary); }
@@ -106,6 +136,14 @@ button.ksq-danger { background: color-mix(in srgb, var(--dsw-alias-state-error-p
   .ksq-link:hover { color: var(--dsw-alias-label-primary); }
   button.ksq-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary)); }
 }
-@media (pointer: coarse) { button.ksq-icon { width: 44px; height: 44px; } }
+@media (pointer: coarse) {
+  .ksq-item { --ksq-button: 44px; }
+  button.ksq-icon { height: 44px; margin-top: -12px; }
+}
 @media (prefers-reduced-motion: reduce) { .ksq-progress > span, button.ksq-icon svg { transition: none; } }
-@media (max-width: 480px) { .ksq-fact { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
+@media (max-width: 480px) {
+  .ksq-fact { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .ksq-where { flex-wrap: wrap; }
+  .ksq-where > :first-child { flex-basis: 100%; }
+  .ksq-where > :last-child:not(:first-child) { margin-inline-start: 0; }
+}

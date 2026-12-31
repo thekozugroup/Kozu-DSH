@@ -10,7 +10,8 @@ declare module '@deepseek-ai/dsh-client-ui-primitives/client' {
     icon?: ReactNode
     ref?: Ref<HTMLButtonElement>
   } & ButtonHTMLAttributes<HTMLButtonElement>>
-  export const Checkbox: ComponentType<{ checked: boolean, onChange: (next: boolean) => void, label: string, disabled?: boolean, className?: string }>
+  /** `modalAutofocus` gives it the first focus in a dialog. */
+  export const Checkbox: ComponentType<{ checked: boolean, onChange: (next: boolean) => void, label: string, disabled?: boolean, className?: string, modalAutofocus?: boolean }>
   export const Switch: ComponentType<{ checked: boolean, onChange: (next: boolean) => void, label: string, disabled?: boolean, describedBy?: string | undefined }>
   export const StateDot: ComponentType<{ state: 'done' | 'warning' | 'ongoing' | 'error' | 'idle', size?: number }>
   /** `data-modal-autofocus` on a control inside gives it the first focus. */
@@ -37,14 +38,18 @@ declare module '@deepseek-ai/dsh-client-ui-primitives/client' {
   /** Cut off at its start when there is no room. */
   export const PathLabel: ComponentType<{ path: string, className?: string }>
   /** Whether a dialog lies above it. */
-  export function isBehindModal(element: HTMLElement): boolean
+  export function isBehindModal(element: HTMLElement | null): boolean
+  /** Whether it worked. */
+  export function writeClipboard(text: string): Promise<boolean>
 
   type Icon = ComponentType<{ size?: number, className?: string }>
   export const IconCheckCircleOutlineRegular: Icon
   export const IconChevronDownOutlineRegular: Icon
+  export const IconCopyOutlineRegular: Icon
   export const IconEllipsisOutlineRegular: Icon
   export const IconFolderCloseRegular: Icon
-  export const IconInfoOutlineRegular: Icon
+  export const IconNewChatOutlineRegular: Icon
+  export const IconPinOutlineRegular: Icon
   export const IconQuestionOutlineRegular: Icon
   export const IconRefreshOutlineRegular: Icon
   export const IconSparkleRegular: Icon

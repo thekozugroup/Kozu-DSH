@@ -290,21 +290,25 @@ export class Cleanup {
       const shown = /** @type {Tidied['projects'][number]} */ (plan.shown.projects[index])
       if (!goesOn()) break
       if (!await projects.rests(item.id)) continue
-      const { bytes, freed, failed: [failure] } = await removal.remove([item])
+      const { bytes, freed, failed: [failure], kept } = await removal.remove([item])
       if (failure !== undefined) done.waiting = [...done.waiting, { title: shown.title, path: shown.path, why: 'failed', problem: { code: failure.code, message: failure.message } }]
       else {
         done.projects.push({ ...shown, bytes })
         done.bytes += freed
+        // Its caches can be somewhere else, and in use.
+        done.failed.push(...kept.map(({ path, code, message }) => ({ title: path, code, message })))
       }
     }
     const { gone, later, failed } = await this.#deleteThreads(plan.threads, goesOn)
-    Object.assign(done, { threads: gone, failed })
+    done.threads = gone
+    done.failed.push(...failed)
     for (const [index, id] of plan.caches.entries()) {
       const shown = /** @type {Tidied['caches'][number]} */ (plan.shown.caches[index])
       if (!goesOn()) break
       try {
-        const { bytes } = await removal.tidy(id, 'clear')
+        const { bytes, kept: [stuck] } = await removal.tidy(id, 'clear')
         if (bytes > 0) done.caches.push({ ...shown, bytes })
+        if (stuck !== undefined) done.failed.push({ title: shown.title, code: stuck.code, message: stuck.message })
       } catch (error) {
         done.failed.push({ title: shown.title, ...reason(error) })
       }

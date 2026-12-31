@@ -89,7 +89,8 @@ export class Squeaky {
     do {
       const looking = this.#looking
       this.#again = this.#looking = false
-      const answer = await settle(() => this.#call('view', { seen: this.#state.view?.revision, looking }))
+      // Some answers cost more, and only the page shows them.
+      const answer = await settle(() => this.#call('view', { seen: this.#state.view?.revision, looking, open: this.#pages > 0 }))
       if (!answer.ok) this.#set({ problem: answer.error })
       else this.#set({ problem: null, ...'projects' in answer.value && { view: answer.value } })
     } while (this.#again)

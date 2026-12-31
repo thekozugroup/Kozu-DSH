@@ -1,13 +1,13 @@
 /** Temporary files of threads, and what goes at regular times. */
-import { useRef, useState } from 'react'
-import { Button, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { cleanUp, clearTemporary, type Gone } from './actions.ts'
-import { ago, moment, size } from './format.ts'
+import { useEffect, useState } from 'react'
+import { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { cleanUp, clearCaches, clearTemporary, type Gone } from './actions.ts'
+import { partsOf, type Part } from './facts.ts'
+import { ago, day, moment, size, sum, type Say } from './format.ts'
 import type { Key } from './locales.ts'
-import { Caution, Group, Question, Row, SelectRow, SwitchRow, useAlive, useNow, type Shared } from './parts.tsx'
-import { wrong } from './says.ts'
-import type { Problem } from './state.ts'
-import type { CleanupState, Often, Preview, Settings, Tidied, View } from './types.ts'
+import { Act, Caution, Few, Going, Group, Question, Row, SelectRow, SwitchRow, useAnswer, useNow, type Shared } from './parts.tsx'
+import { waitsFor, wrong } from './says.ts'
+import type { CleanupState, Often, Settings, Tidied, View } from './types.ts'
 
 const OFTEN = ['off', 'daily', 'weekly', 'monthly'] as const satisfies readonly Often[]
 const AGES = [0, 7, 14, 30, 90] as const
@@ -17,10 +17,10 @@ const LIMITS = [
   { field: 'cachesAfter', title: 'cachesAfter', hint: 'cachesAfterHint' },
 ] as const satisfies readonly { field: keyof Settings, title: Key, hint: Key }[]
 
-export function Cleanup({ say, squeaky, settings, writable, change, view, gone }: Shared & { view: View, gone: Gone }) {
+export function Cleanup({ view, gone, ...shared }: Shared & { view: View, gone: Gone }) {
+  const { say, settings, writable, change } = shared
   const now = useNow()
-  const [asking, setAsking] = useState(false)
-  const { temporary, cleanup } = view
+  const { temporary: { moved }, cleanup } = view
   const age = (days: number) => AGES.some(age => age === days) ? say(`after${days as typeof AGES[number]}`) : say('afterDays', { count: days })
   return (
     <>
@@ -28,9 +28,7 @@ export function Cleanup({ say, squeaky, settings, writable, change, view, gone }
         <div className="ksq-card">
           <SwitchRow say={say} title={say('own')} hint={say('ownHint')} checked={settings.scratch} disabled={!writable} save={next => change('scratch', next)} />
           <SwitchRow say={say} title={say('scripts')} hint={say('scriptsHint')} checked={settings.scripts} disabled={!writable} save={next => change('scripts', next)} />
-          <Row title={say('inUse')} hint={temporary.threads === 0 ? say('inUseNone') : say.count('inUse', temporary.threads, { size: size(temporary.bytes) })}>
-            <Button variant="outline" size="sm" disabled={temporary.threads === 0} onClick={() => { void clearTemporary(squeaky, say) }}>{say('clear')}</Button>
-          </Row>
+          {moved !== null && <Row title={say('moved')} hint={say('movedLine', { names: say.names(moved.names, moved.names.length, 4), time: ago(moved.at, now) })} />}
         </div>
       </Group>
       <Group title={say('regular')}>
@@ -43,93 +41,132 @@ export function Cleanup({ say, squeaky, settings, writable, change, view, gone }
               options={[...new Set([...AGES, settings[field]])].map(days => ({ id: String(days), label: age(days) }))}
               save={next => change(field, Number(next))} />
           ))}
-          <Row title={say('nowTitle')} hint={say('nowHint')}>
-            <Button variant="outline" size="sm" disabled={cleanup.running} onClick={() => { setAsking(true) }}>{say('now')}</Button>
-          </Row>
-          {cleanup.running && <div className="ksq-row"><p className="ksq-hint ksq-going" role="status"><StateDot state="ongoing" />{say('cleaning')}</p></div>}
         </div>
       </Group>
+      <Now {...shared} view={view} gone={gone} />
       {cleanup.last !== null && <Last say={say} last={cleanup.last} now={now} />}
-      {asking && <Now say={say} squeaky={squeaky} gone={gone} onClose={() => { setAsking(false) }} />}
     </>
   )
 }
 
-/** The parts of a cleanup that there was something to do for. */
-function parts(say: Shared['say'], start: 'goes' | 'did', { threads, projects, caches, leftovers }: Tidied): { text: string, bytes: number, names: string[] }[] {
-  const sum = (items: Tidied['projects']) => items.reduce((sum, { bytes }) => sum + bytes, 0)
-  return [
-    ...threads > 0 ? [{ text: say.count(`${start}.threads`, threads), bytes: 0, names: [] }] : [],
-    ...projects.length > 0 ? [{ text: say.count(`${start}.projects`, projects.length), bytes: sum(projects), names: projects.map(({ title }) => title) }] : [],
-    ...caches.length > 0 ? [{ text: say.count(`${start}.caches`, caches.length), bytes: sum(caches), names: caches.map(({ title }) => title) }] : [],
-    ...leftovers.count > 0 ? [{ text: say(`${start}.leftovers`), bytes: leftovers.bytes, names: [] }] : [],
-  ]
-}
-
-function Parts({ say, items }: Pick<Shared, 'say'> & { items: ReturnType<typeof parts> }) {
+/** What can go without waiting for its time. */
+function Now({ say, squeaky, view: { temporary: { held }, projects, cleanup }, gone }: Shared & { view: View, gone: Gone }) {
+  const [asking, setAsking] = useState<'caches' | 'old' | null>(null)
+  const close = () => { setAsking(null) }
+  const caches = projects.flatMap(({ report }) => report === null || report.cacheBytes === 0 ? [] : [{ bytes: report.cacheBytes }])
+  const none = held !== null && held.threads === 0
   return (
-    <ul className="ksq-parts">
-      {items.map(({ text, bytes, names }) => (
-        <li key={text}>
-          <span>{text}{names.length > 0 && <span className="ksq-hint">{say.names(names, names.length, 6)}</span>}</span>
-          {bytes > 0 && <span className="ksq-figure">{size(bytes)}</span>}
-        </li>
-      ))}
-    </ul>
+    <Group title={say('nowTitle')}>
+      <div className="ksq-card">
+        <Row title={say('temporaryNow')} hint={held === null ? say('measuring') : none ? say('temporaryNone') : say.count('temporaryNow', held.threads, { size: size(held.bytes) })}>
+          <Act variant="outline" size="sm" waits={held === null || none} aria-label={say('clearTemporary')} onClick={() => { void clearTemporary(squeaky, say) }}>{say('clear')}</Act>
+        </Row>
+        <Row title={say('cachesNow')} hint={caches.length === 0 ? say('cachesNowHint') : say.count('cachesNow', caches.length, { size: size(sum(caches)) })}>
+          <Act variant="outline" size="sm" aria-label={say('chooseCachesOf')} onClick={() => { setAsking('caches') }}>{say('chooseCaches')}</Act>
+        </Row>
+        <Row title={say('oldNow')} hint={cleanup.running ? <Going>{say('cleaning')}</Going> : say('oldNowHint')}>
+          <Act variant="outline" size="sm" waits={cleanup.running} onClick={() => { setAsking('old') }}>{say('now')}</Act>
+        </Row>
+      </div>
+      {asking === 'caches' && <Caches say={say} squeaky={squeaky} onClose={close} />}
+      {asking === 'old' && <Old say={say} squeaky={squeaky} gone={gone} onClose={close} />}
+    </Group>
   )
 }
 
-function Waiting({ say, waiting }: Pick<Shared, 'say'> & Pick<Tidied, 'waiting'>) {
+function Parts({ say, items }: { say: Say, items: readonly Part[] }) {
+  return items.map(({ text, bytes, items }) => (
+    <div key={text} className="ksq-part">
+      <p><span>{text}</span>{bytes > 0 && <span className="ksq-figure">{size(bytes)}</span>}</p>
+      {items.length > 0 && (
+        <Few say={say} className="ksq-names" items={items.map((item, index) => ({ ...item, index }))}>
+          {({ title, beside, index }) => <li key={index}><span>{title}</span><span>{beside}</span></li>}
+        </Few>
+      )}
+    </div>
+  ))
+}
+
+/** Archived projects that need a look, and why. */
+function Waiting({ say, waiting }: { say: Say } & Pick<Tidied, 'waiting'>) {
   if (waiting.length === 0) return null
   return (
-    <div className="ksq-hint">
+    <div className="ksq-part">
       <p>{say('waits')}</p>
-      <ul>{waiting.map(({ title, path, why }) => <li key={path}>{title}: {say(`why.${why}`)}</li>)}</ul>
+      <Few say={say} className="ksq-names" items={waiting}>{project => <li key={project.path} data-long=""><span>{project.title}</span><span>{waitsFor(say, project)}</span></li>}</Few>
     </div>
   )
 }
 
-function Last({ say, last, now }: Pick<Shared, 'say'> & { last: NonNullable<CleanupState['last']>, now: number }) {
-  const items = parts(say, 'did', last)
+function Last({ say, last, now }: { say: Say, last: NonNullable<CleanupState['last']>, now: number }) {
+  const items = partsOf(say, 'did', last)
   return (
     <Group title={say('last')} hint={ago(last.at, now)}>
       <div className="ksq-card ksq-last">
         {items.length === 0 ? <p>{say('lastNothing')}</p> : <Parts say={say} items={items} />}
         {last.later > 0 && <p className="ksq-hint">{say.count('did.later', last.later)}</p>}
-        {last.failed > 0 && <p className="ksq-error">{say.count('did.failed', last.failed)}</p>}
+        {last.failed.length > 0 && (
+          <div className="ksq-part">
+            <p>{say.count('did.failed', last.failed.length)}</p>
+            <Few say={say} className="ksq-names" items={last.failed.map((item, index) => ({ ...item, index }))}>
+              {({ title, index, ...failure }) => <li key={index} data-long=""><span>{title}</span><span>{wrong(say, failure)}</span></li>}
+            </Few>
+          </div>
+        )}
         <Waiting say={say} waiting={last.waiting} />
       </div>
     </Group>
   )
 }
 
-/** Looks for what can go, shows it, and asks. */
-function Now({ say, squeaky, gone, onClose }: Pick<Shared, 'say' | 'squeaky'> & { gone: Gone, onClose: () => void }) {
-  const [preview, setPreview] = useState<Preview | null>(null)
-  const [problem, setProblem] = useState<Problem | null>(null)
-  const alive = useAlive()
-  const asked = useRef(false)
-  if (!asked.current) {
-    asked.current = true
-    void squeaky.act('cleanup.preview', {}).then((answer) => {
-      if (!alive()) return
-      if (answer.ok) setPreview(answer.value)
-      else setProblem(answer.error)
-    })
+/** Looks for what is old enough, shows it, and asks. */
+function Old({ say, squeaky, gone, onClose }: Pick<Shared, 'say' | 'squeaky'> & { gone: Gone, onClose: () => void }) {
+  const answer = useAnswer(() => squeaky.act('cleanup.preview', {}))
+  if (answer === null) return <Question say={say} danger waits title={say('previewTitle')} confirm={say('previewUse')} onClose={onClose}><Going>{say('looksThrough')}</Going></Question>
+  if (!answer.ok) return <Question say={say} title={say('previewFailed')} about={<p>{wrong(say, answer.error)}</p>} onClose={onClose} />
+  const { ticket, first, waiting } = answer.value
+  const items = partsOf(say, 'goes', answer.value)
+  if (items.length === 0) {
+    return (
+      <Question say={say} title={say(waiting.length === 0 ? 'previewNothing' : 'previewStuck')} onClose={onClose}
+        about={waiting.length === 0 && <p>{first === null ? say('previewNothingText') : say('previewFirst', { day: day(first) })}</p>}>
+        <Waiting say={say} waiting={waiting} />
+      </Question>
+    )
   }
-  const items = preview === null ? [] : parts(say, 'goes', preview)
-  const nothing = preview !== null && items.length === 0
   return (
-    <Question say={say} danger title={say(nothing ? 'previewNothing' : 'previewTitle')} onClose={onClose}
-      {...nothing || problem !== null ? {} : { confirm: say('previewUse'), disabled: preview === null, onConfirm: () => {
-        onClose()
-        if (preview !== null) void cleanUp(squeaky, say, preview.ticket, gone)
-      } }}>
-      {problem !== null && <Caution alert>{wrong(say, problem)}</Caution>}
-      {preview === null && problem === null && <p className="ksq-going" role="status"><StateDot state="ongoing" />{say('looksThrough')}</p>}
-      {nothing && <p>{say('previewNothingText')}</p>}
-      {items.length > 0 && <Parts say={say} items={items} />}
-      {preview !== null && <Waiting say={say} waiting={preview.waiting} />}
+    <Question say={say} danger title={say('previewTitle')} confirm={say('previewUse')} onClose={onClose} onConfirm={() => {
+      onClose()
+      void cleanUp(squeaky, say, ticket, gone)
+    }} about={<Parts say={say} items={items} />}>
+      <Waiting say={say} waiting={waiting} />
+    </Question>
+  )
+}
+
+/** Measures the caches of every project, and asks which of them may go. */
+function Caches({ say, squeaky, onClose }: Pick<Shared, 'say' | 'squeaky'> & { onClose: () => void }) {
+  const answer = useAnswer(() => squeaky.act('caches', {}))
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => { if (answer?.ok === true) setPicked(new Set(answer.value.map(({ id }) => id))) }, [answer])
+  if (answer === null) return <Question say={say} danger waits title={say('cachesTitle')} confirm={say('clear')} onClose={onClose}><Going>{say('measuring')}</Going></Question>
+  if (!answer.ok) return <Question say={say} title={say('previewFailed')} about={<p>{wrong(say, answer.error)}</p>} onClose={onClose} />
+  if (answer.value.length === 0) return <Question say={say} title={say('cachesNothing')} about={<p>{say('cachesNothingText')}</p>} onClose={onClose} />
+  const chosen = answer.value.filter(({ id }) => picked.has(id))
+  return (
+    <Question say={say} danger title={say('cachesTitle')} confirm={say('clear')} waits={chosen.length === 0} onClose={onClose} about={<p>{say('cachesText')}</p>} onConfirm={() => {
+      onClose()
+      void clearCaches(squeaky, say, chosen.map(({ id }) => id))
+    }}>
+      <ul className="ksq-picks" role="list" aria-label={say('cachesList')}>
+        {answer.value.map(({ id, title, bytes }) => (
+          <li key={id}>
+            <Checkbox label={title} checked={picked.has(id)} onChange={(on) => { setPicked(new Set(on ? [...picked, id] : [...picked].filter(other => other !== id))) }} />
+            <span className="ksq-figure">{size(bytes)}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="ksq-hint" role="status">{say('inAll', { size: size(sum(chosen)) })}</p>
     </Question>
   )
 }
