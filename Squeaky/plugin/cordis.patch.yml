@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-squeaky
+      name: '@kozu/dsh-squeaky'

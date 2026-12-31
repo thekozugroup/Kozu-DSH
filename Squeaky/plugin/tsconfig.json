@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": [
+      "ES2025",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "types": [
+      "react",
+      "node"
+    ],
+    "allowJs": true
+  },
+  "include": [
+    "dsh.d.ts",
+    "client",
+    "lib"
+  ],
+  "exclude": [
+    "lib/client.js"
+  ]
+}
