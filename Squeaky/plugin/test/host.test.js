@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
 import { at, read, settle, until, write } from './setup.js'
 import { Dsh, refusal, report } from './fakes.js'
 const { apply, Config } = await import('../lib/index.js')
+const { hash } = await import('../lib/projects.js')
 
 let running
 /** Squeaky in a DSH with the projects `a` and `b`, which have one thread each. */
@@ -35,11 +36,15 @@ function start({ settings = {}, services = {}, before = () => {} } = {}) {
       assert.deepEqual([ok, error?.code, error?.details], [false, code, {}])
     },
     set: (changes) => { Object.assign(chosen, changes); dsh.emit('loader/volatile-update', Object.keys(changes).map(key => [key])) },
+    /** The page is open, and wants to know what is new. */
+    look: () => value('view', { looking: true, open: true }),
     project: async title => (await value('view')).projects.find(project => project.title === title),
     checked: () => dsh.engine.asked('check').map(({ path, quick, answers }) => [path.split('/').at(-1), quick, answers === undefined ? 'ask' : 'known']),
   }
 }
 afterEach(() => running?.dispose())
+/** What a DSH needs in which threads can write files. */
+const TOOLS = { shellEnv: { register() {} }, systemPrompt: { getContextOrder: () => 1, context() {} }, sandboxPolicy: { resolve: () => ({}), registerWritableRoot: () => () => {} } }
 
 test('nothing is removed until somebody turns it on', () => {
   const { scrubMode, scripts, cleanup, scratch } = Object.fromEntries(Object.entries(Config).map(([key, { value }]) => [key, value]))
@@ -62,7 +67,7 @@ test('the page reaches the listed methods and no other, and has to say what it m
   for (const method of ['constructor', '__proto__', 'toString', '', 'scratch.close', 'about']) await refused('invalid', method)
   for (const [method, params] of [
     ['remove', {}], ['remove', { items: 'a' }], ['remove', { items: [null] }], ['remove', { items: [{ id: 'x' }] }],
-    ['restore', {}], ['restore', { ids: [1] }], ['dismiss', {}], ['clear', {}], ['clear', { id: 'x', names: 'y' }], ['discard', { id: 'x' }], ['reveal', {}], ['cleanup.use', {}],
+    ['restore', {}], ['restore', { ids: [1] }], ['dismiss', {}], ['clear', {}], ['clear', { id: 'x', names: 'y' }], ['discard', { id: 'x' }], ['reveal', {}], ['cleanup.use', {}], ['caches.clear', {}],
   ]) await refused('invalid', method, params)
   for (const [method, params] of [['clear', { id: 'x' }], ['discard', { id: 'x', names: [] }], ['reveal', { id: 'x' }], ['reveal.removed', { id: 'x' }]]) await refused('missing', method, params)
   await refused('expired', 'cleanup.use', { ticket: 'x' })
@@ -70,23 +75,46 @@ test('the page reaches the listed methods and no other, and has to say what it m
 })
 
 test('the page gets what it shows, and only the revision when nothing is new', async () => {
-  const { value, dsh, engine, project } = start({ settings: { scrubMode: true } })
-  await until(async () => { assert.equal((await project('a')).report?.state, 'backedUp') })
-  const view = await until(async () => { const view = await value('view'); assert.equal(view.checking, null); return view })
+  const { value, dsh, engine, project, look } = start({ settings: { scrubMode: true } })
+  engine.answers.check = ({ path }) => report(path, { checkedAt: 5, askedAt: 5, caches: Array.from({ length: 30 }, (_, index) => ({ path: `${index}/dist`, folder: true, bytes: 2, ignored: true })) })
+  await look()
+  await until(async () => { assert.ok((await project('a')).report && (await project('b')).report) })
+  const view = await until(async () => { const view = await value('view', { open: true }); assert.equal(view.checking, null); return view })
   const { report: found, ...rest } = view.projects[0]
-  assert.deepEqual(rest, { id: rest.id, title: 'a', path: at('work', 'a'), usedAt: 1000, archivedAt: null, uses: [{ id: 'p-a', title: 'a' }], threads: ['a1'], doing: null, problem: null })
+  assert.deepEqual(rest, { id: rest.id, title: 'a', path: at('work', 'a'), usedAt: 1000, archivedAt: null, uses: [{ id: 'p-a', title: 'a' }], threads: ['a1'], doing: null, working: false, disk: null, problem: null })
   assert.ok(!('answers' in found) && !('measuredAt' in found), 'what only the Host needs stays there')
-  assert.deepEqual([view.git, view.stopped, view.elsewhere, view.temporary, view.removed, view.cleanup], [true, null, 0, { threads: 0, bytes: 0 }, [], { running: false, next: null, last: null }])
+  assert.deepEqual([found.caches.length, found.cacheCount, found.cacheBytes], [20, 30, 60])
+  assert.deepEqual([view.git, view.stopped, view.elsewhere, view.temporary, view.removed, view.cleanup], [true, null, 0, { held: null, moved: null }, [], { running: false, next: null, last: null }])
   assert.deepEqual(await value('view', { seen: view.revision }), { revision: view.revision })
-  engine.answers.about = { version: '0.1.0', git: false }
   await dsh.workspaceRegistry.archiveSession('a1')
   const next = await value('view', { seen: view.revision })
-  assert.deepEqual([next.git, next.projects[0].threads, typeof next.projects[0].archivedAt], [false, [], 'number'])
+  assert.deepEqual([next.projects[0].threads, typeof next.projects[0].archivedAt], [[], 'number'])
+})
+
+test('no page waits long for an engine that is busy or does not run', async () => {
+  const { value, engine } = start({ settings: { scrubMode: true }, services: TOOLS })
+  const { promise, resolve } = Promise.withResolvers()
+  engine.answers.about = async () => { await promise; return { git: false } }
+  engine.answers['scratch.list'] = async () => { await promise; return [{ name: 'x', bytes: 7, files: 2 }] }
+  engine.answers.check = () => promise
+  const began = performance.now()
+  const first = await value('view', { looking: true, open: true })
+  assert.ok(performance.now() - began < 1000)
+  assert.deepEqual([first.git, first.temporary.held, first.projects.length], [true, null, 2])
+  assert.equal(squeakyTest.core.woken, 1, 'one that ended starts again when somebody looks')
+  resolve()
+  await until(async () => {
+    const { git, temporary } = await value('view', { open: true })
+    assert.deepEqual([git, temporary.held], [false, { threads: 1, bytes: 7 }])
+  })
+  const lists = engine.asked('scratch.list').length
+  await value('view')
+  assert.equal(engine.asked('scratch.list').length, lists, 'the sidebar does not need this')
 })
 
 test('projects are only looked at in Scrub mode', async () => {
-  const { value, set, checked } = start()
-  await value('view', { looking: true })
+  const { look, set, checked } = start()
+  await look()
   await settle()
   assert.deepEqual(checked(), [])
   set({ scrubMode: true })
@@ -94,25 +122,48 @@ test('projects are only looked at in Scrub mode', async () => {
 })
 
 test('a project is looked at again a moment after a thread did something in it', async (t) => {
-  const { dsh, engine, project, checked } = start({ settings: { scrubMode: true } })
+  const { dsh, engine, project, look, checked } = start({ settings: { scrubMode: true } })
+  await look()
   await until(async () => { assert.ok((await project('b')).report && (await project('a')).report) })
   engine.calls = []
   t.mock.timers.enable({ apis: ['setTimeout'] })
+  const working = async () => Promise.all(['a', 'b'].map(async title => (await project(title)).working))
   dsh.emit('api-session/status', 'b1', true)
+  assert.deepEqual(await working(), [false, true])
   dsh.emit('api-session/status', 'b1', false)
   t.mock.timers.tick(1000)
   dsh.emit('api-session/status', 'b1', true)
   t.mock.timers.tick(5000)
   await settle()
-  assert.deepEqual(checked(), [], 'it works again')
+  assert.deepEqual([checked(), await working()], [[], [false, true]], 'it works again')
+  const { promise, resolve } = Promise.withResolvers()
+  engine.answers.check = async ({ path }) => { await promise; return report(path) }
   dsh.emit('api-session/status', 'b1', false)
   dsh.emit('api-session/status', 'unknown', false)
   t.mock.timers.tick(1500)
   await until(() => { assert.deepEqual(checked(), [['b', true, 'known']]) })
+  assert.deepEqual(await working(), [false, true], 'nobody knows yet what it did')
+  resolve()
+  await until(async () => { assert.deepEqual(await working(), [false, false]) })
+})
+
+test('a helper that works in another folder counts there, also one that was at it before Squeaky', async () => {
+  const { dsh, project } = start({
+    before: (dsh) => {
+      dsh.thread('helper', at('work', 'a', 'src'), { origin: 'subagent', parentSessionId: 'b1' })
+      dsh.agents.set('helper', { id: 'helper', status: 'running', session: { header: { id: 'helper' } } })
+      dsh.agents.set('b1', { id: 'b1', status: 'idle', session: { header: { id: 'b1' } } })
+    },
+  })
+  assert.deepEqual([(await project('a')).working, (await project('b')).working], [true, false])
+  assert.deepEqual((await project('a')).threads, ['a1'], 'it is no thread of its own')
+  dsh.emit('api-session/status', 'helper', false)
+  await until(async () => { assert.equal((await project('a')).working, false) })
 })
 
 test('a new private name changes what counts, in every project', async () => {
-  const { engine, set, project, checked } = start({ settings: { scrubMode: true } })
+  const { engine, set, project, look, checked } = start({ settings: { scrubMode: true } })
+  await look()
   await until(async () => { assert.ok((await project('b')).report && (await project('a')).report) })
   engine.calls = []
   set({ ownNames: ['customers-*.csv'] })
@@ -131,24 +182,61 @@ test('to check again asks the servers, for one project or all', async () => {
   await until(() => { assert.deepEqual(checked(), [['a', false, 'ask'], ['b', false, 'ask']]) })
 })
 
+test('while something happens to a project, nobody looks at it', async () => {
+  const { engine, value, look, project, checked } = start({ settings: { scrubMode: true } })
+  const { promise, resolve } = Promise.withResolvers()
+  engine.answers.clear = async () => { await promise; return { bytes: 1, gone: [], kept: [] } }
+  const { id } = await project('a')
+  const clearing = value('clear', { id })
+  await until(async () => { assert.equal((await project('a')).doing, 'clearing') })
+  await look()
+  await value('check')
+  await until(() => { assert.deepEqual([...new Set(checked().map(([name]) => name))], ['b']) })
+  assert.deepEqual(await value('caches'), [])
+  resolve()
+  await clearing
+  assert.equal((await project('a')).doing, null)
+})
+
 test('Finder opens on a project, and on one in the Trash that only the person may take out', async () => {
-  const { dsh, engine, value, project } = start()
+  const { dsh, engine, value, look, project } = start()
   mkdirSync(at('trash'))
   engine.answers.remove = ({ path }) => { renameSync(path, at('trash', 'a')); return { trash: at('trash', 'a'), freed: 0, trashed: 1, at: 1, report: report(path) } }
   const { id } = await project('a')
   await value('reveal', { id })
   const { done } = await value('remove', { items: [{ id, seen: 'x' }] })
   engine.answers.restore = () => { throw refusal('refused', 'Operation not permitted') }
-  const { failed } = await value('restore', { ids: done })
+  const { failed } = await value('restore', { ids: done.map(({ id }) => id) })
   assert.deepEqual([failed.map(({ code }) => code), squeakyTest.revealed], [['refused'], [at('work', 'a'), at('trash', 'a')]])
   renameSync(at('trash', 'a'), at('work', 'a'))
-  await value('view', { looking: true })
+  await look()
   await until(() => { assert.deepEqual(dsh.titles, ['a', 'b']) })
 })
 
+test('a project on a disk that is not connected says which one', async () => {
+  const path = '/Volumes/Squeaky nowhere/shop'
+  const { engine, look, project } = start({ settings: { scrubMode: true }, before: (dsh) => { dsh.project('shop', path) } })
+  engine.answers.check = params => report(params.path, params.path === path ? { state: 'missing' } : {})
+  await look()
+  await until(async () => { assert.equal((await project('shop')).disk, 'Squeaky nowhere') })
+  assert.equal((await project('a')).disk, null)
+})
+
+test('caches of all projects are measured on request, and the chosen ones are cleared', async () => {
+  const { dsh, engine, value, project } = start()
+  dsh.project('c', at('work', 'c'))
+  const caches = { a: [1000, 24], b: [5000], c: [] }
+  engine.answers.check = ({ path }) => report(path, { caches: caches[path.split('/').at(-1)].map(bytes => ({ path: 'node_modules', folder: true, bytes, ignored: true })) })
+  assert.deepEqual((await value('caches')).map(({ title, bytes }) => [title, bytes]), [['b', 5000], ['a', 1024]])
+  assert.ok(engine.asked('check').every(({ local }) => local === true))
+  engine.answers.clear = ({ path }) => { if (path === at('work', 'b')) throw refusal('busy', 'Xcode'); return { bytes: 1024, gone: ['node_modules'], kept: ['Xcode'] } }
+  const [a, b] = [(await project('a')).id, (await project('b')).id]
+  const { done, failed, freed, kept } = await value('caches.clear', { ids: [a, b, 'unknown'] })
+  assert.deepEqual([done, failed.map(({ title, code }) => [title, code]), freed, kept], [[{ id: a, title: 'a' }], [['b', 'busy'], ['', 'missing']], 1024, ['Xcode']])
+})
+
 test('throwaway scripts go with their thread, if somebody wants that', async (t) => {
-  const services = { shellEnv: { register() {} }, systemPrompt: { getContextOrder: () => 1, context() {} }, sandboxPolicy: { resolve: () => ({}), registerWritableRoot: () => () => {} } }
-  const { dsh, engine, set } = start({ services })
+  const { dsh, engine, value, set } = start({ services: TOOLS })
   const wrote = async (id, name) => {
     const path = write(at('work', name), '')
     dsh.emit('tools/result', { agent: { session: { header: { id, cwd: join(path, '..') } } }, name: 'write' }, { value: { operation: 'create', path } })
@@ -157,28 +245,114 @@ test('throwaway scripts go with their thread, if somebody wants that', async (t)
   await wrote('a1', 'a/tmp_a.py')
   await wrote('b1', 'b/sub/tmp_b.py')
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const leave = async (id) => {
-    dsh.emit('workspace/session-archived', { sessionId: id })
-    t.mock.timers.tick(600_000)
-    await until(() => { assert.equal(read(at('data', 'squeaky', 'files.json'))[id], undefined) })
-  }
-  await leave('a1')
+  const gone = async (id) => { await until(() => { assert.equal(read(at('data', 'squeaky', 'files.json'))[id], undefined) }) }
+  const { workspaceRegistry: registry } = dsh
+  await registry.archiveSession('a1')
+  t.mock.timers.tick(599_999)
+  await registry.unarchiveSession('a1')
+  t.mock.timers.tick(600_000)
+  await settle()
+  assert.deepEqual(engine.asked('scratch.close'), [], 'somebody brought it back in time')
+  await registry.archiveSession('a1')
+  t.mock.timers.tick(600_000)
+  await gone('a1')
   assert.deepEqual(engine.asked('discard'), [])
   set({ scripts: true })
-  await leave('b1')
+  // One that is deleted has no time to come back.
+  await registry.deleteSession('b1')
+  t.mock.timers.tick(0)
+  await gone('b1')
   assert.deepEqual(engine.asked('discard').map(({ path, names }) => [path, names]), [[at('work', 'b'), ['sub/tmp_b.py']]])
+  const { temporary: { moved } } = await value('view')
+  assert.deepEqual([moved.names, Math.abs(Date.now() - moved.at) < 5000], [['tmp_x.py'], true])
 })
 
-test('it starts when DSH is ready, and ends with it', async () => {
+test('a project that cannot be looked at does not keep the others from losing throwaway files', async () => {
+  const { dsh, engine } = start({ services: TOOLS, settings: { scripts: true } })
+  write(at('data', 'squeaky', 'files.json'), { a1: { at: 1, strays: [], made: [at('work', 'a', 'tmp_a.py'), at('work', 'b', 'tmp_b.py')] } })
+  engine.answers.discard = ({ path, names }) => { if (path === at('work', 'a')) throw refusal('unreadable', 'denied'); return { bytes: 1, gone: names, kept: [] } }
+  await dsh.workspaceRegistry.deleteSession('a1')
+  await until(() => { assert.deepEqual(read(at('data', 'squeaky', 'moved.json')).map(({ name }) => name), ['tmp_b.py']) })
+  assert.equal(dsh.warnings.length, 1)
+})
+
+test('folders of threads that rest can be emptied at once', async () => {
+  const { dsh, engine, value } = start({ services: TOOLS })
+  dsh.open.set('a1', { header: { id: 'a1' } })
+  dsh.open.set('b1', { header: { id: 'b1' } })
+  dsh.active.add('b1')
+  engine.answers['scratch.list'] = ['a1', 'b1'].map(id => ({ name: hash(id, 12), changedAt: 0, bytes: 5, files: 1 }))
+  assert.deepEqual(await value('temporary.clear'), { count: 1, bytes: 10 })
+  assert.deepEqual(engine.asked('scratch.close'), [{ names: [hash('a1', 12)] }])
+})
+
+test('it begins when DSH is ready, has its first look when DSH has time, and ends with it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let ready
-  const { engine } = start({ settings: { scrubMode: true }, services: { appReady: { onReady: (begin) => { ready = begin; return () => {} } } } })
+  const { engine, checked } = start({ settings: { scrubMode: true }, services: { ...TOOLS, appReady: { onReady: (begin) => { ready = begin; return () => {} } } } })
+  t.mock.timers.tick(60_000)
   await settle()
-  assert.deepEqual([squeakyTest.core.started, engine.asked('check')], [true, []])
+  assert.deepEqual([squeakyTest.core.started, engine.calls], [true, []])
   ready()
-  await until(() => { assert.equal(engine.asked('check').length, 2) })
+  t.mock.timers.tick(9999)
+  await settle()
+  assert.deepEqual(engine.calls, [])
+  t.mock.timers.tick(1)
+  await until(() => { assert.deepEqual([checked().length, engine.asked('scratch.list').length], [2, 1]) })
+  engine.calls = []
+  // It ended by itself, and what somebody did meanwhile was not looked at.
+  engine.answers.check = () => { throw refusal('core_unavailable') }
+  const { core } = squeakyTest
+  core.options.back()
+  await settle()
+  assert.deepEqual(checked(), [], 'nothing is old yet')
   await running.dispose()
-  assert.equal(squeakyTest.core.stopped, true)
+  assert.equal(core.stopped, true)
   assert.deepEqual(running.configured, { auto: false }, 'the page is Squeaky\'s own')
+})
+
+test('what the last DSH could not finish is finished at the start, and the regular cleanup goes on', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const path = at('work', 'gone')
+  const { dsh, engine } = start({
+    settings: { cleanup: 'daily', projectsAfter: 0 },
+    before: (dsh) => {
+      dsh.project('gone', path)
+      dsh.thread('gone1', path, { archived: true })
+      dsh.thread('old', at('work', 'a'), { archived: true })
+      write(at('data', 'squeaky', 'archived.json'), { threads: { old: 1000 } })
+      write(at('data', 'squeaky', 'cleanup.json'), { often: 'daily', next: 1, seen: Date.now() })
+      write(at('data', 'squeaky', 'removed.json'), [{ id: 'x', done: false, by: 2 ** 22 + 1, title: 'gone', path, at: Date.now(), uses: [{ id: 'p-gone', title: 'gone', folders: [path], threads: ['gone1'], archived: ['gone1'] }] }])
+    },
+  })
+  engine.answers.outcome = { trash: at('trash', 'gone'), inode: '1', trashed: 5, at: 9, report: report(path) }
+  await until(() => { assert.deepEqual([dsh.titles, read(at('data', 'squeaky', 'removed.json'))[0].trash], [['a', 'b'], at('trash', 'gone')]) })
+  assert.deepEqual(dsh.archived, ['gone1', 'old'])
+  t.mock.timers.tick(60_000)
+  await until(() => { assert.deepEqual(dsh.archived, ['gone1']) })
+  assert.ok(existsSync(at('data', 'squeaky', 'cleanup.json')))
+})
+
+test('whatever is in the files of Squeaky, the page opens and everything can be used', async () => {
+  const contents = ['', '{', 'null', '5', '"text"', '[]', '{}', '[null]', '[5]', '[[]]', '[{}]', '{"a1":null}', '{"a1":{}}', '{"threads":[null],"folders":5}', '{"version":1,"reports":[null,{}]}', '{"last":{},"held":[null],"next":"soon","often":5,"seen":"x"}']
+  const wrong = []
+  for (const name of ['removed', 'reports', 'archived', 'cleanup', 'files', 'moved']) {
+    for (const content of contents) {
+      write(at('data', 'squeaky', `${name}.json`), content)
+      const { dsh, call } = start({ settings: { scrubMode: true, cleanup: 'daily' }, services: TOOLS, before: (dsh) => { dsh.thread('a2', at('work', 'a'), { archived: true }) } })
+      for (const method of ['view', 'temporary.clear', 'cleanup.preview', 'view']) {
+        const { ok, error } = await call(method, { looking: true, open: true })
+        if (!ok) wrong.push(`${name}.json with ${content}: ${method} says ${error.message}`)
+      }
+      const { value: { ticket } = {} } = await call('cleanup.preview')
+      const { ok, error } = await call('cleanup.use', { ticket })
+      if (!ok) wrong.push(`${name}.json with ${content}: cleanup.use says ${error.message}`)
+      wrong.push(...dsh.warnings.map(text => `${name}.json with ${content}: ${text}`))
+      await dsh.dispose()
+      squeakyTest.home += '+'
+    }
+  }
+  assert.deepEqual(wrong, [])
 })
 
 test('a DSH without projects has no Squeaky, and no trouble with it', () => {

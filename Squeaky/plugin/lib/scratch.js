@@ -71,9 +71,9 @@ export class ThreadFolders {
     this.discard = discard
     this.log = log
     this.notes = new Stored(`${folder}/files.json`, value => /** @type {Record<string, Notes>} */ (
-      Object.fromEntries(Object.entries(isRecord(value) ? value : {}).map(([id, notes]) => [id, { at: notes?.at ?? 0, strays: list(notes?.strays), made: list(notes?.made) }]))))
+      Object.fromEntries(Object.entries(isRecord(value) ? value : {}).map(([id, notes]) => [id, { at: notes?.at ?? 0, strays: list(notes?.strays).filter(isRecord), made: list(notes?.made).filter(path => typeof path === 'string') }]))))
     /** What went to the Trash, the latest first. */
-    this.moved = new Stored(`${folder}/moved.json`, value => /** @type {{ at: number, name: string }[]} */ (list(value)))
+    this.moved = new Stored(`${folder}/moved.json`, value => /** @type {{ at: number, name: string }[]} */ (list(value).filter(isRecord)))
     /** What threads have in their folders. */
     this.usage = new Latest(async () => {
       /** @type {{ bytes: number, files: number }[]} */

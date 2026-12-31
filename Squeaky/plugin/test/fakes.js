@@ -149,5 +149,13 @@ export class Dsh {
 
   get titles() { return this.#projects.map(({ title }) => title) }
   get archived() { return [...this.#archived] }
-  dispose() { return Promise.all(this.#disposers.map(dispose => dispose?.())) }
+  dispose() { return Promise.all(this.#disposers.splice(0).map(dispose => dispose?.())) }
+  /** Close it, so that it can be started again with what it has on the disk. */
+  async close() {
+    await this.dispose()
+    this.#listeners.clear()
+    this.open.clear()
+    this.agents.clear()
+    this.active.clear()
+  }
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync } from 'node:fs'
 import { test } from 'node:test'
 import { at, read, settle, until, write } from './setup.js'
 import { Dsh, refusal, report } from './fakes.js'
@@ -145,6 +145,17 @@ test('what somebody took back meanwhile stays', async (t) => {
   const { projects, threads } = await cleanup.use(ticket)
   assert.deepEqual([titles(projects), threads, dsh.titles], [['b'], [], ['d', 'c', 'a']])
   assert.deepEqual(engine.asked('remove').map(({ path }) => path), [work('b')])
+})
+
+test('threads of a project that somebody moved to the Trash meanwhile stay with it', async (t) => {
+  const { dsh, engine, projects, removal, cleanup } = setup(t, { ages: { 'a-1': 41, 'a-open': null, 'b-1': 40, 'b-open': null }, settings: { projectsAfter: 0 } })
+  engine.answers.remove = ({ path }) => { renameSync(path, at('trash')); return { trash: at('trash'), inode: null, freed: 0, trashed: 1, at: NOW, report: report(path) } }
+  const { ticket, threads } = await cleanup.preview()
+  assert.deepEqual(titles(threads), ['a-1', 'b-1'])
+  const { folders } = await projects.known()
+  assert.deepEqual((await removal.remove([{ id: folders.find(({ title }) => title === 'a').id, seen: 'x' }])).failed, [])
+  assert.deepEqual(titles((await cleanup.use(ticket)).threads), ['b-1'])
+  assert.deepEqual(dsh.archived, ['a-1', 'a-open'])
 })
 
 test('a thread that somebody brings back during the cleanup stays', async (t) => {

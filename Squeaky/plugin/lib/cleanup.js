@@ -200,14 +200,18 @@ export class Cleanup {
     return this.#pass(() => this.#run(shown.plan))
   }
 
+  /** Threads that an automation task needs, or a project that can come back from the Trash with them. */
+  async #needed() {
+    return new Set([...await scheduled(this.ctx), ...await this.options.removal.threads()])
+  }
+
   /**
    * Archived threads that are old enough, the oldest first. Those that something else needs are left out.
    * @param {Map<string, import('./projects.js').Thread>} threads - all that DSH has.
    */
   async #oldThreads(threads) {
     const { threadsAfter } = this.options.settings()
-    // A project from the Trash comes back with its threads.
-    const needed = new Set([...await scheduled(this.ctx), ...await this.options.removal.threads()])
+    const needed = await this.#needed()
     const now = Date.now()
     return [...threads.values()]
       .filter(thread => standsAlone(thread) && !needed.has(thread.id) && (due(threadsAfter, thread.archivedAt) ?? Infinity) <= now)
@@ -343,6 +347,8 @@ export class Cleanup {
         continue
       }
       try {
+        // Somebody can have moved its project to the Trash since.
+        if ((await this.#needed()).has(id)) continue
         const end = await deleteThread(this.ctx, projects, id, threads)
         if (end === 'gone') done.gone.push({ title: thread.title, project: titles.get(id) ?? null })
         else if (end === 'later') done.later.push(id)

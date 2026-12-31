@@ -6,7 +6,7 @@ import { Dsh } from './fakes.js'
 const { holds, Projects } = await import('../lib/projects.js')
 
 const DAY = 86_400_000
-const setup = (fill) => {
+const setup = (fill = () => {}) => {
   const dsh = new Dsh()
   fill(dsh)
   const projects = new Projects(dsh.ctx, at('data', 'squeaky'))
@@ -222,6 +222,15 @@ test('an open thread counts where it works now, not where it was when DSH listed
   dsh.services.workingDirectory = { get: session => session.at }
   dsh.emit('api-session/status', 't', false)
   assert.deepEqual(await where(), ['b'])
+})
+
+test('without the file of DSH nothing is archived, and one that cannot be read is a failure', async () => {
+  const { projects } = setup()
+  assert.deepEqual(await projects.archivedOnDisk(), new Set())
+  write(at('storages', 'workspace.json'), '{"global": {')
+  await assert.rejects(projects.archivedOnDisk(), { name: 'SyntaxError' })
+  write(at('storages', 'workspace.json'), { version: 9 })
+  await assert.rejects(projects.archivedOnDisk(), { name: 'TypeError' })
 })
 
 test('a project rests only if it does for another DSH too', async () => {

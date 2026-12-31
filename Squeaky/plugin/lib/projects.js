@@ -232,8 +232,12 @@ export class Projects {
    * @returns {Promise<Set<string>>}
    */
   async archivedOnDisk() {
-    const state = JSON.parse(await readFile(dshHomePath('storages', 'workspace.json'), 'utf8'))
-    return new Set(state.global.archivedSessionIds)
+    const text = await readFile(dshHomePath('storages', 'workspace.json'), 'utf8').catch((error) => {
+      // A DSH that is new has not written it yet. Any other failure has to keep everything here.
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    return new Set(text === undefined ? [] : JSON.parse(text).global.archivedSessionIds)
   }
 
   /** Whether a project is still archived, also for another DSH. @param {string} id */
