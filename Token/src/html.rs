@@ -1,10 +1,14 @@
 //! Web pages: text, links and form fields stay. Scripts, styles, pictures drawn
-//! in the page and attributes for looks go.
+//! in the page, metadata and what is only there for looks go.
 
 use crate::page::{Page, Spelling, Step};
 
 /// Elements that hold nothing to read.
 const HIDDEN: [&str; 5] = ["script", "style", "svg", "noscript", "template"];
+/// Elements without an end that only programs read.
+const METADATA: [&str; 3] = ["meta", "link", "base"];
+/// Elements that say nothing where nothing is said about them.
+const WRAPPERS: [&str; 4] = ["span", "div", "font", "center"];
 /// What says something about an element apart from its looks.
 const ATTRIBUTES: [&str; 17] = [
     "id",
@@ -38,8 +42,8 @@ pub fn shorten(page: &mut Page) {
         let text = &source[lines[0].start..last.start + last.text.len()];
         let end = text.rfind("</html>").map_or(text.len(), |at| at + "</html>".len());
         let count = lines.partition_point(|line| line.start < lines[0].start + end);
-        let mut spelling = Spelling { text: read(&text[..end]), left_out: Vec::new() };
-        spelling.leave_out("scripts, styles and looks of the page");
+        let mut spelling = Spelling { text: format!("[web page without scripts, styles, metadata and looks]\n{}", read(&text[..end])), left_out: Vec::new() };
+        spelling.leave_out("scripts, styles, metadata and looks of the page");
         Step::Spell(count, spelling)
     });
 }
@@ -47,6 +51,8 @@ pub fn shorten(page: &mut Page) {
 fn read(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
+    // Whether the start of each open wrapper was worth showing.
+    let mut wrappers: Vec<(&str, bool)> = Vec::new();
     while let Some(at) = rest.find('<') {
         add(&mut out, &rest[..at]);
         rest = &rest[at..];
@@ -63,7 +69,20 @@ fn read(text: &str) -> String {
             let after = rest.to_ascii_lowercase().find(&close).unwrap_or(rest.len());
             rest = &rest[after..];
             rest = &rest[tag_end(rest)..];
-        } else if !name.is_empty() {
+        } else if let Some(wrapper) = WRAPPERS.iter().find(|wrapper| **wrapper == name) {
+            let shown = if tag.starts_with("</") {
+                wrappers.iter().rposition(|(open, _)| open == wrapper).is_none_or(|at| wrappers.remove(at).1)
+            } else {
+                let short = without_looks(tag);
+                wrappers.push((wrapper, short.contains(' ')));
+                short.contains(' ')
+            };
+            if shown {
+                out += &without_looks(tag);
+            } else if name == "div" {
+                out.push('\n');
+            }
+        } else if !name.is_empty() && !METADATA.contains(&name.as_str()) {
             out += &without_looks(tag);
         }
     }
@@ -142,10 +161,16 @@ mod tests {
         let (short, left_out) = try_pass(text, Room::new(10, 20), shorten);
         assert_eq!(
             short,
-            "$ curl\n<html lang=\"en\">\n<head>\n<title>A page</title>\n</head>\n<body>\n<p>Hello <a href=\"/a?b>c\">there</a>, you.\n<input type=text value='1'>\n</p>\n</body>\n</html>\ndone"
+            "$ curl\n[web page without scripts, styles, metadata and looks]\n<html lang=\"en\">\n<head>\n<title>A page</title>\n</head>\n<body>\n<p>Hello <a href=\"/a?b>c\">there</a>, you.\n<input type=text value='1'>\n</p>\n</body>\n</html>\ndone"
         );
-        assert_eq!(left_out, ["scripts, styles and looks of the page"]);
+        assert_eq!(left_out, ["scripts, styles, metadata and looks of the page"]);
         assert_eq!(try_pass(text, Room::ALL, shorten).0, text);
+    }
+
+    #[test]
+    fn unwraps_what_is_only_there_for_looks() {
+        let text = "<meta charset=utf-8><link href=a.css><div class=x><div id=top><span class=k>let</span> <span>a</span></div><div>b</div></div></span><p>c";
+        assert_eq!(read(text), "<div id=top>let a</div>\nb\n</span><p>c");
     }
 
     #[test]

@@ -59,7 +59,7 @@ impl Spelling {
 pub struct Room(Option<f64>);
 
 /// How many items a shorter spelling shows: the largest number that fits.
-const ITEMS: [usize; 9] = [6, 12, 24, 48, 96, 192, 384, 768, 1536];
+const ITEMS: [usize; 17] = [6, 9, 12, 18, 24, 36, 48, 72, 96, 144, 192, 288, 384, 576, 768, 1152, 1536];
 
 impl Room {
     pub const ALL: Self = Self(None);
@@ -195,6 +195,15 @@ pub fn run(lines: &[Line], fits: impl Fn(&str) -> bool) -> usize {
     lines.iter().take_while(|line| fits(line.text)).count()
 }
 
+/// Lines of the whole output that are missing here: `[lines 40-52 not shown]`.
+pub fn not_shown(first: usize, last: usize) -> String {
+    format!("[{} not shown]", lines(first, last))
+}
+
+pub fn lines(first: usize, last: usize) -> String {
+    if first == last { format!("line {first}") } else { format!("lines {first}-{last}") }
+}
+
 /// "1 row", "2 rows", "3 matches", "4 entries".
 pub fn counted(count: usize, one: &str) -> String {
     let more = match one {
@@ -220,6 +229,18 @@ pub fn clip(text: &str, length: usize) -> String {
     format!("{}…(+{} characters)", &text[..end], text[end..].chars().count())
 }
 
+/// The start and the end of a long line, and how much is missing between them.
+pub fn clip_middle(text: &str, length: usize) -> String {
+    if text.len() <= length {
+        return text.to_owned();
+    }
+    let mut from = text.len() - length / 4;
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    format!("{}…{}", clip(&text[..from], length - length / 4), &text[from..])
+}
+
 /// Runs one pass over a text, for tests.
 #[cfg(test)]
 pub fn try_pass(text: &str, room: Room, pass: fn(&mut Page)) -> (String, Vec<String>) {
@@ -238,6 +259,7 @@ mod tests {
         let lines = |room: Room| room.fit(show(1000), show).text.lines().count();
         assert_eq!(lines(Room::ALL), 1000);
         assert_eq!(lines(Room::new(4000, 8000)), 384);
+        assert_eq!(lines(Room::new(4000, 5000)), 768);
         assert_eq!(lines(Room::new(4000, 40_000)), 96);
         // Never nothing at all.
         assert_eq!(lines(Room::new(1, 1_000_000)), 6);
@@ -253,5 +275,7 @@ mod tests {
         assert_eq!(clip("abc", 3), "abc");
         assert_eq!(clip("aé漢字", 4), "aé…(+2 characters)");
         assert_eq!(clip("ab\\\"cd", 3), "ab…(+4 characters)");
+        assert_eq!(clip_middle("0123456789漢字", 8), "012345…(+6 characters)…");
+        assert_eq!(clip_middle(&"0123456789".repeat(9), 40), "012345678901234567890123456789…(+50 characters)…0123456789");
     }
 }

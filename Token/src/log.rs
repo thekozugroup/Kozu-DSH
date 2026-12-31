@@ -2,16 +2,26 @@
 
 use std::collections::HashMap;
 
-use crate::page::{Line, Page, Spelling, Step, clip};
+use crate::page::{Line, Page, Spelling, Step, clip, not_shown};
 
 const MIN: usize = 20;
 /// How often a line comes up, apart from its values, before it is routine.
 const ROUTINE: usize = 6;
 /// Characters of a line where not all lines are shown.
 const LENGTH: usize = 400;
+/// The last lines are what a reader looks at first.
+const TAIL: usize = 10;
+/// Words that say how much a line matters.
+const LEVELS: [&str; 16] =
+    ["trace", "debug", "verbose", "info", "notice", "log", "warn", "warning", "error", "err", "severe", "fatal", "critical", "crit", "alert", "panic"];
 
+/// Only where there is no room for every line, and only where the lines say how
+/// much they matter. Rows of a query, commits and files have times as well.
 pub fn count_routine(page: &mut Page) {
     let room = page.room;
+    if !room.is_limited() {
+        return;
+    }
     page.each(|lines| {
         if time(lines[0].text).is_none() {
             return Step::Skip(1);
@@ -30,13 +40,21 @@ pub fn count_routine(page: &mut Page) {
                 }
             }
         }
-        let timed = lines[..count].iter().filter(|line| time(line.text).is_some()).count();
-        if timed < MIN || timed * 2 < count {
+        let timed = lines[..count].iter().filter(|line| time(line.text).is_some());
+        let graded = timed.clone().filter(|line| has_level(line.text)).count();
+        let timed = timed.count();
+        if timed < MIN || timed * 2 < count || graded * 2 < timed {
             return Step::Skip(count);
         }
+        let whole = Spelling::whole(&lines[..count].iter().map(|line| line.text.to_owned()).collect::<Vec<_>>());
         let log = Log::read(&lines[..count]);
-        Step::Spell(count, room.fit(log.spell(usize::MAX), |items| log.spell(items)))
+        Step::Spell(count, room.fit(whole, |items| log.spell(items)))
     });
+}
+
+fn has_level(line: &str) -> bool {
+    let words = line.split(|letter: char| !letter.is_alphanumeric()).filter(|word| !word.is_empty());
+    words.take(16).any(|word| LEVELS.contains(&word.to_ascii_lowercase().as_str()))
 }
 
 /// The word near the start of a line that holds the time, such as `08:03:13`
@@ -85,9 +103,11 @@ pub fn is_telling(line: &str) -> bool {
 fn shape(line: &str, time: &str) -> String {
     let words = line.split(' ').filter(|word| !word.is_empty() && !word.contains(time)).map(|word| {
         let Some(digit) = word.find(|letter: char| letter.is_ascii_digit()) else { return word.to_owned() };
-        // Keep the name before a value, and the path before an id.
+        // Keep the name before a value, the path before an id, and the
+        // bracket that ends both.
         let end = word[..digit].rfind(['=', '/', ':', '[', '(', '-', '_', '#']).map_or(0, |at| at + 1);
-        format!("{}*", &word[..end])
+        let after = word.trim_end_matches([']', ')', ':', ',', '"']).len();
+        format!("{}*{}", &word[..end], &word[after..])
     });
     words.collect::<Vec<_>>().join(" ")
 }
@@ -134,37 +154,39 @@ impl<'a, 'b> Log<'a, 'b> {
         let kinds = self.groups.values().filter(|group| group.telling).count().max(1);
         // Of each kind of trouble, so that a common one does not hide a rare one.
         let each = (items / kinds).max(2);
-        let length = if items == usize::MAX { usize::MAX } else { LENGTH };
         let mut out: Vec<String> = Vec::new();
         let mut seen: HashMap<&str, usize> = HashMap::new();
-        let (mut shown, mut hidden, mut gap) = (0, 0, 0);
+        let (mut shown, mut hidden) = (0, 0);
+        // The first line that is missing since the last one shown.
+        let mut gap: Option<usize> = None;
         let mut keep = true;
-        for (line, shape) in self.lines.iter().zip(&self.shapes) {
+        for (index, (line, shape)) in self.lines.iter().zip(&self.shapes).enumerate() {
             // What has no time goes where the line before it goes.
             if let Some(shape) = shape {
                 let group = &self.groups[shape];
                 let times = seen.entry(shape).or_default();
                 *times += 1;
-                keep = if group.telling {
+                keep = if index + TAIL >= self.lines.len() {
+                    true
+                } else if group.telling {
                     group.count <= each.saturating_add(1) || *times < each || *times == group.count
                 } else {
                     *times == 1 && shown < items || group.count < ROUTINE && shown < items
                 };
             }
             if keep {
-                if gap > 0 {
-                    out.push(format!("[{gap} more]"));
-                    gap = 0;
+                if let Some(first) = gap.take() {
+                    out.push(not_shown(first, line.number - 1));
                 }
                 shown += 1;
-                out.push(clip(line.text, length));
+                out.push(clip(line.text, LENGTH));
             } else {
-                gap += 1;
+                gap.get_or_insert(line.number);
                 hidden += 1;
             }
         }
-        if gap > 0 {
-            out.push(format!("[{gap} more]"));
+        if let Some((first, last)) = gap.zip(self.lines.last()) {
+            out.push(not_shown(first, last.number));
         }
         if hidden == 0 {
             return Spelling::whole(&out);
@@ -227,12 +249,23 @@ mod tests {
 
     #[test]
     fn keeps_what_went_wrong_and_counts_the_rest() {
-        let (short, left_out) = try_pass(&log(60), Room::ALL, count_routine);
+        assert_eq!(try_pass(&log(60), Room::ALL, count_routine).0, log(60));
+        let (short, left_out) = try_pass(&log(60), Room::new(500, 2000), count_routine);
+        let tail: Vec<String> = log(60).lines().skip(52).map(str::to_owned).collect();
         assert_eq!(
             short,
-            "2026-01-01T00:00:00Z INFO handled GET /items/0 status=200 ms=10\n[16 more]\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n[42 more]\n[all lines that came up often:]\n59 times INFO handled GET /items/* status=200 ms=*; ms 10 to 16; last at 2026-01-01T00:00:59Z"
+            format!(
+                "2026-01-01T00:00:00Z INFO handled GET /items/0 status=200 ms=10\n[lines 2-17 not shown]\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n[lines 21-52 not shown]\n{}\n[all lines that came up often:]\n59 times INFO handled GET /items/* status=200 ms=*; ms 10 to 16; last at 2026-01-01T00:00:59Z",
+                tail.join("\n")
+            )
         );
-        assert_eq!(left_out, ["58 of 62 log lines"]);
+        assert_eq!(left_out, ["48 of 62 log lines"]);
+    }
+
+    #[test]
+    fn rows_with_times_are_no_log() {
+        let commits: Vec<String> = (0..100).map(|n| format!("{n:07x} 2026-01-01 00:00:{:02} +0000 Ann: change number {n}", n % 60)).collect();
+        assert_eq!(try_pass(&commits.join("\n"), Room::new(100, 4000), count_routine).0, commits.join("\n"));
     }
 
     #[test]
@@ -257,7 +290,6 @@ mod tests {
 
     #[test]
     fn a_common_warning_does_not_hide_a_rare_error() {
-        assert_eq!(try_pass(&log(400), Room::ALL, count_routine).0.matches("Z WARN slow").count(), 299);
         let (short, _) = try_pass(&log(400), Room::new(400, 8000), count_routine);
         assert!(short.contains("\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n"), "{short}");
         assert!(short.contains("\n299 times WARN slow answer id=*; id 101 to 399; last at 2026-01-01T00:02:39Z\n"), "{short}");

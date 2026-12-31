@@ -25,9 +25,14 @@ pub fn shorten(page: &mut Page) {
             return Step::Skip(1);
         }
         let Some((value, count)) = document(source, lines) else { return Step::Skip(1) };
-        let whole = spell(&value, usize::MAX);
+        let kind = match value {
+            Value::List(_) if read(lines[0].text).is_some_and(|(first, _)| first != value) => Kind { name: "JSON lines", start: Some(lines[0].number) },
+            Value::List(_) => Kind { name: "JSON array", start: None },
+            _ => Kind { name: "JSON object", start: None },
+        };
+        let whole = spell(&value, usize::MAX, kind);
         let limit = room.of(tokens::count(&whole.text));
-        Step::Spell(count, if limit == usize::MAX { whole } else { spell(&value, limit) })
+        Step::Spell(count, if limit == usize::MAX { whole } else { spell(&value, limit, kind) })
     });
 }
 
@@ -169,11 +174,19 @@ fn is_atom(word: &str) -> bool {
     }
 }
 
+/// What a whole document is.
+#[derive(Clone, Copy, Default)]
+struct Kind {
+    name: &'static str,
+    /// The first line, where every record has one of its own.
+    start: Option<usize>,
+}
+
 /// A value within so many tokens, as far as that is possible.
-fn spell(value: &Value, room: usize) -> Spelling {
+fn spell(value: &Value, room: usize, kind: Kind) -> Spelling {
     let mut aim = room;
     loop {
-        let mut writer = Writer::default();
+        let mut writer = Writer { kind, ..Writer::default() };
         writer.write(value, aim);
         // Names, signs and notes take room as well. Then aim lower.
         let cost = tokens::count(&writer.out);
@@ -186,6 +199,8 @@ fn spell(value: &Value, room: usize) -> Spelling {
 
 #[derive(Default)]
 struct Writer {
+    /// Until something of the document is written.
+    kind: Kind,
     out: String,
     left_out: Vec<String>,
 }
@@ -194,7 +209,9 @@ impl Writer {
     fn write(&mut self, value: &Value, room: usize) {
         let short = compact(value);
         let cost = tokens::count(&short);
+        let kind = std::mem::take(&mut self.kind);
         if let Some(table) = table(value, cost > room) {
+            let table = Table { kind: kind.name, start: kind.start, ..table };
             let spelling = table.spell(room);
             if tokens::count(&spelling.text) < cost {
                 self.out += &spelling.text;
@@ -378,7 +395,7 @@ fn table(value: &Value, limited: bool) -> Option<Table> {
         row
     });
     let rows = rows.collect();
-    Some(Table { columns, rows, gone })
+    Some(Table { kind: "", columns, rows, gone, start: None })
 }
 
 /// The names of keys that hold an object with much the same keys in every
@@ -438,7 +455,7 @@ mod tests {
     fn spelled(text: &str, room: usize) -> Spelling {
         let (value, length) = read(text).expect("JSON");
         assert_eq!(length, text.trim_end().len());
-        spell(&value, room)
+        spell(&value, room, Kind::default())
     }
 
     #[test]

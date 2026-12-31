@@ -40,7 +40,8 @@ fn bars(lines: &[Line]) -> Option<(Table, usize)> {
     };
     let columns = split(lines[0].text);
     let count = run(&lines[2..], |line| line.contains('|') && split(line).len() == columns.len());
-    (count >= MIN && columns.len() > 1).then(|| (named(columns, lines[2..2 + count].iter().map(|line| split(line.text)).collect()), count + 2))
+    (count >= MIN && columns.len() > 1)
+        .then(|| (named("", lines[2].number, columns, lines[2..2 + count].iter().map(|line| split(line.text)).collect()), count + 2))
 }
 
 /// Columns are where some line has a letter, and what parts them is blank in
@@ -93,7 +94,7 @@ fn aligned(lines: &[Line]) -> Option<(Table, usize)> {
     let rows: Vec<Vec<String>> = lines[1..count].iter().map(|line| split(line.text)).collect();
     // Most cells of a table are filled.
     let filled = rows.iter().flatten().filter(|cell| !cell.is_empty()).count();
-    (filled * 10 >= rows.len() * columns.len() * 7).then(|| (named(columns, rows), count))
+    (filled * 10 >= rows.len() * columns.len() * 7).then(|| (named("", lines[1].number, columns, rows), count))
 }
 
 /// Where the columns start, given the positions that are blank in every line.
@@ -128,7 +129,7 @@ fn requests(lines: &[Line]) -> Option<(Table, usize)> {
     let rows: Vec<Vec<String>> = lines.iter().map_while(|line| cells(line.text)).collect();
     let columns = ["from", "time", "method", "path", "status", "bytes", "referrer", "agent"].map(str::to_owned).to_vec();
     let count = rows.len();
-    (count >= MIN).then(|| (named(columns, rows), count))
+    (count >= MIN).then(|| (named("access log", lines[0].number, columns, rows), count))
 }
 
 /// Comma separated values.
@@ -143,17 +144,17 @@ fn commas(lines: &[Line]) -> Option<(Table, usize)> {
     let words = head.split(',').all(|name| !name.is_empty() && name.parse::<f64>().is_err() && name.len() < 40);
     let numbers = count > RECORDS && lines[1..count].iter().all(|line| line.text.split(',').any(|cell| cell.trim().parse::<f64>().is_ok()));
     let split = |line: &str| line.split(',').map(|cell| cell.trim().to_owned()).collect::<Vec<_>>();
-    (words && numbers).then(|| (named(split(head), lines[1..count].iter().map(|line| split(line.text)).collect()), count))
+    (words && numbers).then(|| (named("CSV", lines[1].number, split(head), lines[1..count].iter().map(|line| split(line.text)).collect()), count))
 }
 
 /// A table whose cells cannot be mistaken for two.
-fn named(columns: Vec<String>, mut rows: Vec<Vec<String>>) -> Table {
+fn named(kind: &'static str, start: usize, columns: Vec<String>, mut rows: Vec<Vec<String>>) -> Table {
     for cell in rows.iter_mut().flatten() {
         if cell.contains(',') {
             *cell = format!("\"{cell}\"");
         }
     }
-    Table { columns, rows, gone: Vec::new() }
+    Table { kind, columns, rows, gone: Vec::new(), start: Some(start) }
 }
 
 #[cfg(test)]
@@ -187,7 +188,7 @@ mod tests {
         );
         let out = try_pass(&text, Room::ALL, shorten).0;
         assert!(
-            out.starts_with("[8 rows; columns id,email,created_at; the same in every row: plan=free, active=t]\n1,user1@example.org,2026-01-01 00:00:01\n"),
+            out.starts_with("[8 rows; columns id,email,created_at; every created_at starts with \"2026-01-01 \"; the same in every row: plan=free, active=t]\n1,user1@example.org,00:00:01\n"),
             "{out}"
         );
         assert!(out.ends_with("\n(8 rows)"), "{out}");
@@ -199,7 +200,7 @@ mod tests {
             .map(|n| format!("10.0.0.{n} - - [01/01/2026:00:00:0{n} +0000] \"GET /items/{n} HTTP/1.1\" 200 5{n} \"-\" \"Mozilla/5.0 (X11; Linux)\""))
             .collect();
         let out = try_pass(&text.join("\n"), Room::ALL, shorten).0;
-        assert!(out.starts_with("[8 rows; columns from,time,path,bytes; the same in every row: method=GET, status=200, referrer=-, agent=Mozilla/5.0 (X11; Linux)]\n10.0.0.0,01/01/2026:00:00:00 +0000,/items/0,50\n"), "{out}");
+        assert!(out.starts_with("[access log, 8 rows; columns from,time,path,bytes; every time starts with 01/01/2026:; the same in every row: method=GET, status=200, referrer=-, agent=Mozilla/5.0 (X11; Linux)]\n10.0.0.0,00:00:00 +0000,/items/0,50\n"), "{out}");
     }
 
     #[test]

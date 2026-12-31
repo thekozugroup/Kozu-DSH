@@ -110,11 +110,12 @@ fn survives_whatever_is_printed() {
                 let mut numbers = Numbers(part.wrapping_mul(0x9E37_79B9_7F4A_7C15));
                 for round in 0..1000 {
                     let text = output(&mut numbers);
-                    for budget in [0, 50, 4000] {
+                    for budget in [None, Some(50), Some(4000)] {
                         let command = ["", "npm test", "cat a.ts; make"][numbers.below(3)];
                         let Some(short) = shorten(&text, command, budget) else { continue };
                         assert!(tokens::count(&short.text) < tokens::count(&text), "part {part}, round {round}: {text:?}");
                         assert_eq!(short.after, tokens::count(&short.text));
+                        assert!(budget.is_some() || short.left_out.is_empty(), "part {part}, round {round}: {:?}", short.left_out);
                         assert_eq!(short.text, shorten(&text, command, budget).map(|short| short.text).unwrap_or_default(), "part {part}, round {round}");
                     }
                 }
@@ -152,7 +153,7 @@ fn is_fast_on_hostile_outputs() {
             scope.spawn(move || {
                 for text in part {
                     let start = std::time::Instant::now();
-                    shorten(text, "", 4000);
+                    shorten(text, "", Some(4000));
                     let start_of_text: String = text.chars().take(40).collect();
                     assert!(start.elapsed().as_secs() < 20, "{:?} for {start_of_text:?}", start.elapsed());
                     if std::env::var_os("SHOW_TIMES").is_some() {

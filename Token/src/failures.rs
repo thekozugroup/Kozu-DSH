@@ -32,6 +32,8 @@ struct Failure {
     name: String,
     reason: String,
     place: String,
+    /// Where its report starts in the whole output.
+    line: usize,
 }
 
 pub fn shorten(page: &mut Page) {
@@ -120,10 +122,15 @@ fn spell(head: Head, reports: &[&[Line]], items: usize) -> Spelling {
     }
     let rest = reports.len() - full;
     if rest > 0 {
-        out.push(format!("[{} only by name, reason and place:]", counted(rest, if full > 0 { "more failure" } else { "failure" })));
+        let line = reports[full][0].number;
+        let what = counted(rest, if full > 0 { "more failure" } else { "failure" });
+        out.push(format!("[{what} only by name, place and reason; L{line}: the report starts at line {line} of the full output]"));
     }
     for (reason, failures) in &reasons {
-        let named = |failure: &Failure| if failure.place.is_empty() { failure.name.clone() } else { format!("{} ({})", failure.name, failure.place) };
+        let named = |failure: &Failure| match (failure.place.as_str(), failure.line) {
+            ("", line) => format!("{} (L{line})", failure.name),
+            (place, line) => format!("{} ({place}, L{line})", failure.name),
+        };
         if let [failure] = &failures[..] {
             out.push(format!("{}: {reason}", named(failure)));
         } else {
@@ -211,7 +218,7 @@ impl Failure {
         if head == Head::Node {
             place = first.trim_start_matches("test at ").to_owned();
         }
-        Self { name: clip(&name, LENGTH), reason: clip(&reason(head, &lines), LENGTH), place }
+        Self { name: clip(&name, LENGTH), reason: clip(&reason(head, &lines), LENGTH), place, line: report[0].number }
     }
 }
 
@@ -268,7 +275,15 @@ mod tests {
         let (short, left_out) = try_pass(&text, Room::new(200, 1000), shorten);
         assert!(left_out.len() == 1 && left_out[0].ends_with("of 20 failed tests"), "{short}\n{left_out:?}");
         assert!(short.ends_with(end), "{short}");
-        short.lines().filter(|line| (line.contains("20") || line.contains(" more in ")) && !line.starts_with('[')).collect::<Vec<_>>().join("\n")
+        let shown = |line: &str| {
+            // The number of a line leads to the report.
+            let Some((before, after)) = line.split_once(", L") else { return line.to_owned() };
+            let (number, after) = after.split_once(')').expect("the end of the place");
+            let head = text.lines().nth(number.parse::<usize>().expect("a number") - 1).expect("a line");
+            assert!(head.contains("20") && !head.contains("rror"), "{line}\n{head}");
+            format!("{before}){after}")
+        };
+        short.lines().filter(|line| (line.contains("20") || line.contains(" more in ")) && !line.starts_with('[')).map(shown).collect::<Vec<_>>().join("\n")
     }
 
     #[test]

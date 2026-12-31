@@ -286,9 +286,9 @@ mod tests {
         let (short, left_out) = try_pass(&text.join("\n"), Room::new(1000, 4000), group);
         assert!(short.starts_with("[300 lines in 30 files]\npackages/part0/src/file.ts\n1:const value0"), "{short}");
         assert!(short.contains("\n[10 lines here: 1 2 3 4 5 6 7 8 9 10]\n"), "{short}");
-        assert!(short.contains("\npackages/part4/src/file.ts: 1 2 3 4 5 6 7 8 9 10\n"), "{short}");
-        assert!(short.contains("\n[further matching lines by folder:]\npackages/part7/: 10 in 1 file\n"), "{short}");
+        assert!(short.contains("\npackages/part6/src/file.ts: 1 2 3 4 5 6 7 8 9 10\n"), "{short}");
+        assert!(short.contains("\n[further matching lines by folder:]\npackages/part10/: 10 in 1 file\n"), "{short}");
         assert!(short.contains("\n(other folders): "), "{short}");
-        assert_eq!(left_out, ["the text of 288 of 300 matching lines"]);
+        assert_eq!(left_out, ["the text of 282 of 300 matching lines"]);
     }
 }

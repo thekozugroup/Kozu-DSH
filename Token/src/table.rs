@@ -3,7 +3,7 @@
 
 use crate::json::is_code;
 use crate::log::is_telling;
-use crate::page::{Spelling, clip};
+use crate::page::{Spelling, clip, counted, lines};
 use crate::tokens;
 
 /// A column with more values than this is not worth counting them.
@@ -12,12 +12,16 @@ const VALUES: usize = 24;
 const CHEAP: usize = 14;
 
 pub struct Table {
+    /// What the program printed, such as "JSON array". Empty where it is clear.
+    pub kind: &'static str,
     pub columns: Vec<String>,
     /// As many cells in each row as there are columns. A row without a value
     /// has an empty cell.
     pub rows: Vec<Vec<String>>,
     /// Columns that are already gone.
     pub gone: Vec<String>,
+    /// The line of the first row, where every row is one line of the output.
+    pub start: Option<usize>,
 }
 
 /// How to say what is in a column.
@@ -26,7 +30,8 @@ enum Column {
     Same(String),
     /// This value, unless a row says something else.
     Usual(String),
-    Own,
+    /// Each row says what stands between the start and the end that all share.
+    Own(String, String),
     /// Only the name of the column.
     Hidden,
 }
@@ -45,7 +50,8 @@ impl Table {
         let without = |limit: fn(usize, bool) -> bool| -> Vec<Column> {
             let hide = |(index, column): (usize, Column)| {
                 let (cost, code) = self.cost(index);
-                if index > 0 && matches!(column, Column::Own | Column::Usual(_)) && limit(cost, code) { Column::Hidden } else { column }
+                let cost = cost.saturating_sub(if let Column::Own(start, end) = &column { tokens::count(start) + tokens::count(end) } else { 0 });
+                if index > 0 && matches!(column, Column::Own(..) | Column::Usual(_)) && limit(cost, code) { Column::Hidden } else { column }
             };
             (0..self.columns.len()).map(|column| self.column(column)).enumerate().map(hide).collect()
         };
@@ -55,7 +61,7 @@ impl Table {
         }
         let cheap = without(|cost, code| code || cost > CHEAP);
         let mut view = self.view(&cheap, 80, usize::MAX);
-        for rows in [1024, 512, 256, 128, 64, 32, 16, 8] {
+        for rows in [1024, 768, 512, 384, 256, 192, 128, 96, 64, 48, 32, 24, 16, 12, 8] {
             if fits(&view) {
                 break;
             }
@@ -74,7 +80,19 @@ impl Table {
         let names = |wanted: fn(&Column) -> bool| -> Vec<&str> {
             self.columns.iter().zip(columns).filter(|(_, column)| wanted(column)).map(|(name, _)| name.as_str()).collect()
         };
-        let mut head = format!("[{total} rows; columns {}", names(|column| matches!(column, Column::Own)).join(","));
+        let kind = if self.kind.is_empty() { String::new() } else { format!("{}, ", self.kind) };
+        let mut head = format!("[{kind}{total} rows; columns {}", names(|column| matches!(column, Column::Own(..))).join(","));
+        let quoted = |part: &str| if part.trim() == part { part.to_owned() } else { format!("\"{part}\"") };
+        for (name, column) in self.columns.iter().zip(columns) {
+            match column {
+                Column::Own(start, end) if !start.is_empty() && !end.is_empty() => {
+                    head += &format!("; every {name} starts with {} and ends with {}", quoted(start), quoted(end))
+                }
+                Column::Own(start, _) if !start.is_empty() => head += &format!("; every {name} starts with {}", quoted(start)),
+                Column::Own(_, end) if !end.is_empty() => head += &format!("; every {name} ends with {}", quoted(end)),
+                _ => {}
+            }
+        }
         let same = named(|column| if let Column::Same(value) = column { Some(value) } else { None });
         if !same.is_empty() {
             head += &format!("; the same in every row: {}", same.join(", "));
@@ -89,7 +107,7 @@ impl Table {
             head += &format!("; not shown: {}", hidden.join(", "));
             spelling.leave_out(format!("the columns {}", hidden.join(", ")));
         }
-        if self.rows.iter().any(|row| row.iter().zip(columns).any(|(cell, column)| matches!(column, Column::Own) && cell.is_empty())) {
+        if self.rows.iter().any(|row| row.iter().zip(columns).any(|(cell, column)| matches!(column, Column::Own(..)) && cell.is_empty())) {
             head += "; an empty cell means no value";
         }
         head.push(']');
@@ -102,14 +120,17 @@ impl Table {
         let mut next = 0;
         for &row in &kept {
             if row > next {
-                lines.push(gap(next + 1, row));
+                lines.push(self.gap(next, row));
             }
             next = row + 1;
             let cells = self.rows[row].iter().zip(columns);
+            let own = |(text, column): (&String, &Column)| {
+                if let Column::Own(start, end) = column { Some(clip(&text[start.len()..text.len() - end.len()], cell)) } else { None }
+            };
             if cells.clone().any(|(text, column)| text.len() > cell && !matches!(column, Column::Same(_) | Column::Hidden)) {
                 spelling.leave_out("the rest of long cells");
             }
-            let own: Vec<String> = cells.clone().filter(|(_, column)| matches!(column, Column::Own)).map(|(text, _)| clip(text, cell)).collect();
+            let own: Vec<String> = cells.clone().filter_map(own).collect();
             let mut line = own.join(",");
             for ((text, column), name) in cells.zip(&self.columns) {
                 if let Column::Usual(value) = column
@@ -121,18 +142,24 @@ impl Table {
             lines.push(line);
         }
         if next < total {
-            lines.push(gap(next + 1, total));
+            lines.push(self.gap(next, total));
         }
         spelling.text = lines.join("\n");
         spelling
     }
 
+    /// The rows from one on, up to another, that are missing.
+    fn gap(&self, from: usize, to: usize) -> String {
+        let place = self.start.map_or(String::new(), |start| format!(": {}", lines(start + from, start + to - 1)));
+        format!("[{}{place}]", counted(to - from, "more row"))
+    }
+
     fn column(&self, column: usize) -> Column {
         let values = self.values(column);
-        let Some(&(value, times)) = values.first() else { return Column::Own };
+        let Some(&(value, times)) = values.first() else { return Column::Own(String::new(), String::new()) };
         let total = self.rows.len();
         if value.is_empty() || value.contains('\n') {
-            return Column::Own;
+            return self.own(column);
         }
         if times == total {
             return Column::Same(value.to_owned());
@@ -143,7 +170,34 @@ impl Table {
         if values.len() <= VALUES && times * 10 >= total * 8 && saved > (total - times) * name + tokens::count(value) + name {
             return Column::Usual(value.to_owned());
         }
-        Column::Own
+        self.own(column)
+    }
+
+    /// A column with what all its cells start and end with, such as the day of
+    /// a time, where saying that once pays.
+    fn own(&self, column: usize) -> Column {
+        let cells = || self.rows.iter().map(|row| row[column].as_str());
+        let first = cells().next().unwrap_or("");
+        let (mut start, mut end, mut shortest) = (first.len(), first.len(), first.len());
+        for cell in cells() {
+            start = first.bytes().zip(cell.bytes()).take(start).take_while(|(one, other)| one == other).count();
+            end = first.bytes().rev().zip(cell.bytes().rev()).take(end).take_while(|(one, other)| one == other).count();
+            shortest = shortest.min(cell.len());
+        }
+        // Only of paths and times: what is left of a name or an id could not be
+        // searched for. A time of day is never cut in two.
+        let shared = &first[..start];
+        let folder = shared.rfind('/').map_or("", |at| &shared[..=at]);
+        let timed = is_date(first);
+        let start = if timed { until_clock(shared) } else { folder };
+        let shared = &first[first.len() - end.min(shortest - start.len())..];
+        let end = if timed { zone(shared) } else { "" };
+        let pays = |part: &str| {
+            let cost = tokens::count(part);
+            part.len() > 3 && !part.contains('\n') && self.rows.len() * cost > 2 * (cost + tokens::count(&self.columns[column]) + 12)
+        };
+        let shared = |part: &str| if pays(part) { part.to_owned() } else { String::new() };
+        Column::Own(shared(start), shared(end))
     }
 
     /// The average tokens of a cell, and whether the cells are checksums or keys.
@@ -237,8 +291,24 @@ impl Table {
     }
 }
 
-fn gap(first: usize, last: usize) -> String {
-    if first == last { format!("… row {first} left out …") } else { format!("… rows {first}-{last} left out …") }
+/// Whether a cell starts with a day: `2026-01-31` or `31/01/2026`.
+fn is_date(cell: &str) -> bool {
+    let sign = |at: usize| cell.as_bytes().get(at).is_some_and(|byte| b"-/.".contains(byte));
+    let digits = |from: usize, to: usize| cell.as_bytes().get(from..to).is_some_and(|bytes| bytes.iter().all(u8::is_ascii_digit));
+    digits(0, 4) && sign(4) && digits(5, 7) && sign(7) && digits(8, 10) || digits(0, 2) && sign(2) && sign(5) && digits(6, 10)
+}
+
+/// As much of the shared start of times as holds whole parts of the day.
+fn until_clock(shared: &str) -> &str {
+    let end = shared.char_indices().take(11).filter(|(at, letter)| "-/. T".contains(*letter) || *at == 10 && *letter == ':').last();
+    end.map_or("", |(at, letter)| &shared[..at + letter.len_utf8()])
+}
+
+/// The time zone in the shared end of times.
+fn zone(shared: &str) -> &str {
+    let at = shared.find([' ', '+', 'Z']).unwrap_or(shared.len());
+    let end = &shared[at..];
+    if end.chars().all(|letter| letter.is_ascii_digit() || " +-:ZUTC".contains(letter)) { end } else { "" }
 }
 
 #[cfg(test)]
@@ -247,9 +317,11 @@ mod tests {
 
     fn table(total: usize, row: impl Fn(usize) -> [String; 4]) -> Table {
         Table {
+            kind: "",
             columns: ["id", "state", "kind", "note"].map(str::to_owned).to_vec(),
             rows: (0..total).map(|index| row(index).to_vec()).collect(),
             gone: Vec::new(),
+            start: None,
         }
     }
 
@@ -268,8 +340,39 @@ mod tests {
         let short = table.spell(400);
         assert!(tokens::count(&short.text) <= 400, "{}", short.text);
         assert!(short.text.contains("\nid: 0 to 399\nrows by state: ok 399, failed 1\n"), "{}", short.text);
-        assert!(short.text.contains("\n… rows 27-217 left out …\n217,line 217 state=failed\n… rows 219-395 left out …\n395,line 395"), "{}", short.text);
-        assert_eq!(short.left_out, ["368 of 400 rows"]);
+        assert!(short.text.contains(" more rows]\n217,line 217 state=failed\n[1"), "{}", short.text);
+        assert!(short.text.ends_with("\n399,line 399"), "{}", short.text);
+        let shown = short.text.lines().filter(|line| line.starts_with(|first: char| first.is_ascii_digit())).count();
+        assert_eq!(short.left_out, [format!("{} of 400 rows", 400 - shown)]);
+        let gaps = |text: &str| text.lines().filter_map(|line| line.strip_prefix('[')?.split_once(" more rows")?.0.parse::<usize>().ok()).sum::<usize>();
+        assert_eq!(gaps(&short.text), 400 - shown);
+        // Rows that are lines can be read again by their numbers.
+        let short = Table { start: Some(3), ..table }.spell(400).text;
+        let before = short.lines().position(|line| line.starts_with("217,")).expect("the one that failed") - 1;
+        let gap = short.lines().nth(before).expect("a gap");
+        assert!(gap.starts_with('[') && gap.ends_with("-219]") && gap.contains(" more rows: lines "), "{gap}");
+    }
+
+    #[test]
+    fn says_what_all_cells_start_and_end_with_once() {
+        let times =
+            table(20, |n| [n.to_string(), format!("2026-01-{:02}T08:00:00+0000", n + 1), format!("/srv/app/part{n}.ts"), format!("user{n}@example.org")]);
+        let short = times.spell(usize::MAX);
+        assert_eq!(
+            short.text.lines().take(3).collect::<Vec<_>>(),
+            [
+                "[20 rows; columns id,state,kind,note; every state starts with 2026-01- and ends with +0000; every kind starts with /srv/app/]",
+                "0,01T08:00:00,part0.ts,user0@example.org",
+                "1,02T08:00:00,part1.ts,user1@example.org",
+            ]
+        );
+        assert!(short.left_out.is_empty());
+        // What is left of a name could not be searched for.
+        let names = table(20, |n| [n.to_string(), format!("cust-{n}"), format!("2026-{n}"), format!("9.{n}")]).spell(usize::MAX);
+        assert!(names.text.starts_with("[20 rows; columns id,state,kind,note]\n0,cust-0,"), "{}", names.text);
+        // The start and the end of a short cell do not overlap.
+        let short = table(30, |n| [n.to_string(), if n == 3 { "a/b/a/b/" } else { "a/b/a/b/a/b/" }.into(), format!("k{n}"), "é/漢字/é".repeat(n % 2 + 1)]);
+        assert!(short.spell(usize::MAX).text.lines().count() == 31);
     }
 
     #[test]

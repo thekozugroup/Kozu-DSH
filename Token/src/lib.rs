@@ -23,6 +23,8 @@ pub mod search;
 pub mod table;
 pub mod tokens;
 pub mod tree;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 
 use command::Source;
 use page::{Page, Room};
@@ -42,11 +44,17 @@ const MOST: usize = 12_000;
 /// What leaving something out has to save. Naming it and the place of the
 /// complete output costs about a third of this.
 const WORTH: usize = 200;
+/// As much more than the budget may stay. Whoever misses something has to ask
+/// again, and that costs more than a small cut saves.
+const OVER: usize = 1500;
+/// What a cut has to save that may take what was asked for.
+const CUT: usize = 1000;
 
 /// A shorter spelling of what a command printed, or `None` where there is
 /// none. What the passes know costs at most about `budget` tokens in it. Text
 /// they do not know is only cut where it is longer than anyone would read.
-pub fn shorten(output: &str, command: &str, budget: usize) -> Option<Short> {
+/// Without a budget nothing at all is left out.
+pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Short> {
     let source = command::source(command);
     if source == Source::All {
         return None;
@@ -60,19 +68,22 @@ pub fn shorten(output: &str, command: &str, budget: usize) -> Option<Short> {
         run(&mut page, source);
         page
     };
-    let mut page = spell(Room::ALL, false);
-    let cost = tokens::count(&page.text());
-    if cost > budget {
-        let known = cost - spell(Room::new(budget, cost), false).open().min(cost);
-        let room = Room::new(budget, known);
-        if room.is_limited() {
-            page = spell(room, false);
+    let mut page = spell(Room::ALL, budget.is_none());
+    if let Some(budget) = budget {
+        let cost = tokens::count(&page.text());
+        if cost > budget + OVER {
+            let known = cost - spell(Room::new(budget, cost), false).open().min(cost);
+            let room = Room::new(budget, known);
+            let cut = spell(room, false);
+            if room.is_limited() && tokens::count(&cut.text()) + CUT < cost {
+                page = cut;
+            }
         }
-    }
-    let open = page.open();
-    let done = tokens::count(&page.text()).saturating_sub(open);
-    if done + open > MOST {
-        excerpt::shorten(&mut page, MOST.saturating_sub(done).max(MOST / 4));
+        let open = page.open();
+        let done = tokens::count(&page.text()).saturating_sub(open);
+        if done + open > MOST {
+            excerpt::shorten(&mut page, MOST.saturating_sub(done).max(MOST / 4));
+        }
     }
     let mut text = noise::shorten_rulers(&page.text());
     if !page.left_out.is_empty() && tokens::count(&text) + WORTH > before {

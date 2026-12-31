@@ -2,7 +2,7 @@
 //! the lines between them that stand out.
 
 use crate::log::is_telling;
-use crate::page::{Page, Spelling, Step, clip};
+use crate::page::{Page, Spelling, Step, clip_middle, not_shown};
 use crate::tokens;
 
 /// Characters of a line.
@@ -42,8 +42,10 @@ pub fn shorten(page: &mut Page, room: usize) {
     });
     order.sort_unstable();
     let mut costs = std::collections::HashMap::new();
+    // Few lines may be longer. A token of text has a little more than three letters.
+    let length = LENGTH.max(room * 3 / count);
     page.each(|lines| {
-        costs.extend(lines.iter().map(|line| (line.number, tokens::count(&clip(line.text, LENGTH)) + 1)));
+        costs.extend(lines.iter().map(|line| (line.number, tokens::count(&clip_middle(line.text, length)) + 1)));
         Step::Skip(lines.len())
     });
     let (mut left, mut kept) = (room, std::collections::HashSet::new());
@@ -61,24 +63,20 @@ pub fn shorten(page: &mut Page, room: usize) {
         for line in lines {
             if kept.contains(&line.number) {
                 if let Some(first) = gap.take() {
-                    out.push(note(first, line.number - 1));
+                    out.push(not_shown(first, line.number - 1));
                 }
-                out.push(clip(line.text, LENGTH));
+                out.push(clip_middle(line.text, length));
             } else {
                 gap.get_or_insert(line.number);
             }
         }
         if let Some(first) = gap {
-            out.push(note(first, lines[lines.len() - 1].number));
+            out.push(not_shown(first, lines[lines.len() - 1].number));
         }
         let mut spelling = Spelling::whole(&out);
         spelling.leave_out("the lines that a note in brackets names");
         Step::Spell(lines.len(), spelling)
     });
-}
-
-fn note(first: usize, last: usize) -> String {
-    if first == last { format!("[line {first} not shown]") } else { format!("[lines {first}-{last} not shown]") }
 }
 
 #[cfg(test)]

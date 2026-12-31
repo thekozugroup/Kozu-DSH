@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::page::{Page, Spelling, Step, clip, counted, run};
+use crate::page::{self, Page, Spelling, Step, clip, clip_middle, counted, run};
 use crate::tokens;
 
 const STEPS: usize = 5;
@@ -112,15 +112,16 @@ pub fn count_repeats(page: &mut Page) {
 
 /// Lines that go on and on, and data in them.
 pub fn cut_lines(page: &mut Page) {
-    let limited = page.room.is_limited();
+    let room = page.room;
     page.each(|lines| {
         let text = lines[0].text;
         if text.len() < BLOB {
             return Step::Skip(1);
         }
         let mut shown = without_blobs(text);
-        if limited && shown.len() > LENGTH {
-            shown = clip(&shown, LENGTH);
+        if room.is_limited() && shown.len() > LENGTH {
+            // A token of text has a little more than three letters.
+            shown = clip_middle(&shown, LENGTH.max(room.of(tokens::count(&shown)) * 3));
         }
         if shown.len() == text.len() {
             return Step::Skip(1);
@@ -197,7 +198,8 @@ pub fn count_alike(page: &mut Page) {
         let all: Vec<String> = lines[..count].iter().map(|line| line.text.to_owned()).collect();
         let short = |items: usize| {
             let first = (items - 1).min(count - 1);
-            let gap = format!("[{} like these]", counted(count - 1 - first, "line"));
+            let place = page::lines(lines[first].number, lines[count - 2].number);
+            let gap = format!("[{} like these: {place}]", counted(count - 1 - first, "line"));
             let mut spelling = Spelling::whole(&[&all[..first], &[gap], &all[count - 1..]].concat());
             spelling.leave_out("most of the lines that differ only in numbers");
             spelling
@@ -305,7 +307,7 @@ mod tests {
         let text = text.join("\n");
         assert_eq!(
             try_pass(&text, Room::new(100, 1200), count_alike).0,
-            "epoch 0/100 loss 0.0\nepoch 1/100 loss 0.1\nepoch 2/100 loss 0.2\nepoch 3/100 loss 0.3\nepoch 4/100 loss 0.4\n[94 lines like these]\nepoch 99/100 loss 0.99"
+            "epoch 0/100 loss 0.0\nepoch 1/100 loss 0.1\nepoch 2/100 loss 0.2\nepoch 3/100 loss 0.3\nepoch 4/100 loss 0.4\n[94 lines like these: lines 6-99]\nepoch 99/100 loss 0.99"
         );
         assert_eq!(pass(&text, count_alike), text);
     }
