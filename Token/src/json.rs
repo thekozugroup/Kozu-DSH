@@ -1,0 +1,494 @@
+//! JSON: the same values in fewer tokens. Spaces go, and a list of records
+//! becomes a table. A document that is too long for the room there is shows
+//! some of every part.
+
+use std::collections::HashMap;
+
+use crate::page::{Line, Page, Spelling, Step, clip, counted};
+use crate::table::Table;
+use crate::tokens;
+
+/// Deeper documents are left as they are.
+const DEPTH: usize = 100;
+/// A value longer than this gets a line for each part.
+const WIDTH: usize = 160;
+/// Fewer records than this stay as they are.
+const RECORDS: usize = 4;
+/// The least room an entry gets before others are left out for it.
+const LEAST: usize = 12;
+
+/// Every document in the output, whatever stands before and after it.
+pub fn shorten(page: &mut Page) {
+    let (source, room) = (page.source, page.room);
+    page.each(|lines| {
+        if !lines[0].text.starts_with(['{', '[']) {
+            return Step::Skip(1);
+        }
+        let Some((value, count)) = document(source, lines) else { return Step::Skip(1) };
+        let whole = spell(&value, usize::MAX);
+        let limit = room.of(tokens::count(&whole.text));
+        Step::Spell(count, if limit == usize::MAX { whole } else { spell(&value, limit) })
+    });
+}
+
+/// The document the lines start with, and how many lines it takes. Lines that
+/// are a document each make one list.
+fn document<'a>(source: &'a str, lines: &[Line<'a>]) -> Option<(Value<'a>, usize)> {
+    let whole = |line: &Line<'a>| {
+        let (value, length) = read(line.text)?;
+        line.text[length..].trim().is_empty().then_some(value)
+    };
+    if let Some(first) = whole(&lines[0]) {
+        let mut values = vec![first];
+        values.extend(lines[1..].iter().map_while(whole));
+        let count = values.len();
+        return Some((if count == 1 { values.remove(0) } else { Value::List(values) }, count));
+    }
+    let start = lines[0].start;
+    let (value, length) = read(&source[start..])?;
+    let count = lines.partition_point(|line| line.start < start + length);
+    let last = &lines[count - 1];
+    let end = start + length - last.start;
+    (last.text.get(end..)?.trim().is_empty()).then_some((value, count))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value<'a> {
+    /// A number, `true`, `false` or `null`, as written.
+    Atom(&'a str),
+    /// A string as written, between its quotes.
+    Text(&'a str),
+    List(Vec<Value<'a>>),
+    Map(Vec<(&'a str, Value<'a>)>),
+}
+
+/// The value `text` starts with, and the length of its spelling.
+pub fn read(text: &str) -> Option<(Value<'_>, usize)> {
+    let mut reader = Reader { text, at: 0 };
+    let value = reader.value(DEPTH)?;
+    Some((value, reader.at))
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn peek(&mut self) -> Option<u8> {
+        let rest = &self.text.as_bytes()[self.at..];
+        self.at += rest.iter().take_while(|byte| matches!(byte, b' ' | b'\n' | b'\t' | b'\r')).count();
+        self.text.as_bytes().get(self.at).copied()
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        let found = self.peek() == Some(byte);
+        self.at += usize::from(found);
+        found
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Value<'a>> {
+        let depth = depth.checked_sub(1)?;
+        match self.peek()? {
+            b'{' => {
+                self.at += 1;
+                let mut entries = Vec::new();
+                if self.eat(b'}') {
+                    return Some(Value::Map(entries));
+                }
+                loop {
+                    self.peek()?;
+                    let key = self.string()?;
+                    if !self.eat(b':') {
+                        return None;
+                    }
+                    entries.push((key, self.value(depth)?));
+                    if self.eat(b'}') {
+                        return Some(Value::Map(entries));
+                    }
+                    if !self.eat(b',') {
+                        return None;
+                    }
+                }
+            }
+            b'[' => {
+                self.at += 1;
+                let mut items = Vec::new();
+                if self.eat(b']') {
+                    return Some(Value::List(items));
+                }
+                loop {
+                    items.push(self.value(depth)?);
+                    if self.eat(b']') {
+                        return Some(Value::List(items));
+                    }
+                    if !self.eat(b',') {
+                        return None;
+                    }
+                }
+            }
+            b'"' => self.string().map(Value::Text),
+            _ => self.atom(),
+        }
+    }
+
+    /// A string without its quotes. Escapes stay as they are.
+    fn string(&mut self) -> Option<&'a str> {
+        let bytes = self.text.as_bytes();
+        if bytes.get(self.at) != Some(&b'"') {
+            return None;
+        }
+        let start = self.at + 1;
+        let mut at = start;
+        loop {
+            match bytes.get(at)? {
+                b'"' => break,
+                b'\\' => at += 2,
+                0..0x20 => return None,
+                _ => at += 1,
+            }
+        }
+        self.at = at + 1;
+        self.text.get(start..at)
+    }
+
+    fn atom(&mut self) -> Option<Value<'a>> {
+        let rest = &self.text[self.at..];
+        let length = rest.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'+' | b'.')).count();
+        let word = &rest[..length];
+        self.at += length;
+        is_atom(word).then_some(Value::Atom(word))
+    }
+}
+
+/// Whether JSON reads `word` as something other than a string.
+fn is_atom(word: &str) -> bool {
+    matches!(word, "true" | "false" | "null") || {
+        let digits = word.strip_prefix('-').unwrap_or(word);
+        digits.starts_with(|first: char| first.is_ascii_digit()) && word.parse::<f64>().is_ok()
+    }
+}
+
+/// A value within so many tokens, as far as that is possible.
+fn spell(value: &Value, room: usize) -> Spelling {
+    let mut aim = room;
+    loop {
+        let mut writer = Writer::default();
+        writer.write(value, aim);
+        // Names, signs and notes take room as well. Then aim lower.
+        let cost = tokens::count(&writer.out);
+        if cost <= room || aim < room / 16 || aim < 32 {
+            return Spelling { text: writer.out, left_out: writer.left_out };
+        }
+        aim = (aim * room / cost).min(aim * 9 / 10);
+    }
+}
+
+#[derive(Default)]
+struct Writer {
+    out: String,
+    left_out: Vec<String>,
+}
+
+impl Writer {
+    fn write(&mut self, value: &Value, room: usize) {
+        let short = compact(value);
+        let cost = tokens::count(&short);
+        if let Some(table) = table(value, cost > room) {
+            let spelling = table.spell(room);
+            if tokens::count(&spelling.text) < cost {
+                self.out += &spelling.text;
+                spelling.left_out.iter().for_each(|what| self.leave_out(what));
+                return;
+            }
+        }
+        match value {
+            Value::Text(text) if cost > room => {
+                // A token of text has a little more than three letters. The
+                // first letters of a checksum say nothing.
+                let shown = clip(text, if is_code(text) { 0 } else { (room * 3).max(24) });
+                self.out += &format!("\"{shown}\"");
+                self.leave_out("the rest of long texts");
+            }
+            Value::List(items) if short.len() > WIDTH || cost > room => {
+                self.entries(['[', ']'], &items.iter().map(|item| (None, item)).collect::<Vec<_>>(), room);
+            }
+            Value::Map(entries) if short.len() > WIDTH || cost > room => {
+                self.entries(['{', '}'], &entries.iter().map(|(key, item)| (Some(*key), item)).collect::<Vec<_>>(), room);
+            }
+            _ => self.out += &short,
+        }
+    }
+
+    /// Entries one after the other, with a new line wherever one gets long.
+    /// Where there is no room for all, short ones stay whole and the others
+    /// get the same share each.
+    fn entries(&mut self, ends: [char; 2], entries: &[(Option<&str>, &Value)], room: usize) {
+        let name = |key: Option<&str>| key.map_or(0, |key| tokens::count(key) + 2);
+        let costs: Vec<usize> = entries.iter().map(|(key, value)| name(*key) + tokens::count(&compact(value)) + 1).collect();
+        let shown = (room / LEAST).max(4);
+        let mut hidden = 0..0;
+        if costs.iter().sum::<usize>() > room && entries.len() > shown {
+            hidden = shown - shown / 4..entries.len() - shown / 4;
+        }
+        let most = share(costs.iter().enumerate().filter(|(index, _)| !hidden.contains(index)).map(|(_, cost)| *cost).collect(), room);
+        self.out.push(ends[0]);
+        let mut line = self.out.len();
+        for (index, (key, value)) in entries.iter().enumerate() {
+            if hidden.contains(&index) {
+                if index == hidden.start {
+                    let what = counted(hidden.len(), if key.is_some() { "more key" } else { "more item" });
+                    self.out += &format!(" … {what} … ,");
+                    self.leave_out(if key.is_some() { "keys of long objects" } else { "items of long lists" });
+                }
+                continue;
+            }
+            let before = self.out.len();
+            if let Some(key) = key {
+                self.out += &format!("\"{key}\":");
+            }
+            self.write(value, most.saturating_sub(name(*key)));
+            let grown = self.out.len() - line > WIDTH || self.out[before..].contains('\n');
+            if grown && before > line {
+                self.out.insert(before, '\n');
+                line = before + 1;
+            }
+            if index + 1 < entries.len() {
+                self.out.push(',');
+            }
+        }
+        self.out.push(ends[1]);
+    }
+
+    fn leave_out(&mut self, what: &str) {
+        if !self.left_out.iter().any(|known| known == what) {
+            self.left_out.push(what.to_owned());
+        }
+    }
+}
+
+/// Whether a text is a checksum or a key, as no word is so long.
+pub fn is_code(text: &str) -> bool {
+    let text = text.rsplit(['-', ':']).next().unwrap_or(text);
+    text.len() >= 32 && !text.contains([' ', '.']) && !text.starts_with('{') && text.bytes().any(|byte| byte.is_ascii_digit())
+}
+
+/// The most that one may take, so that all together fit into the room.
+fn share(mut costs: Vec<usize>, room: usize) -> usize {
+    costs.sort_unstable();
+    let mut left = room;
+    for (index, cost) in costs.iter().enumerate() {
+        let each = left / (costs.len() - index);
+        if *cost > each {
+            return each;
+        }
+        left -= cost;
+    }
+    usize::MAX
+}
+
+/// A value without any spaces between its parts.
+fn compact(value: &Value) -> String {
+    fn add(value: &Value, out: &mut String) {
+        match value {
+            Value::Atom(word) => out.push_str(word),
+            Value::Text(text) => {
+                out.push('"');
+                out.push_str(text);
+                out.push('"');
+            }
+            Value::List(items) => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    add(item, out);
+                }
+                out.push(']');
+            }
+            Value::Map(entries) => {
+                out.push('{');
+                for (index, (key, item)) in entries.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    out.push('"');
+                    out.push_str(key);
+                    out.push_str("\":");
+                    add(item, out);
+                }
+                out.push('}');
+            }
+        }
+    }
+    let mut out = String::new();
+    add(value, &mut out);
+    out
+}
+
+/// Records with much the same keys, as a table.
+fn table(value: &Value, limited: bool) -> Option<Table> {
+    let entries: Vec<(Option<&str>, &Value)> = match value {
+        Value::List(items) => items.iter().map(|item| (None, item)).collect(),
+        // An object of objects, such as the packages of a lock file.
+        Value::Map(entries) => entries.iter().map(|(key, item)| (Some(*key), item)).collect(),
+        _ => return None,
+    };
+    if entries.len() < RECORDS || !entries.iter().all(|(_, item)| matches!(item, Value::Map(_))) {
+        return None;
+    }
+    let same = same_keys(entries.iter().map(|(_, item)| *item));
+    let mut records = Vec::with_capacity(entries.len());
+    for (key, item) in entries {
+        let mut cells: Vec<(String, String)> = key.map(|key| ("(key)".to_owned(), cell_text(key))).into_iter().collect();
+        flatten("", item, &same, &mut cells)?;
+        records.push(cells);
+    }
+    let mut columns: Vec<String> = Vec::new();
+    let mut place: HashMap<String, usize> = HashMap::new();
+    for (name, _) in records.iter().flatten() {
+        if !place.contains_key(name) {
+            place.insert(name.clone(), columns.len());
+            columns.push(name.clone());
+        }
+    }
+    let filled: usize = records.iter().map(Vec::len).sum();
+    // Different things in one list make a table with more holes than cells.
+    let mut gone = Vec::new();
+    if columns.len() > 60 || filled * 2 < columns.len() * records.len() {
+        if !limited {
+            return None;
+        }
+        // Then only what most of them have.
+        let common = |name: &String| records.iter().filter(|record| record.iter().any(|(own, _)| own == name)).count() * 2 >= records.len();
+        (columns, gone) = columns.into_iter().partition(common);
+        place = columns.iter().enumerate().map(|(index, name)| (name.clone(), index)).collect();
+    }
+    if columns.len() < 2 {
+        return None;
+    }
+    let rows = records.into_iter().map(|record| {
+        let mut row = vec![String::new(); columns.len()];
+        for (name, cell) in record {
+            if let Some(&column) = place.get(&name) {
+                row[column] = cell;
+            }
+        }
+        row
+    });
+    let rows = rows.collect();
+    Some(Table { columns, rows, gone })
+}
+
+/// The names of keys that hold an object with much the same keys in every
+/// record. They get a column for each of those.
+fn same_keys<'a>(records: impl Iterator<Item = &'a Value<'a>>) -> Vec<&'a str> {
+    let mut objects: Vec<(&str, usize, HashMap<&str, usize>)> = Vec::new();
+    for record in records {
+        let Value::Map(entries) = record else { continue };
+        for (key, item) in entries {
+            let Value::Map(inner) = item else { continue };
+            let index = objects.iter().position(|(known, _, _)| known == key).unwrap_or_else(|| {
+                objects.push((key, 0, HashMap::new()));
+                objects.len() - 1
+            });
+            let (_, count, keys) = &mut objects[index];
+            *count += 1;
+            for (key, _) in inner {
+                *keys.entry(key).or_default() += 1;
+            }
+        }
+    }
+    let alike = objects.into_iter().filter(|(_, count, keys)| keys.len() <= 8 && keys.values().all(|times| times * 2 >= *count));
+    alike.map(|(key, _, _)| key).collect()
+}
+
+/// The cells of one record.
+fn flatten(prefix: &str, value: &Value, same: &[&str], cells: &mut Vec<(String, String)>) -> Option<()> {
+    let Value::Map(entries) = value else { return None };
+    for (key, item) in entries {
+        // These would make the head of the table ambiguous.
+        if key.is_empty() || key.contains([',', ';', '=', ']', '\\']) {
+            return None;
+        }
+        let name = format!("{prefix}{key}");
+        if cells.iter().any(|(known, _)| *known == name) {
+            return None;
+        }
+        match item {
+            Value::Map(inner) if !inner.is_empty() && prefix.is_empty() && same.contains(key) => flatten(&format!("{name}."), item, same, cells)?,
+            Value::Text(text) => cells.push((name, cell_text(text))),
+            _ => cells.push((name, compact(item))),
+        }
+    }
+    Some(())
+}
+
+/// A string as a cell. It keeps its quotes where it could be mistaken.
+fn cell_text(text: &str) -> String {
+    let plain = !text.is_empty() && !text.contains([',', '\\', '\n']) && !text.starts_with([' ', '[', '{', '…']) && !text.ends_with(' ') && !is_atom(text);
+    if plain { text.to_owned() } else { format!("\"{text}\"") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spelled(text: &str, room: usize) -> Spelling {
+        let (value, length) = read(text).expect("JSON");
+        assert_eq!(length, text.trim_end().len());
+        spell(&value, room)
+    }
+
+    #[test]
+    fn keeps_every_value_as_written() {
+        let text = r#"{ "a": 1.0, "b": [ 1e10, -0, 12345678901234567890 ], "c": "x\"y\u00e9", "d": {}, "e": [], "f": null }"#;
+        assert_eq!(spelled(text, usize::MAX).text, r#"{"a":1.0,"b":[1e10,-0,12345678901234567890],"c":"x\"y\u00e9","d":{},"e":[],"f":null}"#);
+    }
+
+    #[test]
+    fn refuses_what_is_not_json() {
+        for text in ["{a: 1}", "[1, 2", "{\"a\" 1}", "[01x]", "[1,]", "nul", "", "{\"a\":\"\n\"}", "[+1]"] {
+            assert!(read(text).is_none(), "{text}");
+        }
+        assert!(read(&"[".repeat(5000)).is_none());
+    }
+
+    #[test]
+    fn records_become_a_table() {
+        let rows: Vec<String> = (0..5)
+            .map(|n| format!(r#"{{"id": {n}, "name": "item {n}", "kind": "tool", "by": {{"who": "ann"}}, "uses": {{"part{n}": 1, "other{n}": 2}}}}"#))
+            .collect();
+        assert_eq!(
+            spelled(&format!("[{}]", rows.join(", ")), usize::MAX).text,
+            "[5 rows; columns id,name,uses; the same in every row: kind=tool, by.who=ann]\n0,item 0,{\"part0\":1,\"other0\":2}\n1,item 1,{\"part1\":1,\"other1\":2}\n2,item 2,{\"part2\":1,\"other2\":2}\n3,item 3,{\"part3\":1,\"other3\":2}\n4,item 4,{\"part4\":1,\"other4\":2}"
+        );
+    }
+
+    #[test]
+    fn cells_cannot_be_mistaken_for_other_values() {
+        for (text, cell) in [("a", "a"), ("1", "\"1\""), ("true", "\"true\""), ("", "\"\""), ("a, b", "\"a, b\""), (" a", "\" a\""), ("v1", "v1")] {
+            assert_eq!(cell_text(text), cell);
+        }
+    }
+
+    #[test]
+    fn a_long_document_shows_some_of_every_part() {
+        let versions: Vec<String> = (0..300).map(|n| format!("\"1.0.{n}\"")).collect();
+        let scripts: Vec<String> = (0..20).map(|n| format!("\"step{n}\":\"{}\"", "run the tool and then the next ".repeat(n + 1))).collect();
+        let text = format!(r#"{{"name":"shop","versions":[{}],"scripts":{{{}}},"license":"MIT"}}"#, versions.join(","), scripts.join(","));
+        let short = spelled(&text, 700);
+        assert!(tokens::count(&short.text) < 800, "{}", short.text);
+        assert!(short.text.starts_with("{\"name\":\"shop\",") && short.text.ends_with("\"license\":\"MIT\"}"), "{}", short.text);
+        assert!(short.text.contains("more items …") && short.text.contains("\"1.0.299\"]"), "{}", short.text);
+        assert!((0..20).all(|n| short.text.contains(&format!("\"step{n}\":"))), "{}", short.text);
+        assert_eq!(short.left_out, ["items of long lists", "the rest of long texts"]);
+    }
+
+    #[test]
+    fn divides_the_room() {
+        assert_eq!(share(vec![5, 100, 200], 105), 50);
+        assert_eq!(share(vec![5, 100, 200], 305), usize::MAX);
+    }
+}

@@ -1,0 +1,8 @@
+/target
+/dist
+/plugin/bin
+/plugin/lib/client.js
+/plugin/LICENSE
+/plugin/THIRD_PARTY_NOTICES.md
+node_modules
+.DS_Store

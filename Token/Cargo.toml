@@ -1,0 +1,28 @@
+[package]
+name = "dsh-token"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Shorter spellings of tool results for a DeepSeek Harness plugin"
+publish = false
+
+[lib]
+name = "dsh_token"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true
+panic = "abort"
