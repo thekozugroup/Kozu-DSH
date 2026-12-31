@@ -221,8 +221,14 @@ test('nothing runs by itself until somebody turns it on, and then after a whole 
 })
 
 test('one that was due while DSH was closed runs a minute after the start', async (t) => {
-  const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily', projectsAfter: 0 }, ages: { 'a-1': 40 } })
+  const { dsh, due, cleanup, make, later } = setup(t, { settings: { cleanup: 'daily', projectsAfter: 0 }, ages: { 'a-1': 40 } })
   write(FILE(), due)
+  const ended = make()
+  ended.start()
+  ended.stop()
+  await later(MINUTE)
+  await later(5 * MINUTE)
+  assert.equal(dsh.listed, 0, 'and not at all once DSH has ended')
   cleanup.start()
   await later(MINUTE - 1000)
   assert.deepEqual(dsh.changes, [])

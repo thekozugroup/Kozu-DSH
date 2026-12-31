@@ -265,18 +265,21 @@ export class Removal {
       try {
         const project = registry.get(use.id)
         if (project === undefined) continue
-        if (use.folders.length === 1) {
-          // Somebody can have started a thread meanwhile, and that one comes back with the others.
+        const { resources } = registry.environments.require(project.defaultEnvironmentId)
+        const others = resources.filter((/** @type {any} */ resource) => resource.path !== entry.path)
+        // Somebody can have given it another folder meanwhile.
+        if (others.length === resources.length) continue
+        if (others.length > 0) await registry.environments.setResources(project.defaultEnvironmentId, others)
+        else {
+          // Or started a thread, and that one comes back with the others.
           const added = project.sessionIds.filter((/** @type {string} */ id) => !use.threads.includes(id))
-          if (added.length > 0) {
+          const archived = await registry.archiveAllSessions(use.id).catch(() => []) ?? []
+          if (added.length + archived.length > 0) {
             use.threads = [...added, ...use.threads]
-            use.archived = [...use.archived, ...await registry.archiveAllSessions(use.id).catch(() => []) ?? []]
+            use.archived = [...use.archived, ...archived]
             await this.#write(entry)
           }
           await registry.delete(use.id)
-        } else {
-          const resources = registry.environments.require(project.defaultEnvironmentId).resources.filter((/** @type {any} */ resource) => resource.path !== entry.path)
-          if (resources.length > 0) await registry.environments.setResources(project.defaultEnvironmentId, resources)
         }
       } catch (error) {
         this.log(`cannot remove a project from the list: ${messageOf(error)}`)

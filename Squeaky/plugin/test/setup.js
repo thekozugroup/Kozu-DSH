@@ -81,7 +81,8 @@ const engine = `export class Core {
 }`
 registerHooks({
   resolve: (name, from, next) => {
-    const by = from.parentURL?.split('/').at(-1)
+    // A test can load a file once more with something behind a question mark.
+    const by = from.parentURL?.split('/').at(-1).split('?')[0]
     const source = name === './core.js' && by === 'index.js' ? engine : name === 'node:timers/promises' && by === 'removal.js' ? waits : Object.hasOwn(modules, name) ? modules[name] : undefined
     return source === undefined ? next(name, from) : { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true }
   },

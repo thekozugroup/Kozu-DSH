@@ -145,6 +145,12 @@ test('a project with another folder keeps that one, and its threads there', asyn
   assert.deepEqual([dsh.titles, folders(), dsh.archived], [['both'], [work('b')], ['a1']])
   await removal.restore(ids(outcome))
   assert.deepEqual([dsh.titles, folders(), dsh.archived], [['both'], [work('a'), work('b')], []], 'and in the order they had')
+
+  // One of the threads starts to work in the last moment.
+  const { archiveSession } = dsh.workspaceRegistry
+  dsh.workspaceRegistry.archiveSession = (id) => { dsh.active.add(id); return archiveSession(id) }
+  assert.deepEqual(codes(await removal.remove([item('a')])), ['working'])
+  assert.deepEqual([existsSync(work('a')), folders(), dsh.archived, read(FILE())], [true, [work('a'), work('b')], [], []])
 })
 
 test('two at once: the second is told that the first is at it', async () => {
@@ -157,8 +163,8 @@ test('two at once: the second is told that the first is at it', async () => {
 test('two at once: what comes back only comes once', async () => {
   const { dsh, engine, removal } = setup()
   const done = ids(await removal.remove([item('a')]))
-  const [first, second] = await Promise.all([removal.restore(done), removal.restore(done)])
-  assert.deepEqual([codes(first), codes(second), engine.asked('restore').length], [[], ['busy'], 1])
+  const both = await Promise.all([removal.restore(done), removal.restore(done)])
+  assert.deepEqual([both.flatMap(codes), both.flatMap(titles), engine.asked('restore').length], [['busy'], ['a'], 1])
   assert.deepEqual([dsh.titles, dsh.archived], [['a', 'b'], []])
 })
 
@@ -321,12 +327,12 @@ test('the next start does not touch a project that something happens with right 
 test('an engine that ended before it could answer is asked once it is back', async () => {
   const { dsh, engine, removal } = setup()
   const { remove } = engine.answers
-  let result, tries = 0
-  engine.answers.remove = (params) => { result = remove(params); throw refusal('core_unavailable') }
-  engine.answers.outcome = () => { if (tries++ === 0) throw refusal('core_unavailable'); return result }
+  let result, back
+  engine.answers.remove = (params) => { result = remove(params); back = performance.now() + 100; throw refusal('core_unavailable') }
+  engine.answers.outcome = () => { if (performance.now() < back) throw refusal('core_unavailable'); return result }
   const outcome = await removal.remove([item('a')])
   assert.deepEqual([codes(outcome), titles(outcome), outcome.bytes, dsh.titles], [[], ['a'], 100, ['b']])
-  assert.deepEqual(engine.asked('outcome'), [{ receipt: outcome.done[0].id }, { receipt: outcome.done[0].id }])
+  assert.deepEqual([...new Set(engine.asked('outcome').map(({ receipt }) => receipt))], ids(outcome))
   assert.deepEqual((await removal.shown()).map(({ place }) => place), ['trash'])
 })
 
@@ -365,7 +371,7 @@ test('a thread that was started meanwhile goes and comes with its project', asyn
 
 test('a project that DSH could not forget is forgotten at the next start', async () => {
   const { dsh, removal, make } = setup((dsh) => {
-    dsh.project('both', work('a'), work('b'))
+    dsh.project('both', work('b'), work('a'))
     dsh.project('a', work('a'))
     dsh.thread('a1', work('a'))
   })
@@ -377,10 +383,21 @@ test('a project that DSH could not forget is forgotten at the next start', async
   assert.deepEqual([codes(outcome), dsh.titles, dsh.warnings.length], [[], ['a', 'both'], 2])
   dsh.workspaceRegistry.delete = forget
   await make().recover()
-  assert.deepEqual([dsh.titles, folders()], [['both'], [work('a'), work('b')]])
+  assert.deepEqual([dsh.titles, folders()], [['both'], [work('b'), work('a')]])
   environments.setResources = setResources
+  const again = make()
+  renameSync(at('trash', 'a'), work('a'))
+  await again.returned()
+  assert.deepEqual([dsh.titles, folders()], [['a', 'both'], [work('b'), work('a')]], 'one that comes back before that is not in there twice')
+  dsh.workspaceRegistry.delete = environments.setResources = async () => { throw new Error('not now') }
+  assert.deepEqual(codes(await again.remove([item('a')])), [])
+  dsh.workspaceRegistry.delete = forget
+  environments.setResources = setResources
+  // Somebody uses one of the two for something else by now.
+  await setResources('e-a', [{ kind: 'dir', path: work('c') }])
   await make().recover()
-  assert.deepEqual([dsh.titles, folders(), dsh.warnings.length], [['both'], [work('b')], 3])
+  assert.deepEqual([dsh.titles, folders(), dsh.warnings.length], [['a', 'both'], [work('b')], 5])
+  await dsh.workspaceRegistry.delete('p-a')
   // Somebody got it from the server again. That is another project.
   mkdirSync(work('a'))
   dsh.project('a', work('a'))
@@ -463,6 +480,7 @@ test('caches and throwaway files are cleared one project at a time, and it is lo
   const { id } = item('a')
   const { clear } = engine.answers
   checks.found(report(work('a')))
+  checks.note(work('a'), refusal('busy', 'node'))
   let end
   engine.answers.clear = () => new Promise((resolve) => { end = () => { resolve(clear) } })
   const clearing = removal.tidy(id, 'clear')
@@ -470,6 +488,7 @@ test('caches and throwaway files are cleared one project at a time, and it is lo
   await assert.rejects(removal.tidy(id, 'discard', ['x']), { code: 'busy' })
   end()
   assert.equal((await clearing).bytes, 9)
+  assert.equal(checks.problem(work('a')), undefined, 'what went wrong before does not count any more')
   engine.answers.clear = clear
   await removal.tidy(id, 'discard', ['tmp_x.py'])
   await settle()
