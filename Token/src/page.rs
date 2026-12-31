@@ -59,14 +59,29 @@ impl Spelling {
     }
 
     pub fn leave_out(&mut self, what: impl Into<String>) {
-        let what = what.into();
-        if !self.left_out.contains(&what) {
-            self.left_out.push(what);
-        }
+        add_missing(&mut self.left_out, what.into());
     }
 
     fn tokens(&self) -> usize {
         tokens::count(&self.text)
+    }
+}
+
+/// Puts one more thing on a list of what is missing. Numbers of the same things
+/// are added up.
+pub fn add_missing(list: &mut Vec<String>, what: String) {
+    let sum = |known: &String| -> Option<String> {
+        let (known, new): (Vec<&str>, Vec<&str>) = (known.split(' ').collect(), what.split(' ').collect());
+        let word = |(known, new): (&&str, &&str)| match (known.parse::<usize>(), new.parse::<usize>()) {
+            (Ok(known), Ok(new)) => Some((known + new).to_string()),
+            _ => (known == new).then(|| (*new).to_owned()),
+        };
+        let words: Option<Vec<String>> = known.iter().zip(&new).map(word).collect();
+        words.filter(|_| known.len() == new.len()).map(|words| words.join(" "))
+    };
+    match list.iter_mut().find_map(|known| sum(known).map(|sum| (known, sum))) {
+        Some((known, sum)) => *known = sum,
+        None => list.push(what),
     }
 }
 
@@ -208,9 +223,7 @@ impl<'a> Page<'a> {
     }
 
     pub fn leave_out(&mut self, what: String) {
-        if !self.left_out.contains(&what) {
-            self.left_out.push(what);
-        }
+        add_missing(&mut self.left_out, what);
     }
 
     /// All lines that have no final spelling.
@@ -276,7 +289,7 @@ fn is_shorter(lines: &[Line], kept: &[Part], spelling: &Spelling) -> bool {
         Part::Done(text) => tokens::count(text) + 1,
     });
     let after = kept.sum::<usize>() + spelling.tokens() + 1;
-    let percent = if spelling.left_out.is_empty() { 5 } else { 10 };
+    let percent = if spelling.left_out.is_empty() { 3 } else { 10 };
     after + 8 < before && after * 100 < before * (100 - percent)
 }
 
@@ -385,6 +398,23 @@ mod tests {
         assert_eq!(lines(Room::new(4000, 40_000)), 96);
         // Never nothing at all.
         assert_eq!(lines(Room::new(1, 1_000_000)), 6);
+    }
+
+    #[test]
+    fn adds_up_what_is_missing() {
+        let mut list = Vec::new();
+        for what in [
+            "156 of 162 changed lines",
+            "some columns",
+            "93 of 95 changed lines",
+            "some columns",
+            "93 of 95 rows",
+            "the names of 3 passed tests",
+            "the names of 4 passed tests",
+        ] {
+            add_missing(&mut list, what.to_owned());
+        }
+        assert_eq!(list, ["249 of 257 changed lines", "some columns", "93 of 95 rows", "the names of 7 passed tests"]);
     }
 
     #[test]

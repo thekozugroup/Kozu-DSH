@@ -11,6 +11,7 @@ pub mod command;
 pub mod diff;
 pub mod excerpt;
 pub mod failures;
+pub mod file;
 pub mod html;
 pub mod json;
 pub mod listing;
@@ -42,13 +43,11 @@ pub struct Short {
 
 /// What DeepSeek Harness itself would cut a result down to.
 const MOST: usize = 12_000;
-/// What leaving something out has to save. Naming it and the place of the
-/// complete output costs about a third of this.
-const WORTH: usize = 200;
 /// So many times the budget may stay as it is. Whoever misses something has to
 /// ask again, and that costs more than a small cut saves.
 const ENOUGH: usize = 2;
-/// What a cut has to save that may take what was asked for.
+/// What leaving something out has to save. Whoever needs it after all sends one
+/// more request, and that costs more than this.
 const CUT: usize = 1000;
 
 /// A shorter spelling of what a command printed, or `None` where there is
@@ -62,6 +61,11 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
         return None;
     }
     let before = tokens::count(output);
+    if source == Source::Numbered {
+        let text = file::renumber(output)?;
+        let after = tokens::count(&text);
+        return (after < before).then_some(Short { text, left_out: Vec::new(), before, after });
+    }
     let plain = clean::clean(output);
     let ordered = command::is_sorted(command);
     let local = command::is_local(command);
@@ -96,9 +100,12 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
         }
     }
     let mut text = noise::shorten_rulers(&page.text());
-    if !page.left_out.is_empty() && tokens::count(&text) + WORTH > before {
-        page = spell(whole, true, false);
-        text = noise::shorten_rulers(&page.text());
+    if !page.left_out.is_empty() {
+        let complete = spell(whole, true, false);
+        let all = noise::shorten_rulers(&complete.text());
+        if tokens::count(&text) + CUT > tokens::count(&all) {
+            (page, text) = (complete, all);
+        }
     }
     let after = tokens::count(&text);
     (after < before).then_some(Short { text, left_out: page.left_out, before, after })
@@ -124,6 +131,9 @@ fn run(page: &mut Page, source: Source, command: &str) {
     messages::gather(page);
     messages::gather_by_text(page);
     noise::count_steps(page);
+    if source != Source::All {
+        paths::group_changes(page);
+    }
     // The rest could be the text of a file.
     if source != Source::None {
         return;

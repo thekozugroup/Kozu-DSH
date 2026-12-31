@@ -73,6 +73,8 @@ pub enum Place {
     Items,
     /// Its first cell is its name.
     Keys,
+    /// It is an item of a list, and its first cell is the name of that list.
+    Lists,
 }
 
 pub struct Table {
@@ -159,6 +161,11 @@ impl Table {
         if columns.iter().filter(|column| matches!(column, Column::Own(..))).count() > places.len() {
             head += ", then others as name=value";
         }
+        if matches!(self.place, Place::Lists) {
+            let is_alone = |row: &Vec<String>| row[1..].iter().all(String::is_empty);
+            head += "; each row is an item of the list of its key";
+            head += if self.rows.iter().any(is_alone) { ", a key alone has an empty list" } else { "" };
+        }
         let quoted = |part: &str| if part.trim() == part { part.to_owned() } else { format!("\"{part}\"") };
         for (name, column) in self.columns.iter().zip(&columns) {
             match column {
@@ -172,17 +179,17 @@ impl Table {
         }
         let same = named(|column| if let Column::Same(value) = column { Some(value) } else { None });
         if !same.is_empty() {
-            head += &format!("; the same in every row: {same}");
+            head += &format!("; further columns, the same in every row: {same}");
         }
         let usual = named(|column| if let Column::Usual(value) = column { Some(value) } else { None });
         if !usual.is_empty() {
-            head += &format!("; unless a row says otherwise: {usual}");
+            head += &format!("; further columns, unless a row says otherwise: {usual}");
         }
         let hidden = self.columns.iter().zip(&columns).filter(|(_, column)| matches!(column, Column::Hidden)).map(|(name, _)| name);
         let hidden = by_prefix(hidden.chain(&self.gone).map(String::as_str));
         if !hidden.is_empty() {
             head += &format!("; not shown: {hidden}");
-            spelling.leave_out(format!("the columns {hidden}"));
+            spelling.leave_out("some columns");
         }
         if self.rows.iter().any(|row| places.iter().any(|index| row[*index].is_empty())) {
             head += "; an empty cell means no value";
@@ -242,8 +249,8 @@ impl Table {
         let place = match self.place {
             Place::Lines(start) => lines(start + from, start + to - 1),
             Place::Items => format!(".[{from}:{to}]"),
-            Place::Keys if to - from == 1 => name(from),
-            Place::Keys => format!("{} to {}", name(from), name(to - 1)),
+            Place::Keys | Place::Lists if to - from == 1 => name(from),
+            Place::Keys | Place::Lists => format!("{} to {}", name(from), name(to - 1)),
         };
         format!("[{}: {place}]", counted(to - from, "more row"))
     }
@@ -456,7 +463,7 @@ mod tests {
         let table = table(10, |n| [n.to_string(), if n == 7 { "failed" } else { "ok" }.into(), "tool".into(), format!("line {n}")]);
         assert_eq!(
             table.spell(usize::MAX).text,
-            "[10 rows; columns id,note; the same in every row: kind=tool; unless a row says otherwise: state=ok]\n0,line 0\n1,line 1\n2,line 2\n3,line 3\n4,line 4\n5,line 5\n6,line 6\n7,line 7 state=failed\n8,line 8\n9,line 9"
+            "[10 rows; columns id,note; further columns, the same in every row: kind=tool; further columns, unless a row says otherwise: state=ok]\n0,line 0\n1,line 1\n2,line 2\n3,line 3\n4,line 4\n5,line 5\n6,line 6\n7,line 7 state=failed\n8,line 8\n9,line 9"
         );
     }
 
@@ -581,15 +588,19 @@ mod tests {
             gone: Vec::new(),
             place: Place::Items,
         };
-        assert_eq!(table.spell(usize::MAX).text, "[5 rows; columns a; the same in every row: b=c=null, d=(none)]\n0\n1\n2\n3\n4");
+        assert_eq!(table.spell(usize::MAX).text, "[5 rows; columns a; further columns, the same in every row: b=c=null, d=(none)]\n0\n1\n2\n3\n4");
     }
 
     #[test]
     fn checksums_go_before_rows() {
         let table = table(60, |n| [format!("part{n}"), format!("sha512-{}{n:02}", "aB3xYz9QkLmN0pRs".repeat(5)), "tool".into(), format!("1.0.{n}")]);
         let short = table.spell(700);
-        assert!(short.text.starts_with("[60 rows; columns id,note; the same in every row: kind=tool; not shown: state]\npart0,1.0.0\n"), "{}", short.text);
+        assert!(
+            short.text.starts_with("[60 rows; columns id,note; further columns, the same in every row: kind=tool; not shown: state]\npart0,1.0.0\n"),
+            "{}",
+            short.text
+        );
         assert!(short.text.ends_with("\npart59,1.0.59"), "{}", short.text);
-        assert_eq!(short.left_out, ["the columns state"]);
+        assert_eq!(short.left_out, ["some columns"]);
     }
 }

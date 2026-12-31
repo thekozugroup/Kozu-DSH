@@ -112,7 +112,7 @@ pub fn shorten_history(page: &mut Page) {
             return Step::Skip(1);
         }
         let spell = |most: usize| {
-            let mut hidden = 0;
+            let mut cut = false;
             let mut out = Vec::new();
             for (head, message) in &commits {
                 out.push(head.clone());
@@ -120,13 +120,13 @@ pub fn shorten_history(page: &mut Page) {
                 let shown = if message.len() <= most.saturating_add(1) { message.len() } else { most };
                 out.extend(message[..shown].iter().map(|line| line.text.to_owned()));
                 if let (Some(first), Some(last)) = (message.get(shown), message.last()) {
-                    hidden += 1;
+                    cut = true;
                     out.push(not_shown(first.number, last.number));
                 }
             }
             let mut spelling = Spelling::whole(&out);
-            if hidden > 0 {
-                spelling.leave_out(format!("the rest of {}", counted(hidden, "commit message")));
+            if cut {
+                spelling.leave_out("the rest of long commit messages");
             }
             spelling
         };
@@ -237,6 +237,6 @@ mod tests {
                 "{short}\nfix: it\n\nOne more reason for this change.\n[lines 9-37 not shown]\n{short}\nfix: it\n\nOne more reason for this change.\n[lines 47-75 not shown]\n"
             )
         );
-        assert_eq!(left_out, ["the rest of 2 commit messages"]);
+        assert_eq!(left_out, ["the rest of long commit messages"]);
     }
 }

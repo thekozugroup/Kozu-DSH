@@ -14,8 +14,8 @@ const LIMIT = 2_000
 const FIRST = 30_000
 
 /**
- * @typedef {{ text: string, lossy: boolean, before: number, after: number }} Short - with the tokens of what the model
- *   would read otherwise, and of `text`
+ * @typedef {{ text: string, missing: string, before: number, after: number }} Short - what is missing from `text`, in
+ *   words, and the tokens of what the model would read otherwise and of `text`
  * @typedef {{ shorten: string, command: string, budget: number, shown: string }} ShortenJob - `shown` is what the model
  *   would read otherwise. With a budget of 0 nothing may be left out.
  * @typedef {{ count: string }} CountJob

@@ -11,6 +11,8 @@ pub enum Source {
     /// Of a tool of an MCP server. It may be a page that the model edits next,
     /// so only data gets another spelling.
     Server,
+    /// Of the tool that reads files, with a number before every line.
+    Numbered,
 }
 
 /// Ends of names of files that programs write.
@@ -29,6 +31,9 @@ const LINES: usize = 400;
 pub fn source(command: &str) -> Source {
     if command.starts_with("mcp__") {
         return Source::Server;
+    }
+    if command == "read" {
+        return Source::Numbered;
     }
     let (mut files, mut others) = (0, 0);
     for step in without_quoted_signs(command).split(['\n', ';', '&']) {

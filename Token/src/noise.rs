@@ -410,7 +410,7 @@ pub fn refer_back(page: &mut Page) {
         let Some(Again { count, block, from }) = again.get(&lines[0].number) else { return Step::Skip(1) };
         let name = &names[*block];
         let text = match (from, count) {
-            (0, count) if *count == blocks[*block].count => format!("[block {name} again]"),
+            (0, count) if *count == blocks[*block].count => format!("[all {count} lines of block {name} again]"),
             (0, count) => format!("[the first {count} lines of block {name} again]"),
             (from, count) => format!("[lines {}-{} of block {name} again]", from + 1, from + count),
         };
@@ -626,9 +626,9 @@ mod tests {
             format!(
                 "{}{}{}{}end",
                 one("one", 4, &format!("[block A, the next 6 lines:]\n{trace}")),
-                one("two", 9, "[block A again]"),
+                one("two", 9, "[all 6 lines of block A again]"),
                 one("three", 11, "[the first 4 lines of block A again]"),
-                one("four", 13, "[block A again]")
+                one("four", 13, "[all 6 lines of block A again]")
             )
         );
         assert_eq!(pass("a\nb\nc\na\nb\nc", refer_back), "a\nb\nc\na\nb\nc");
@@ -642,7 +642,7 @@ mod tests {
         assert_eq!(
             short,
             format!(
-                "one\n[block A, the next 3 lines:]\n{code}\nE       KeyError: 'x'\n\nsrc/a.py:7: KeyError\n[block A again]\ntwo\n[block A again]\nE       KeyError: 'x'\n\nsrc/a.py:7: KeyError\n[block A again]\n"
+                "one\n[block A, the next 3 lines:]\n{code}\nE       KeyError: 'x'\n\nsrc/a.py:7: KeyError\n[all 3 lines of block A again]\ntwo\n[all 3 lines of block A again]\nE       KeyError: 'x'\n\nsrc/a.py:7: KeyError\n[all 3 lines of block A again]\n"
             )
         );
     }
@@ -658,6 +658,9 @@ mod tests {
             refer_back(page);
         });
         let counted = "nothing has changed since the last time this was printed\n[the line above 8 more times]";
-        assert_eq!(short, format!("[block A, the next 3 lines:]\n{}\n{counted}\n[block A again]\n{counted}\n[block A again]", lines.join("\n")));
+        assert_eq!(
+            short,
+            format!("[block A, the next 3 lines:]\n{}\n{counted}\n[all 3 lines of block A again]\n{counted}\n[all 3 lines of block A again]", lines.join("\n"))
+        );
     }
 }

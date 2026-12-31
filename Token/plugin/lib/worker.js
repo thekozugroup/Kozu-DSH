@@ -37,9 +37,9 @@ function shorten({ shorten: output, command, budget, shown }) {
   if (length === 0) return undefined
   const answer = decoder.decode(new Uint8Array(engine.memory.buffer, engine.answer(), length))
   const end = answer.indexOf('\n')
-  // The first line has the tokens before and after, and what is left out.
+  // The first line has the tokens before and after, and what is missing.
   const [before, after, ...missing] = answer.slice(0, end).split(' ')
-  return { text: answer.slice(end + 1), lossy: missing.join('') !== '', before: shown === output ? Number(before) : count(shown), after: Number(after) }
+  return { text: answer.slice(end + 1), missing: missing.join(' '), before: shown === output ? Number(before) : count(shown), after: Number(after) }
 }
 
 parentPort?.on('message', (/** @type {any} */ job) => {

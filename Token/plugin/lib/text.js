@@ -12,16 +12,17 @@ export const kindOf = tool => /^(?:bash|pwsh|job_output)$/.test(tool) ? 'command
         : /^web_/.test(tool) ? 'web'
           : tool.startsWith('mcp__') ? 'mcp' : 'other'
 
-/** Whether the text of a tool is made of lines or data that programs print. What other tools return stays as it is, above all files. @param {string} tool */
-export const isPrinted = tool => ['commands', 'searches', 'lists', 'mcp'].includes(kindOf(tool))
+/** Whether the engine knows the texts of a tool: what programs print, and files, of which only the line numbers get shorter. @param {string} tool */
+export const isKnown = tool => ['commands', 'searches', 'lists', 'files', 'mcp'].includes(kindOf(tool))
 
 /**
- * What was run, for the engine: a shell command, or the name of a tool of an MCP server. If the server got the path of a
- * file, it counts as `cat`, because whoever edits the file needs every letter of it.
+ * What was run, for the engine: a shell command, `read`, or the name of a tool of an MCP server. If the server got the
+ * path of a file, it counts as `cat`, because whoever edits the file needs every letter of it.
  * @param {string} tool @param {any} args @param {any} value - what the tool returned
  */
 export function commandOf(tool, args, value) {
   if (tool === 'job_output') return /^(?:bash|pwsh)$/.test(value?.job?.kind) ? value.job.label : ''
+  if (tool === 'read') return tool
   if (!tool.startsWith('mcp__')) return String(args?.command ?? '')
   const files = Object.entries(args ?? {}).flatMap(([name, given]) => /path|file|uri/i.test(name) ? given : [])
   return files.length === 0 ? tool : `cat ${files.map(file => String(file).replace(/[^\w./-]/g, '_')).join(' ')}`
@@ -67,11 +68,11 @@ export function comesFrom(shown, full) {
 /** The lines in which DSH says how a command ended. They stay last, because its terminal card looks for them there. */
 const ENDING = /(?:(?:^|\n)\[(?:exit code: |killed by signal: |timed out after |stopped: |sandbox: |still running after |status: |Command finished with exit code )[^\n]*\])+$/
 
-/** Names the file of the complete output in the words of DSH's own shell tools. @param {string} text @param {string} path */
-export function withFile(text, path) {
+/** Says below a text what is missing from it, and where all of it is. @param {string} text @param {string} missing @param {string} path */
+export function withNote(text, missing, path) {
   const end = ENDING.exec(text)?.index ?? text.length
   const body = text.slice(0, end)
-  return `${body}${body === '' || body.endsWith('\n') ? '' : '\n'}[output truncated; full output: ${path}]${text.slice(end)}`
+  return `${body}${body === '' || body.endsWith('\n') ? '' : '\n'}[left out: ${missing}. Complete original output: ${path}]${text.slice(end)}`
 }
 
 /** A stream of a shell: DSH shows the end of a long one and keeps all of it in a file. @typedef {{ text: string, truncated: boolean, spillPath?: string }} Stream */

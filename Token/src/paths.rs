@@ -20,6 +20,30 @@ pub fn group(page: &mut Page) {
     });
 }
 
+/// The files of a commit with the size of their changes. The sum below the list
+/// tells it from the text of a file that is printed beside it.
+pub fn group_changes(page: &mut Page) {
+    let room = page.room;
+    page.each(|lines| {
+        let count = run(lines, |line| change(line).is_some());
+        let sum = lines.get(count).map_or("", |line| line.text.trim_start());
+        let is_sum = sum.split_once(" file").is_some_and(|(files, rest)| files.parse::<usize>().is_ok() && rest.contains(" changed, "));
+        if count < MIN || !is_sum {
+            return Step::Skip(count);
+        }
+        let folders = folders(lines[..count].iter().filter_map(|line| change(line.text)).collect(), false);
+        Step::Spell(count, room.fit(spell(&folders, true, usize::MAX), |items| spell(&folders, true, items)))
+    });
+}
+
+/// `src/a.ts | 12 ++--` or `src/{old => new}/b.png | Bin 0 -> 512 bytes`.
+fn change(line: &str) -> Option<Entry<'_>> {
+    let (path, after) = line.strip_prefix(' ')?.rsplit_once(" | ")?;
+    let (path, after) = (path.trim(), after.trim_start());
+    let fits = after.starts_with("Bin") || after.split(' ').next().is_some_and(|number| number.parse::<usize>().is_ok());
+    (fits && !path.is_empty()).then_some(Entry { before: "", path, after })
+}
+
 /// A path with what a program says about it, such as its size.
 struct Entry<'a> {
     before: &'a str,
@@ -45,10 +69,8 @@ fn parse(line: &str) -> Option<Entry<'_>> {
     if is_path(text) || is_spaced_path(text) {
         return Some(Entry { before: "", path: text, after: "" });
     }
-    // git diff --stat: `src/a.ts | 12 ++--`.
-    if let Some((path, after)) = text.split_once(" | ") {
-        let (path, after) = (path.trim_end(), after.trim_start());
-        return (is_path(path) && after.starts_with(|first: char| first.is_ascii_digit() || first == 'B')).then_some(Entry { before: "", path, after });
+    if text.contains(" | ") {
+        return change(line).filter(|entry| is_path(entry.path));
     }
     // wc, du, git status: `12 src/a.ts`, `4.0K<tab>src`, `?? src/b.ts`.
     let (before, path) = text.split_once('\t').or_else(|| text.rsplit_once(' '))?;
@@ -95,8 +117,12 @@ fn is_spaced_name(name: &str) -> bool {
 }
 
 /// A path as its folder and the name in it. A folder's own name keeps its slash.
+/// In `src/{old => new}/a.ts` everything after `src/` is the name.
 pub fn split(path: &str) -> (&str, &str) {
-    let end = path.strip_suffix('/').unwrap_or(path);
+    let end = match path.strip_suffix('/').unwrap_or(path) {
+        path if path.contains(" => ") => &path[..path.find('{').unwrap_or(0)],
+        path => path,
+    };
     path.split_at(end.rfind('/').map_or(0, |at| at + 1))
 }
 
@@ -303,6 +329,28 @@ mod tests {
             ),
             "{out}"
         );
+    }
+
+    #[test]
+    fn groups_the_files_of_a_commit() {
+        let changes = [
+            " packages/client/app/src/a.ts               |  12 ++--",
+            " packages/client/app/src/{old => new}/b.png | Bin 0 -> 512 bytes",
+            " packages/client/app/src/{one.ts => two.ts} |   0",
+            " packages/client/app/src/c.ts               | 100 +++++++",
+            " packages/client/app/src/d.ts               |   2 +-",
+            " \"docs/\\303\\274.md\"                         |   2 +-",
+            " docs/a.md => notes/b.md                    |   4 ++--",
+        ];
+        let text = format!("{}\n 7 files changed, 62 insertions(+), 58 deletions(-)\n", changes.join("\n"));
+        assert_eq!(
+            try_pass(&text, Room::ALL, group_changes).0,
+            "[7 paths; each line is a folder and the names in it]\n\
+             packages/client/app/src/: a.ts 12 ++--, \"{old => new}/b.png\" Bin 0 -> 512 bytes, \"{one.ts => two.ts}\" 0, c.ts 100 +++++++, d.ts 2 +-\n\
+             \"docs/\\303\\274.md\" 2 +-\ndocs/a.md => notes/b.md 4 ++--\n 7 files changed, 62 insertions(+), 58 deletions(-)\n"
+        );
+        let table = text.replace(" 7 files changed, 62 insertions(+), 58 deletions(-)", " total | 118");
+        assert_eq!(try_pass(&table, Room::ALL, group_changes).0, table);
     }
 
     #[test]

@@ -26,7 +26,8 @@ if (packages) {
   })
 }
 
-const load = async name => { const module = await import(`@deepseek-ai/dsh-${name}`); return module.default ?? module }
+/** A plugin of DSH. */
+export const load = async name => { const module = await import(`@deepseek-ai/dsh-${name}`); return module.default ?? module }
 
 /** What a model answers: calls of tools as `[id, name, arguments]`, or a text. */
 export const calls = (...list) => [

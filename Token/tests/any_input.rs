@@ -111,7 +111,7 @@ fn survives_whatever_is_printed() {
                 for round in 0..1000 {
                     let text = output(&mut numbers);
                     for budget in [None, Some(50), Some(4000)] {
-                        let command = ["", "npm test", "cat a.ts; make"][numbers.below(3)];
+                        let command = ["", "npm test", "cat a.ts; make", "mcp__shop__list", "read"][numbers.below(5)];
                         let Some(short) = shorten(&text, command, budget) else { continue };
                         assert!(tokens::count(&short.text) < tokens::count(&text), "part {part}, round {round}: {text:?}");
                         assert_eq!(short.after, tokens::count(&short.text));
@@ -122,6 +122,31 @@ fn survives_whatever_is_printed() {
             });
         }
     });
+}
+
+/// Whoever edits a file copies from what was read of it.
+#[test]
+fn every_letter_of_a_file_stays() {
+    const HEAD: &str = "<path>/shop/a.ts</path>\n<type>file</type>\n<content>\n";
+    const END: &str = "\n\n(End of file - total 9000 lines)\n</content>";
+    let mut numbers = Numbers(0x9E37_79B9_7F4A_7C15);
+    let mut shorter = 0;
+    for round in 0..2000 {
+        let text = output(&mut numbers);
+        let first = 1 + numbers.below(3000);
+        let read: Vec<String> = text.split('\n').enumerate().map(|(index, line)| format!("{}: {line}", first + index)).collect();
+        let Some(short) = shorten(&format!("{HEAD}{}{END}", read.join("\n")), "read", Some(4000)) else { continue };
+        let body = short.text.strip_prefix(HEAD).and_then(|text| text.strip_suffix(END)).expect("the same around it");
+        let lines: Vec<&str> = body
+            .split('\n')
+            .enumerate()
+            .map(|(index, line)| if line.is_empty() { line } else { line.strip_prefix(&format!("{}\t", first + index)).expect("a number") })
+            .collect();
+        assert_eq!(lines.join("\n"), text, "round {round}");
+        assert!(short.left_out.is_empty());
+        shorter += 1;
+    }
+    assert!(shorter > 1000, "{shorter}");
 }
 
 #[test]

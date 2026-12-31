@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::noise::is_prose;
-use crate::page::{Line, Page, Spelling, Step, clip, not_shown};
+use crate::page::{Line, Page, Spelling, Step, clip, counted, not_shown};
 
 const MIN: usize = 20;
 /// How often a line comes up, apart from its values, before it is routine.
@@ -221,6 +221,10 @@ pub fn pick(numbers: &[Vec<f64>], items: usize) -> BTreeSet<usize> {
 
 /// Lines that are the same apart from their values.
 struct Group<'a> {
+    /// The first line of each entry, with a mark in place of each value.
+    shape: String,
+    /// So many lines without a time stand below these entries.
+    below: usize,
     telling: bool,
     /// Of the entries of the log.
     entries: Vec<usize>,
@@ -232,29 +236,35 @@ struct Group<'a> {
 struct Entry<'a> {
     from: usize,
     to: usize,
-    shape: String,
     time: &'a str,
 }
 
 struct Log<'a, 'b> {
     lines: &'b [Line<'a>],
     entries: Vec<Entry<'a>>,
-    groups: HashMap<String, Group<'a>>,
+    /// By the shape of the first line, and by what stands below it.
+    groups: HashMap<(String, String), Group<'a>>,
 }
 
 impl<'a, 'b> Log<'a, 'b> {
     fn read(lines: &'b [Line<'a>]) -> Self {
         let mut entries: Vec<Entry> = Vec::new();
-        let mut groups: HashMap<String, Group> = HashMap::new();
         for (index, line) in lines.iter().enumerate() {
-            let Some(time) = time(line.text) else {
-                if let Some(entry) = entries.last_mut() {
-                    entry.to = index + 1;
-                }
-                continue;
-            };
-            let (shape, values) = shape(line.text, time);
-            let group = groups.entry(shape.clone()).or_insert_with(|| {
+            match (time(line.text), entries.last_mut()) {
+                (Some(time), _) => entries.push(Entry { from: index, to: index + 1, time }),
+                (None, Some(entry)) => entry.to = index + 1,
+                (None, None) => {}
+            }
+        }
+        let mut groups: HashMap<(String, String), Group> = HashMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let (shape, values) = shape(lines[entry.from].text, entry.time);
+            // A trace has no time. It may stand below a line of another program
+            // that has nothing to do with it.
+            let below = &lines[entry.from + 1..entry.to];
+            let trouble = below.iter().find(|line| is_telling(line.text));
+            let kind = trouble.or(below.first()).map_or(String::new(), |line| line.text.replace(|letter: char| letter.is_ascii_digit(), ""));
+            let group = groups.entry((shape.clone(), kind)).or_insert_with(|| {
                 let failed = shape.split([' ', ',']).any(|word| {
                     let (name, value) = word.split_once(['=', ':']).unwrap_or(("status", word));
                     let (name, value) = (name.trim_matches(['"', '{']).to_ascii_lowercase(), value.trim_matches(|letter: char| !letter.is_alphanumeric()));
@@ -265,15 +275,15 @@ impl<'a, 'b> Log<'a, 'b> {
                     }
                 });
                 let values = values.iter().map(|(name, written)| Values { name, written, same: true, all: Vec::new() }).collect();
-                Group { telling: failed || is_telling(&shape), entries: Vec::new(), last: time, values }
+                Group { telling: failed || trouble.is_some() || is_telling(&shape), shape, below: 0, entries: Vec::new(), last: entry.time, values }
             });
-            group.entries.push(entries.len());
-            group.last = time;
+            group.entries.push(index);
+            group.last = entry.time;
+            group.below += below.len();
             for (known, (_, written)) in group.values.iter_mut().zip(&values) {
                 known.same &= known.written == *written;
                 known.all.push(number(written));
             }
-            entries.push(Entry { from: index, to: index + 1, shape, time });
         }
         Self { lines, entries, groups }
     }
@@ -345,11 +355,11 @@ impl<'a, 'b> Log<'a, 'b> {
         let mut routine: Vec<&Group> = self.groups.values().filter(missing).collect();
         routine.sort_by_key(|group| (std::cmp::Reverse(group.entries.len()), group.entries[0]));
         let rest = routine.split_off(routine.len().min(entries.len().max(12)));
-        out.push(format!("[all {} lines by kind, with * for what changes; L is the line of a value:]", self.lines.len()));
+        out.push("[the lines not shown are all of these kinds; * is what changes, L the line of a value:]".to_owned());
         out.extend(routine.iter().map(|group| self.sum(group)));
         if !rest.is_empty() {
-            let lines: usize = rest.iter().map(|group| group.entries.len()).sum();
-            out.push(format!("[{} more kinds with {lines} lines in all]", rest.len()));
+            let lines: usize = rest.iter().map(|group| group.entries.len() + group.below).sum();
+            out.push(format!("[and of {} more kinds with {lines} lines in all]", rest.len()));
         }
         let mut spelling = Spelling::whole(&out);
         spelling.leave_out(format!("{hidden} of {} log lines", self.lines.len()));
@@ -358,8 +368,7 @@ impl<'a, 'b> Log<'a, 'b> {
 
     /// `59 times INFO handled GET /items/* status=200 ms=*; ms 10 (L1) to 16 (L7); last at …`.
     fn sum(&self, group: &Group) -> String {
-        let shape = &self.entries[group.entries[0]].shape;
-        let mut parts = shape.split(VALUE);
+        let mut parts = group.shape.split(VALUE);
         let mut text = parts.next().unwrap_or("").to_owned();
         for (values, part) in group.values.iter().zip(parts) {
             text += if values.same { values.written } else { "*" };
@@ -370,6 +379,9 @@ impl<'a, 'b> Log<'a, 'b> {
             if let Some([low, high]) = values.ends() {
                 text += &format!("; {} {} (L{}) to {} (L{})", values.name, values.all[low], line(low), values.all[high], line(high));
             }
+        }
+        if group.below > 0 {
+            text += &format!("; {} below", counted(group.below, "further line"));
         }
         match group.entries.len() {
             1 => format!("once {text}; at {}", group.last),
@@ -416,7 +428,7 @@ mod tests {
         assert_eq!(
             short,
             format!(
-                "2026-01-01T00:00:00Z INFO handled GET /items/0 status=200 ms=10\n[lines 2-6 not shown]\n2026-01-01T00:00:06Z INFO handled GET /items/6 status=200 ms=16\n[lines 8-17 not shown]\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n[lines 21-32 not shown]\n2026-01-01T00:00:30Z INFO handled GET /items/30 status=503 ms=12\n[lines 34-52 not shown]\n{}\n[all 62 lines by kind, with * for what changes; L is the line of a value:]\n58 times INFO handled GET /items/* status=200 ms=*; ms 10 (L1) to 16 (L7); 2026-01-01T00:00:00Z to 2026-01-01T00:00:59Z",
+                "2026-01-01T00:00:00Z INFO handled GET /items/0 status=200 ms=10\n[lines 2-6 not shown]\n2026-01-01T00:00:06Z INFO handled GET /items/6 status=200 ms=16\n[lines 8-17 not shown]\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n[lines 21-32 not shown]\n2026-01-01T00:00:30Z INFO handled GET /items/30 status=503 ms=12\n[lines 34-52 not shown]\n{}\n[the lines not shown are all of these kinds; * is what changes, L the line of a value:]\n58 times INFO handled GET /items/* status=200 ms=*; ms 10 (L1) to 16 (L7); 2026-01-01T00:00:00Z to 2026-01-01T00:00:59Z",
                 tail.join("\n")
             )
         );
@@ -506,5 +518,28 @@ mod tests {
         assert!(short.contains("\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n"), "{short}");
         assert!(short.contains("\n299 times WARN slow answer id=*; 2026-01-01T00:02:41Z to 2026-01-01T00:02:39Z\n"), "{short}");
         assert!(short.matches("WARN slow").count() < 30, "{short}");
+    }
+
+    #[test]
+    fn a_trace_below_a_line_of_another_program_is_shown() {
+        let line = |n: usize| format!("{:10} | 2026-01-01T00:{:02}:{:02}Z LOG: checkpoint {n}", ["web-1", "api-1"][n % 2], n / 60, n % 60);
+        let trace = "api-1      | Traceback (most recent call last):\napi-1      |   File \"/app/worker.py\", line 71, in run\napi-1      | _queue.Empty";
+        let sql = "web-1      |   SELECT 1\nweb-1      |   FROM a";
+        let text: Vec<String> = (0..200)
+            .map(|n| {
+                if n == 90 {
+                    format!("{}\n{trace}", line(n))
+                } else if n % 40 == 7 {
+                    format!("{}\n{sql}", line(n))
+                } else {
+                    line(n)
+                }
+            })
+            .collect();
+        let (short, left_out) = try_pass(&text.join("\n"), Room::new(400, 8000), count_routine);
+        assert!(short.contains(&format!("{}\n{trace}\n", line(90))), "{short}");
+        assert!(short.contains("\n99 times web-1 | LOG: checkpoint *; checkpoint 0 (L1) to 198 (L212); 2026-"), "{short}");
+        assert!(short.contains("\n5 times api-1 | LOG: checkpoint *; checkpoint 7 (L8) to 167 (L179); 10 further lines below; "), "{short}");
+        assert_eq!(left_out.len(), 1);
     }
 }

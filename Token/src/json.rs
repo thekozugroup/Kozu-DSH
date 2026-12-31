@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::page::{Line, Page, Spelling, Step, clip, counted, share};
+use crate::page::{Line, Page, Spelling, Step, add_missing, clip, counted, share};
 use crate::table::{Place, Table};
 use crate::tokens;
 
@@ -20,6 +20,9 @@ const LEAST: usize = 12;
 const KEYS: usize = 40;
 /// Columns of a table before it holds different things.
 const COLUMNS: usize = 150;
+/// Records under one key before they get a table of their own.
+const LIST: usize = 12;
+static EMPTY: Value = Value::Map(Vec::new());
 
 /// Every document in the output, whatever stands before and after it. JSON in
 /// a block of code of a text is an example to copy, and stays.
@@ -246,27 +249,38 @@ impl Writer {
 
     /// Entries one after the other, with a new line wherever one gets long.
     /// Where there is no room for all, short ones stay whole and the others
-    /// get the same share each.
+    /// get the same share each. Where that would be too little, some are only
+    /// named: the longest values of a record, or the middle of a long list.
     fn entries(&mut self, ends: [char; 2], entries: &[(Option<&str>, &Value)], room: usize) {
         let name = |key: Option<&str>| key.map_or(0, |key| tokens::count(key) + 2);
         let costs: Vec<usize> = entries.iter().map(|(key, value)| name(*key) + tokens::count(&compact(value)) + 1).collect();
         let shown = (room / LEAST).max(4);
-        let mut hidden = 0..0;
+        let mut hidden = vec![false; entries.len()];
         if costs.iter().sum::<usize>() > room && entries.len() > shown {
-            hidden = shown - shown / 4..entries.len() - shown / 4;
+            if is_record(entries) {
+                let mut order: Vec<usize> = (0..entries.len()).collect();
+                order.sort_by_key(|index| costs[*index]);
+                let mut left = room * 3 / 4;
+                let fits = |index: &&usize| left.checked_sub(costs[**index].min(LEAST)).inspect(|rest| left = *rest).is_some();
+                let kept = order.iter().take_while(fits).count().max(1);
+                order[kept..].iter().for_each(|index| hidden[*index] = true);
+            } else {
+                hidden[shown - shown / 4..entries.len() - shown / 4].fill(true);
+            }
         }
-        let most = share(costs.iter().enumerate().filter(|(index, _)| !hidden.contains(index)).map(|(_, cost)| *cost).collect(), room);
+        let missing: Vec<usize> = (0..entries.len()).filter(|index| hidden[*index]).collect();
+        let most = share(costs.iter().zip(&hidden).filter(|(_, hidden)| !**hidden).map(|(cost, _)| *cost).collect(), room);
         self.out.push(ends[0]);
         let mut line = self.out.len();
         for (index, (key, value)) in entries.iter().enumerate() {
-            if hidden.contains(&index) {
-                if index == hidden.start {
+            if hidden[index] {
+                if index == missing[0] {
                     // A list is counted from 0, as jq does.
                     let what = if key.is_some() {
-                        let names: Vec<&str> = entries[hidden.clone()].iter().filter_map(|(key, _)| *key).collect();
-                        format!("{}: {}", counted(hidden.len(), "more key"), clip(&names.join(", "), (room * 2).max(WIDTH)))
+                        let names: Vec<&str> = missing.iter().filter_map(|index| entries[*index].0).collect();
+                        format!("{}: {}", counted(missing.len(), "more key"), clip(&names.join(", "), (room * 2).max(WIDTH)))
                     } else {
-                        format!("{}: .[{}:{}]", counted(hidden.len(), "more item"), hidden.start, hidden.end)
+                        format!("{}: .[{}:{}]", counted(missing.len(), "more item"), index, index + missing.len())
                     };
                     self.out += &format!(" … {what} … ,");
                     self.leave_out(if key.is_some() { "keys of long objects" } else { "items of long lists" });
@@ -291,10 +305,18 @@ impl Writer {
     }
 
     fn leave_out(&mut self, what: &str) {
-        if !self.left_out.iter().any(|known| known == what) {
-            self.left_out.push(what.to_owned());
-        }
+        add_missing(&mut self.left_out, what.to_owned());
     }
+}
+
+/// Whether each key stands for something else, as in a record. In a long
+/// object with one kind of value, such as the date of each version, the first
+/// and the last keys say the most.
+fn is_record(entries: &[(Option<&str>, &Value)]) -> bool {
+    let same = |pair: (&Value, &Value)| {
+        matches!(pair, (Value::Atom(_), Value::Atom(_)) | (Value::Text(_), Value::Text(_)) | (Value::List(_), Value::List(_)) | (Value::Map(_), Value::Map(_)))
+    };
+    entries[0].0.is_some() && (entries.len() <= KEYS || !entries.iter().all(|entry| same((entry.1, entries[0].1))))
 }
 
 /// Whether a text is a checksum or a key, as no word is so long.
@@ -345,8 +367,25 @@ fn compact(value: &Value) -> String {
 
 /// Records with much the same keys, as a table.
 fn table(value: &Value, limited: bool) -> Option<Table> {
+    let mut place = Place::Keys;
     let entries: Vec<(Option<&str>, &Value)> = match value {
-        Value::List(items) => items.iter().map(|item| (None, item)).collect(),
+        Value::List(items) => {
+            place = Place::Items;
+            items.iter().map(|item| (None, item)).collect()
+        }
+        // An object of short lists of records, such as the messages for each
+        // file. An empty list gets a row with nothing but its key.
+        Value::Map(entries) if entries.iter().all(|(_, item)| matches!(item, Value::List(items) if items.len() < LIST)) => {
+            place = Place::Lists;
+            let mut rows = Vec::new();
+            for (key, list) in entries {
+                match list {
+                    Value::List(items) if !items.is_empty() => rows.extend(items.iter().map(|item| (Some(*key), item))),
+                    _ => rows.push((Some(*key), &EMPTY)),
+                }
+            }
+            rows
+        }
         // An object of objects, such as the packages of a lock file.
         Value::Map(entries) => entries.iter().map(|(key, item)| (Some(*key), item)).collect(),
         _ => return None,
@@ -362,10 +401,10 @@ fn table(value: &Value, limited: bool) -> Option<Table> {
         records.push(cells);
     }
     let mut columns: Vec<String> = Vec::new();
-    let mut place: HashMap<String, usize> = HashMap::new();
+    let mut order: HashMap<String, usize> = HashMap::new();
     for (name, _) in records.iter().flatten() {
-        if !place.contains_key(name) {
-            place.insert(name.clone(), columns.len());
+        if !order.contains_key(name) {
+            order.insert(name.clone(), columns.len());
             columns.push(name.clone());
         }
     }
@@ -373,13 +412,13 @@ fn table(value: &Value, limited: bool) -> Option<Table> {
     // Different things in one list make a table with more holes than cells.
     let mut gone = Vec::new();
     if columns.len() > COLUMNS || filled * 2 < columns.len() * records.len() {
-        if !limited {
+        if !limited || matches!(place, Place::Lists) {
             return None;
         }
         // Then only what most of them have.
         let common = |name: &String| records.iter().filter(|record| record.iter().any(|(own, _)| own == name)).count() * 2 >= records.len();
         (columns, gone) = columns.into_iter().partition(common);
-        place = columns.iter().enumerate().map(|(index, name)| (name.clone(), index)).collect();
+        order = columns.iter().enumerate().map(|(index, name)| (name.clone(), index)).collect();
     }
     if columns.len() < 2 {
         return None;
@@ -387,14 +426,13 @@ fn table(value: &Value, limited: bool) -> Option<Table> {
     let rows = records.into_iter().map(|record| {
         let mut row = vec![String::new(); columns.len()];
         for (name, cell) in record {
-            if let Some(&column) = place.get(&name) {
+            if let Some(&column) = order.get(&name) {
                 row[column] = cell;
             }
         }
         row
     });
     let rows = rows.collect();
-    let place = if matches!(value, Value::List(_)) { Place::Items } else { Place::Keys };
     Some(Table { kind: "", columns, rows, gone, place })
 }
 
@@ -479,8 +517,45 @@ mod tests {
             .collect();
         assert_eq!(
             spelled(&format!("[{}]", rows.join(", ")), usize::MAX).text,
-            "[5 rows; columns id,name,uses; the same in every row: kind=tool, by.who=ann]\n0,item 0,{\"part0\":1,\"other0\":2}\n1,item 1,{\"part1\":1,\"other1\":2}\n2,item 2,{\"part2\":1,\"other2\":2}\n3,item 3,{\"part3\":1,\"other3\":2}\n4,item 4,{\"part4\":1,\"other4\":2}"
+            "[5 rows; columns id,name,uses; further columns, the same in every row: kind=tool, by.who=ann]\n0,item 0,{\"part0\":1,\"other0\":2}\n1,item 1,{\"part1\":1,\"other1\":2}\n2,item 2,{\"part2\":1,\"other2\":2}\n3,item 3,{\"part3\":1,\"other3\":2}\n4,item 4,{\"part4\":1,\"other4\":2}"
         );
+    }
+
+    #[test]
+    fn lists_of_records_under_keys_share_a_table() {
+        // As a package index lists the files of every version.
+        let file = |name: &str, size: usize| format!(r#"{{"filename": "{name}", "size": {size}, "uploaded": "day {}"}}"#, size % 9);
+        let version = |n: usize| match n {
+            4 => r#""1.4": []"#.to_owned(),
+            n => format!(r#""1.{n}": [{}, {}]"#, file(&format!("a-1.{n}.whl"), 100 + n), file(&format!("a-1.{n}.tar"), 200 + n)),
+        };
+        let text = format!("{{{}}}", (0..9).map(version).collect::<Vec<_>>().join(", "));
+        let short = spelled(&text, usize::MAX).text;
+        let head = "[17 rows; columns (key),filename,size,uploaded; each row is an item of the list of its key, a key alone has an empty list; an empty cell means no value]";
+        assert_eq!(short.lines().next(), Some(head));
+        assert!(short.contains("\n\"1.3\",a-1.3.whl,103,day 4\n\"1.3\",a-1.3.tar,203,day 5\n\"1.4\",,,\n\"1.5\",a-1.5.whl,105,day 6\n"), "{short}");
+        assert_eq!(short.lines().count(), 18);
+        // Different things are not mixed, and a long list gets a table of its own.
+        let other = text.replace("[]", r#"[{"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8, "i": 9, "j": 10}]"#);
+        assert!(!spelled(&other, usize::MAX).text.contains("(key)"), "{other}");
+        let long = |start: usize| (start..start + LIST).map(|n| file(&format!("a-1.{n}.whl"), n)).collect::<Vec<_>>().join(",");
+        let short = spelled(&format!(r#"{{"open": [{}], "done": [{}]}}"#, long(10), long(50)), usize::MAX).text;
+        assert_eq!(short.matches("[12 rows; columns filename,size,uploaded]").count(), 2, "{short}");
+    }
+
+    #[test]
+    fn a_record_keeps_its_short_values() {
+        let long = |n: usize| format!(r#""file-{n}": {{"text": "{}"}}"#, "a line of it. ".repeat(60));
+        let short = |n: usize| format!(r#""part-{n}": {n}"#);
+        let parts: Vec<String> = (0..60).map(|n| if n % 3 == 1 { long(n) } else { short(n) }).collect();
+        let found = spelled(&format!("{{{}}}", parts.join(", ")), 600);
+        assert!((0..60).filter(|n| n % 3 != 1).all(|n| found.text.contains(&format!("\"part-{n}\":{n}"))), "{}", found.text);
+        assert!(found.text.contains(" more keys: ") && found.text.contains("file-58"), "{}", found.text);
+        assert_eq!(found.left_out, ["the rest of long texts", "keys of long objects"]);
+        // Where each key has the same kind of value, the first and the last ones.
+        let dates: Vec<String> = (0..300).map(|n| format!(r#""1.{n}": "2026-01-01T00:00:{:02}Z""#, n % 60)).collect();
+        let found = spelled(&format!("{{{}}}", dates.join(", ")), 600).text;
+        assert!(found.starts_with("{\"1.0\":\"2026-") && found.contains("\"1.299\":\"2026-"), "{found}");
     }
 
     #[test]

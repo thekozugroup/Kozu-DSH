@@ -64,7 +64,7 @@ fn what_failed_among_steps() {
     let push = "remote: Resolving deltas: 100% (3/3), completed with 2 local objects.\nremote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: \nremote: - GITHUB PUSH PROTECTION\nremote:   Push cannot contain secrets\nremote:     locations:\nremote:       - commit: 9ab1\nremote:         path: config/payments.yml:14\nremote: \nTo example.org:shop.git\n ! [remote rejected] main -> main (push declined due to repository rule violations)\nerror: failed to push some refs";
     keeps("git push", push, ["GH013", "config/payments.yml:14", "push declined", "failed to push some refs"]);
 
-    let install = lines(70, |n| {
+    let install = lines(170, |n| {
         if n == 40 { "  - Installing uvloop (0.21.0): Failed to build: Python.h not found".into() } else { format!("  - Installing package{n} (1.{n}.0)") }
     });
     let text = keeps("poetry install", &install, ["Installing uvloop (0.21.0): Failed to build: Python.h not found"]);
@@ -358,4 +358,21 @@ fn pages_of_an_mcp_server_stay_and_data_gets_shorter() {
     let text =
         keeps("mcp__data__query", &data, titles.iter().map(String::as_str).chain(["Rows of the table:", "state=open", "by.login=ann", "Use them with care."]));
     assert!(tokens::count(&text) * 2 < tokens::count(&data), "{text}");
+}
+
+#[test]
+fn nothing_is_left_out_for_a_small_gain() {
+    // Whoever added the last test looks for its name. Listing the others with it costs less than asking again.
+    let run = |count: usize| {
+        let names = lines(count, |n| format!("test cart::tests::order_{n}_is_added_up ... ok"));
+        let changes = lines(60, |n| format!("src/part{n}/index.ts | {} +-", n + 1));
+        format!(
+            "running {count} tests\n{names}\ntest result: ok. {count} passed; 0 failed; 0 ignored\n{}\n{changes}",
+            "warning: unused variable: `total`\n".repeat(400)
+        )
+    };
+    let short = shorten(&run(20), "cargo test; git diff --stat", Some(BUDGET)).expect("a shorter text");
+    assert!(short.left_out.is_empty() && short.text.contains("order_19_is_added_up") && short.after * 3 < short.before, "{}", short.text);
+    let short = shorten(&run(400), "cargo test; git diff --stat", Some(BUDGET)).expect("a shorter text");
+    assert_eq!(short.left_out, ["the names of 400 passed tests"]);
 }

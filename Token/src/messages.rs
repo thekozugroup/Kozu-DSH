@@ -216,7 +216,11 @@ fn spell(kinds: &[Vec<&Message>], items: usize) -> Spelling {
         let full = |message: &Message| message.lines.iter().map(|line| line.text).filter(|text| known(text)).collect::<Vec<_>>().join("\n");
         let first = same[0];
         let brief = |message: &Message| {
-            let hint = if message.hint.is_empty() || message.hint == first.hint { String::new() } else { format!(" ({})", message.hint) };
+            let hint = match message.hint {
+                hint if hint == first.hint => String::new(),
+                "" => " (no note)".to_owned(),
+                hint => format!(" ({hint})"),
+            };
             let other = message.other.filter(|_| message.other != first.other).map_or(String::new(), |other| format!(" [see {other}]"));
             format!("  {} {}{hint}{other}", message.place, message.code)
         };
@@ -229,7 +233,8 @@ fn spell(kinds: &[Vec<&Message>], items: usize) -> Spelling {
         // With many kinds of messages, the later ones only by their title.
         let mut block =
             if index < items / 4 + 1 { vec![full(first)] } else { vec![first.title.to_owned(), format!("  {} {} ({})", first.place, first.code, first.hint)] };
-        block.push(format!("the same {}:", counted(others.len(), "more time")));
+        let odd = others.iter().take(each).any(|other| other.hint != first.hint);
+        block.push(format!("the same {}{}:", counted(others.len(), "more time"), if odd { ", in brackets where the note is another one" } else { "" }));
         block.extend(others.iter().take(each).map(|other| brief(other)));
         // The rest only by place, with each file named once.
         let mut files: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -269,7 +274,7 @@ mod tests {
         assert_eq!(
             try_pass(&text, Room::ALL, gather).0,
             format!(
-                "{}the same 2 more times:\n  src/fnv.rs:10:31 const A: u64 = 22; (help: consider: `0x_22`)\n  src/fnv.rs:12:31 const A: u64 = 33; (help: consider: `0x_33`)\n\n{other}\ndone",
+                "{}the same 2 more times, in brackets where the note is another one:\n  src/fnv.rs:10:31 const A: u64 = 22; (help: consider: `0x_22`)\n  src/fnv.rs:12:31 const A: u64 = 33; (help: consider: `0x_33`)\n\n{other}\ndone",
                 one(9, "11")
             )
         );

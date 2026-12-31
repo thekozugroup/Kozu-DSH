@@ -178,7 +178,7 @@ mod tests {
         text.push("done".to_owned());
         assert_eq!(
             try_pass(&text.join("\n"), Room::ALL, shorten).0,
-            "[13 rows; columns NAME; unless a row says otherwise: READY=1/1, STATUS=Running, RESTARTS=0, AGE=3d]\nweb-1 AGE=9d\nweb-2 AGE=12d\napi-1 READY=0/1 STATUS=CrashLoopBackOff RESTARTS=\"37 (2m ago)\"\napi-2\napi-3\napi-4\napi-5\napi-6\napi-7\napi-8\napi-9\napi-10\napi-11\ndone"
+            "[13 rows; columns NAME; further columns, unless a row says otherwise: READY=1/1, STATUS=Running, RESTARTS=0, AGE=3d]\nweb-1 AGE=9d\nweb-2 AGE=12d\napi-1 READY=0/1 STATUS=CrashLoopBackOff RESTARTS=\"37 (2m ago)\"\napi-2\napi-3\napi-4\napi-5\napi-6\napi-7\napi-8\napi-9\napi-10\napi-11\ndone"
         );
     }
 
@@ -191,7 +191,7 @@ mod tests {
         );
         let out = try_pass(&text, Room::ALL, shorten).0;
         assert!(
-            out.starts_with("[8 rows; columns id,email,created_at; every created_at starts with \"2026-01-01 \"; the same in every row: plan=free, active=t]\n1,user1@example.org,00:00:01\n"),
+            out.starts_with("[8 rows; columns id,email,created_at; every created_at starts with \"2026-01-01 \"; further columns, the same in every row: plan=free, active=t]\n1,user1@example.org,00:00:01\n"),
             "{out}"
         );
         assert!(out.ends_with("\n(8 rows)"), "{out}");
@@ -203,7 +203,7 @@ mod tests {
             .map(|n| format!("10.0.0.{n} - - [01/01/2026:00:00:0{n} +0000] \"GET /items/{n} HTTP/1.1\" 200 5{n} \"-\" \"Mozilla/5.0 (X11; Linux)\""))
             .collect();
         let out = try_pass(&text.join("\n"), Room::ALL, shorten).0;
-        assert!(out.starts_with("[access log, 8 rows; columns from,time,path,bytes; every time starts with 01/01/2026:; the same in every row: method=GET, status=200, referrer=-, agent=Mozilla/5.0 (X11; Linux)]\n10.0.0.0,00:00:00 +0000,/items/0,50\n"), "{out}");
+        assert!(out.starts_with("[access log, 8 rows; columns from,time,path,bytes; every time starts with 01/01/2026:; further columns, the same in every row: method=GET, status=200, referrer=-, agent=Mozilla/5.0 (X11; Linux)]\n10.0.0.0,00:00:00 +0000,/items/0,50\n"), "{out}");
     }
 
     #[test]

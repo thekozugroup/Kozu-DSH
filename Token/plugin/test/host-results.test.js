@@ -4,7 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { calls, folder, front, missing, plain, says, start, text } from './dsh.js'
+import { calls, folder, front, load, missing, plain, says, start, text } from './dsh.js'
 import { items, prose, serverLog, testRun } from './samples.js'
 
 const ERROR = '2026-03-04T10:11:40.100Z ERROR [db] connection lost: timeout after 30000ms'
@@ -12,7 +12,7 @@ const ERROR = '2026-03-04T10:11:40.100Z ERROR [db] connection lost: timeout afte
 const LOG = `${serverLog(700, { 500: ERROR })}\n[exit code: 1]`
 /** Above the limit of DSH, which leaves out the middle with the error. */
 const LONG = `${serverLog(3000, { 1500: ERROR })}\n[exit code: 1]`
-const fileIn = shown => /\[output truncated; full output: (.+?)\]/.exec(shown)?.[1]
+const fileIn = shown => /\[(?:output truncated; full|left out: .+\. Complete original) output: (.+?)\]/.exec(shown)?.[1]
 const replaced = dsh => dsh.events().filter(({ type }) => type === 'compaction/prune').length
 /** A session in which the model calls one tool. */
 const once = async (name, output, { args = { command: 'npm start' }, ...options } = {}) => {
@@ -108,7 +108,22 @@ describe('results', { skip: missing }, () => {
     assert.deepEqual(readdirSync(dirname(file)), [file.split('/').at(-1)])
   })
 
-  test('the text of files, and the results of tools that change them, stay as they are', async () => {
+  test('of a file that DSH reads, only the line numbers get shorter', async () => {
+    const lines = ['', ...Array.from({ length: 899 }, (_, index) => index % 6 === 3 ? '' : `${'\t'.repeat(index % 3)}total += parts[${index}].price  # 12: step ${index} `)]
+    const file = join(folder, 'total.py')
+    writeFileSync(file, lines.join('\n'))
+    const dsh = await start([calls(['c1', 'read', { file_path: file }]), calls(['c2', 'read', { file_path: file, offset: 395, limit: 300 }]), says('done')])
+    for (const name of ['fs-local', 'working-directory', 'tool-fs']) await dsh.ctx.plugin(await load(name))
+    await dsh.send('go')
+    for (const [request, id, from, to, end] of [[1, 'c1', 1, 900, 'End of file - total 900 lines'], [2, 'c2', 395, 694, 'Showing lines 395-694 of 900. Use offset=695 to continue.']]) {
+      const form = number => `<path>${file}</path>\n<type>file</type>\n<content>\n${lines.slice(from - 1, to).map((line, index) => number(from + index, line)).join('\n')}\n\n(${end})\n</content>`
+      assert.equal(dsh.chat(id), form((number, line) => `${number}: ${line}`))
+      assert.equal(dsh.read(request, id), form((number, line) => line === '' && number !== from ? '' : `${number}\t${line}`))
+    }
+    assert.equal(replaced(dsh), 2)
+  })
+
+  test('the text of other tools for files stays as it is', async () => {
     for (const name of ['read', 'edit', 'write', 'apply_patch', 'skill', 'web_search', 'web_fetch', 'subagent']) await stays(name, items(120))
     await stays('bash', LOG, { args: { command: 'cat server.py' } })
   })
@@ -145,14 +160,14 @@ describe('results', { skip: missing }, () => {
 
 describe('the complete output', { skip: missing }, () => {
   test('the note is a line of its own, before the lines on how a command ended', async () => {
-    const { withFile } = await import('../lib/text.js')
-    const note = '[output truncated; full output: /a.txt]'
+    const { withNote } = await import('../lib/text.js')
+    const note = '[left out: 3 of 9 rows. Complete original output: /a.txt]'
     for (const [shown, noted] of [
       ['one', `one\n${note}`], ['one\n', `one\n${note}`],
       ['one\n[exit code: 1]', `one\n${note}\n[exit code: 1]`],
       ['one\n[timed out after 5000ms]\n[exit code: 1]', `one\n${note}\n[timed out after 5000ms]\n[exit code: 1]`],
       ['[exit code: 1]\ntwo', `[exit code: 1]\ntwo\n${note}`],
-    ]) assert.equal(withFile(shown, '/a.txt'), noted)
+    ]) assert.equal(withNote(shown, '3 of 9 rows', '/a.txt'), noted)
   })
 
   const stream = (name, content) => { const file = join(folder, `dsh-subprocess-${name}`); writeFileSync(file, content); return file }
@@ -171,7 +186,7 @@ describe('the complete output', { skip: missing }, () => {
     assert.ok(!dsh.chat('c1').includes(ERROR))
     assert.ok(short.includes(ERROR))
     assert.equal(fileIn(short), file)
-    assert.equal(short.split('full output').length, 2, 'one file, named once')
+    assert.equal(short.split(/full output|original output/i).length, 2, 'one file, named once')
     // The numbers of the lines are those of the file.
     const [, first, last] = /\[lines (\d+)-(\d+) not shown\]\n/.exec(short)
     const lines = all.split('\n')
@@ -385,7 +400,7 @@ describe('commands', { skip: missing }, () => {
   test('a job is read like the command it runs', async () => {
     const job = (label, kind = 'bash') => ({ value: { job: { id: 'j', kind, label, status: 'completed' } }, text: `${testRun(600)}\n[status: completed]` })
     const dsh = await once('job_output', job('npm test'), { args: {} })
-    assert.match(dsh.read(1, 'c1'), /\[9 passed\][^]*\n\[output truncated; full output: .+\]\n\[status: completed\]$/)
+    assert.match(dsh.read(1, 'c1'), /\[9 passed\][^]*\n\[left out: the names of 540 passed tests[^\n]*\. Complete original output: .+\]\n\[status: completed\]$/)
     const file = await once('job_output', job('cat results.txt'), { args: {} })
     assert.equal(file.read(1, 'c1'), `${testRun(600)}\n[status: completed]`)
   })

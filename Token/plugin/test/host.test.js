@@ -22,9 +22,10 @@ describe('the engine', () => {
     const [short, count, whole, none] = await Promise.all([engine.shorten(job), engine.count(LOG), engine.shorten({ ...job, shorten: items(300), budget: 0 }), engine.shorten({ ...job, shorten: 'short' })])
     assert.equal(engine.state, 'ready')
     assert.equal(short.before, count)
-    assert.ok(short.lossy && short.after < count / 5)
+    assert.match(short.missing, /^\d+ of 700 log lines$/)
+    assert.ok(short.after < count / 5)
     assert.equal(await engine.count(short.text), short.after)
-    assert.ok(!whole.lossy)
+    assert.equal(whole.missing, '')
     assert.equal(whole.before, count, 'of what the model would read otherwise')
     assert.equal(none, undefined)
   })
@@ -201,7 +202,7 @@ describe('in a session', { skip: missing }, () => {
 
   test('what the model looks up again is a cost of the result it belongs to', async () => {
     const dsh = await session([calls(['c1', 'bash', { command: 'npm start' }]), ({ messages }) => {
-      const file = /full output: (.+?)\]/.exec(plain(messages.at(-1).content))[1]
+      const file = /Complete original output: (.+?)\]/.exec(plain(messages.at(-1).content))[1]
       return calls(['c2', 'read', { path: file }], ['c3', 'grep', { path: file }], ['c4', 'bash', { command: `cat ${file}` }])
     }, says('done')], { tools: { bash: LOG, read: LOG, grep: 'nothing' } })
     await dsh.send('go')

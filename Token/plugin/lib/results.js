@@ -9,7 +9,7 @@ import { dirname } from 'node:path'
 import { freezeMessage } from '@deepseek-ai/dsh-llm'
 import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session'
 import { sessionDir } from '@deepseek-ai/dsh-spill-local'
-import { comesFrom, commandOf, cutStreams, isCut, isPrinted, kindOf, savedAt, savedBy, shownStream, textOf, withFile } from './text.js'
+import { comesFrom, commandOf, cutStreams, isCut, isKnown, kindOf, savedAt, savedBy, shownStream, textOf, withNote } from './text.js'
 
 /** Below this many characters there is nothing to gain. */
 const SMALL = 1_600
@@ -125,12 +125,12 @@ export function shortenResults(ctx, { engine, isOn, read }) {
     const budget = !may || !text.complete ? 0 : kindOf(name) === 'commands' ? BUDGET : text.full === shown ? 0 : DSH_BUDGET
     const short = await engine.shorten({ shorten: text.full, command: commandOf(name, args, result.value), budget, shown })
     if (short === undefined || short.before - short.after < GAIN) return undefined
-    if (!short.lossy) return { full: found.full, text: short.text, tokens: short.after, before: short.before }
+    if (short.missing === '') return { full: found.full, text: short.text, tokens: short.after, before: short.before }
     const path = text.file ?? (await ctx.get('spillStore').saveText({
       owner: { sessionId: agent.session.header.id }, source: { kind: 'tool', toolName: name, callId, label: 'complete' },
       suggestedName: `${name}.txt`, content: text.full,
     })).locator
-    const content = withFile(short.text, path)
+    const content = withNote(short.text, short.missing, path)
     const tokens = await engine.count(content)
     return tokens === undefined || short.before - tokens < GAIN ? undefined : { full: found.full, text: content, tokens, before: short.before }
   }
@@ -163,7 +163,7 @@ export function shortenResults(ctx, { engine, isOn, read }) {
       /** @type {Call} */
       const call = { kind: kindOf(saved ?? name), isLookup: saved !== undefined }
       newIn(session).finished.set(callId, call)
-      if (!isOn() || !isPrinted(name) || result.isError || decision.kind !== 'accept' || Object.hasOwn(decision, 'value')
+      if (!isOn() || !isKnown(name) || result.isError || decision.kind !== 'accept' || Object.hasOwn(decision, 'value')
         || shown.length < SMALL || !blocks.every((/** @type {any} */ block) => block.type === 'text')) return decision
       const shorter = shorten(exec, result, shown).catch((error) => { warn(error); return undefined })
       if (toolsChanged(agent)) {
