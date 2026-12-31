@@ -69,10 +69,16 @@ pub fn shorten(page: &mut Page, room: usize) {
     });
 }
 
-/// Whether a line is the title of a section, at most so deep: `## Setup` is 2.
+/// Whether a line is the title of a section, at most so deep: `## Setup` and
+/// `<h2>Setup</h2>` are 2.
 fn is_heading(line: &str, deepest: usize) -> bool {
-    let depth = line.bytes().take_while(|byte| *byte == b'#').count();
-    (1..=deepest).contains(&depth) && line[depth..].starts_with(' ') && line.len() < 200
+    let signs = line.bytes().take_while(|byte| *byte == b'#').count();
+    let depth = match line.strip_prefix("<h").map(str::as_bytes) {
+        Some([depth @ b'1'..=b'6', b' ' | b'>', ..]) => usize::from(depth - b'0'),
+        _ if line[signs..].starts_with(' ') => signs,
+        _ => 0,
+    };
+    (1..=deepest).contains(&depth) && line.len() < 200
 }
 
 #[cfg(test)]

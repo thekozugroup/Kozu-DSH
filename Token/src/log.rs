@@ -68,7 +68,7 @@ fn has_level(line: &str) -> bool {
 
 /// The word near the start of a line that holds the time, such as `08:03:13`
 /// or `2026-12-31T08:03:13.123Z`.
-fn time(line: &str) -> Option<&str> {
+pub fn time(line: &str) -> Option<&str> {
     let bytes = line.as_bytes();
     let clock = |at: usize| (0..8).all(|step| bytes.get(at + step).is_some_and(|byte| if step % 3 == 2 { *byte == b':' } else { byte.is_ascii_digit() }));
     let at = (0..bytes.len().min(56)).find(|&at| clock(at) && !(at > 0 && bytes[at - 1].is_ascii_digit()))?;

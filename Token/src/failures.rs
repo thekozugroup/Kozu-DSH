@@ -1,7 +1,8 @@
 //! Reports of failed tests. Where there is no room for all of them: the first
 //! ones in full, and of the others what failed, why and where.
 
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::page::{self, Kept, Line, Page, Spelling, Step, clip, counted};
@@ -13,6 +14,8 @@ const MIN: usize = 3;
 const LENGTH: usize = 240;
 /// Tests with the same reason that are still named one by one.
 const NAMES: usize = 40;
+/// Reasons that are still told, and lines of the list at the end of a run.
+const REASONS: usize = 100;
 /// Lines of source above the one that failed, where not all are shown.
 const SOURCE: usize = 8;
 
@@ -86,12 +89,12 @@ pub fn shorten(page: &mut Page) {
         let cost = |items: usize| {
             let full = full(&reports, items);
             let kept: usize = reports.iter().zip(&full).filter(|(_, full)| **full).map(|(report, _)| report.kept).sum();
-            kept + tokens::count(&list(&reports, &full).text)
+            kept + tokens::count(&list(head, &reports, &full).text)
         };
         let Some(items) = room.items(whole, cost) else { return Step::Report(end) };
         let full = full(&reports, items);
         let kept = reports.iter().zip(&full).filter(|(_, full)| **full).flat_map(|(report, _)| trim(head, lines, report.from..report.from + report.length));
-        Step::Keep(end, kept.collect(), list(&reports, &full))
+        Step::Keep(end, kept.collect(), list(head, &reports, &full))
     });
     page.wrong += wrong;
 }
@@ -253,7 +256,7 @@ fn ends(head: Head, text: &str) -> bool {
 
 /// What failed, why and where, for the reports that do not stay. Tests with
 /// the same reason share a line for it.
-fn list(reports: &[Report], full: &[bool]) -> Spelling {
+fn list(head: Head, reports: &[Report], full: &[bool]) -> Spelling {
     let mut reasons: Vec<((&str, &str), Vec<&Failure>)> = Vec::new();
     for failure in reports.iter().zip(full).filter(|(_, full)| !**full).filter_map(|(report, _)| report.failure.as_ref()) {
         let reason = (failure.reason.as_str(), failure.raised.as_str());
@@ -266,6 +269,10 @@ fn list(reports: &[Report], full: &[bool]) -> Spelling {
     if rest == 0 {
         return Spelling::default();
     }
+    if reasons.len() > REASONS {
+        reasons.sort_by_key(|(_, failures)| Reverse(failures.len()));
+    }
+    let others: Vec<&Failure> = reasons.split_off(reasons.len().min(REASONS)).into_iter().flat_map(|(_, failures)| failures).collect();
     let what = counted(rest, if rest < reports.len() { "more failure" } else { "failure" });
     let mut out = vec![format!("[{what} by reason; in brackets the line of the test, then L and the line of the full output where its report starts]")];
     for ((reason, raised), failures) in &reasons {
@@ -286,16 +293,23 @@ fn list(reports: &[Report], full: &[bool]) -> Spelling {
         }
         out.extend(files.iter().map(|(file, tests)| format!("  {}{}", if file.is_empty() { String::new() } else { format!("{file}: ") }, tests.join("; "))));
         if failures.len() > NAMES {
-            out.push(format!("  … and {} more in {}", failures.len() - NAMES, sums(&failures[NAMES..]).join(", ")));
+            out.push(format!("  … and {} more in {}", failures.len() - NAMES, sums(&failures[NAMES..])));
         }
+    }
+    if !others.is_empty() {
+        out.push(format!("[{}, for other reasons, in {}]", counted(others.len(), "more failure"), sums(&others)));
     }
     let mut spelling = Spelling::whole(&out);
     spelling.leave_out(format!("code and traces of {rest} of {} failed tests", reports.len()));
+    // Pytest names them again in the list at the end.
+    if !others.is_empty() && head != Head::Pytest {
+        spelling.leave_out(format!("names and reasons of {} of {} failed tests", others.len(), reports.len()));
+    }
     spelling
 }
 
 /// The files of failures, with the number of them in each.
-fn sums(failures: &[&Failure]) -> Vec<String> {
+fn sums(failures: &[&Failure]) -> String {
     let mut files: Vec<(&str, usize)> = Vec::new();
     for failure in failures {
         match files.iter_mut().find(|(known, _)| *known == failure.test.0) {
@@ -303,15 +317,20 @@ fn sums(failures: &[&Failure]) -> Vec<String> {
             None => files.push((&failure.test.0, 1)),
         }
     }
-    files.iter().map(|(file, times)| format!("{} ({times})", if file.is_empty() { "unknown files" } else { file })).collect()
+    files.sort_by_key(|(_, times)| Reverse(*times));
+    let rest: usize = files.split_off(files.len().min(NAMES)).iter().map(|(_, times)| times).sum();
+    let named = files.iter().map(|(file, times)| format!("{} ({times})", if file.is_empty() { "unknown files" } else { file }));
+    named.chain((rest > 0).then(|| format!("other files ({rest})"))).collect::<Vec<_>>().join(", ")
 }
 
-/// The list at the end of a run of pytest: a file is named once. Where the
-/// tests are named in the reports above, the list is only counted.
+/// The list at the end of a run of pytest: a file is named once. Where there
+/// is no room, tests that are named above are only counted.
 pub fn gather_summary(page: &mut Page) {
     let limited = page.trouble.is_limited();
     let above = if limited { page.text() } else { String::new() };
-    let above = above.split("\nFAILED ").next().unwrap_or("");
+    // The heads of the reports, and the lines with the names of the others.
+    let above = above.split("\nFAILED ").next().unwrap_or("").lines();
+    let above: Vec<&str> = above.filter(|line| line.starts_with("__") || line.starts_with("  ") && !line.starts_with("   ")).collect();
     page.each(|lines| {
         let parse = |line: &'_ str| -> Option<(String, String)> {
             let (head, test) = line.split_once("::").filter(|(head, _)| head.starts_with("FAILED ") || head.starts_with("ERROR "))?;
@@ -321,18 +340,37 @@ pub fn gather_summary(page: &mut Page) {
         if found.len() < 5 {
             return Step::Skip(found.len());
         }
-        let is_known = |(_, test): &(String, String)| above.contains(&test.split_once(" - ").map_or(test.as_str(), |(name, _)| name).replace("::", "."));
-        if limited && found.iter().all(is_known) {
-            let mut note = Spelling::whole(&[format!("[{}, all named above]", counted(found.len(), "test"))]);
-            note.leave_out("the list of failed tests, which are named above it");
-            return Step::Spell(found.len(), note);
-        }
+        let name = |test: &str| format!(" {} ", test.split_once(" - ").map_or(test, |(name, _)| name).replace("::", "."));
+        let mut times: HashMap<String, usize> = HashMap::new();
+        found.iter().for_each(|(_, test)| *times.entry(name(test)).or_default() += 1);
+        let is_known = |(head, test): &&(String, String)| {
+            let name = name(test);
+            // Two files can have tests of the same name.
+            let file = head.split_once(' ').filter(|_| times[&name] > 1).map_or("", |(_, file)| file);
+            above.iter().any(|line| line.contains(&name) && line.trim_start().starts_with(file))
+        };
+        let (known, others): (Vec<_>, Vec<_>) = found.iter().partition(|test| limited && is_known(test));
+        let shown = if limited { others.len().min(REASONS) } else { others.len() };
         let mut out: Vec<String> = Vec::new();
-        for same in found.chunk_by(|one, other| one.0 == other.0) {
+        for same in others[..shown].chunk_by(|one, other| one.0 == other.0) {
             out.push(format!("{}::", same[0].0));
             out.extend(same.iter().map(|(_, test)| format!("  {test}")));
         }
-        Step::Spell(found.len(), Spelling::whole(&out))
+        let rest = others.len() - shown;
+        match (known.len(), rest) {
+            (0, 0) => {}
+            (known, 0) => out.push(format!("[{}, {}named above]", counted(known, "test"), if shown == 0 { "all " } else { "" })),
+            (0, rest) => out.push(format!("[{} not shown]", counted(rest, "more test"))),
+            (known, rest) => out.push(format!("[{} named above, {rest} more not shown]", counted(known, "test"))),
+        }
+        let mut spelling = Spelling::whole(&out);
+        if !known.is_empty() {
+            spelling.leave_out("the lines of the list of failed tests that are named above it");
+        }
+        if rest > 0 {
+            spelling.leave_out(format!("{rest} of {} lines of the list of failed tests", found.len()));
+        }
+        Step::Spell(found.len(), spelling)
     });
 }
 
@@ -713,7 +751,53 @@ mod tests {
         let (short, _) = try_pass(&format!("{reports}\n{list}"), Room::new(10, 1000), gather_summary);
         assert_eq!(short, format!("{reports}\n[7 tests, all named above]"));
         let (short, _) = try_pass(&format!("___ test_0 ___\n{list}"), Room::new(10, 1000), gather_summary);
-        assert!(short.contains("FAILED tests/test_a.py::\n  test_0 - "), "{short}");
+        assert!(short.starts_with("___ test_0 ___\nFAILED tests/test_a.py::\n  test_1 - ") && short.ends_with("\n  test_c\n[1 test, named above]"), "{short}");
+        // A test of the same name in another file is another test.
+        let list: Vec<String> =
+            ["a", "b"].iter().flat_map(|file| (0..9).map(move |n| format!("FAILED tests/test_{file}.py::test_{n} - KeyError: 'name'"))).collect();
+        let (short, _) = try_pass(&format!("  tests/test_a.py: test_4 (3, L1)\n{}", list.join("\n")), Room::new(10, 1000), gather_summary);
+        assert!(
+            short.contains("  test_3 - KeyError: 'name'\n  test_5 - ")
+                && short.ends_with("  test_8 - KeyError: 'name'\n[1 test, named above]")
+                && short.matches("\n  test_4 - ").count() == 1,
+            "{short}"
+        );
+    }
+
+    #[test]
+    fn hundreds_of_reasons_are_not_all_told() {
+        let one = |n: usize| {
+            format!(
+                "______ test_{n} ______\n\n    def test_{n}():\n>       call({n})\nE       KeyError: {}\n\ntests/test_{}.py:{n}: KeyError",
+                n.min(300),
+                n % 7
+            )
+        };
+        let reports: Vec<String> = (1..=310).map(one).collect();
+        let list: Vec<String> = (1..=310).map(|n| format!("FAILED tests/test_{}.py::test_{n} - KeyError: {}", n % 7, n.min(300))).collect();
+        let text = format!("{}\n===== short test summary info =====\n{}\n===== 310 failed =====", reports.join("\n"), list.join("\n"));
+        let mut page = Page::new(&text, Room::new(100, 1000));
+        shorten(&mut page);
+        gather_summary(&mut page);
+        let short = page.text();
+        // The reason that comes up most is told first.
+        assert!(short.contains("starts]\n11 times: KeyError: 300\n  tests/test_6.py: test_300 (300, L"), "{short}");
+        assert_eq!(short.matches(" time: KeyError: ").count(), REASONS - 1);
+        assert!(short.contains("\n[200 more failures, for other reasons, in tests/test_"), "{short}");
+        let sums: usize = short
+            .split(" for other reasons, in ")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .into_iter()
+            .flat_map(|line| line.split(['(', ')']))
+            .filter_map(|part| part.parse::<usize>().ok())
+            .sum();
+        assert_eq!(sums, 200, "{short}");
+        // The list at the end names tests that are not named above.
+        assert!(short.ends_with("  test_199 - KeyError: 199\n[110 tests named above, 100 more not shown]\n===== 310 failed ====="), "{short}");
+        for n in 1..=199 {
+            assert_eq!(short.matches(&format!(" test_{n} ")).count(), 1, "{n}: {short}");
+        }
     }
 
     #[test]

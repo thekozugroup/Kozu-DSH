@@ -15,6 +15,15 @@ const LOG = `${serverLog(700, { 500: ERROR })}\n[exit code: 1]`
 /** Above the limit of DSH, which leaves out the middle with the error. */
 const LONG = `${serverLog(3000, { 1500: ERROR })}\n[exit code: 1]`
 const fileIn = shown => /\[(?:output truncated; full|left out: .+\. Complete original) output: (.+?)(?: \(with .+)?\]/.exec(shown)?.[1]
+/** That a text has every line of a log, as it was or as a row of its time, number and milliseconds. */
+const hasAll = (shown, log, name) => {
+  assert.equal(fileIn(shown), undefined, name)
+  const text = `\n${shown}\n`
+  for (const line of log.split('\n')) {
+    const [, time, number, took] = /T(\S+)Z INFO  \[http\] GET \/api\/items\/(\d+) 200 (\d+)ms$/.exec(line) ?? []
+    assert.ok(text.includes(`\n${line}\n`) || text.includes(`\n${time} ${number} ${took}\n`), `${name}: ${line}`)
+  }
+}
 const replaced = dsh => dsh.events().filter(({ type }) => type === 'compaction/prune').length
 /** A session in which the model calls one tool. */
 const once = async (name, output, { args = { command: 'npm start' }, ...options } = {}) => {
@@ -255,9 +264,7 @@ describe('the complete output', { skip: missing }, () => {
 
   test('a stream that the result shows in another way: nothing is left out', async () => {
     const { value } = shell({ out: { text: LOG, spillPath: stream('other', LONG) } })
-    const short = (await once('bash', { value, text: `Output:\n${LOG.replaceAll('\n', '\r\n')}` })).read(1, 'c1')
-    assert.equal(fileIn(short), undefined)
-    assert.ok(short.includes('/api/items/300 '))
+    hasAll((await once('bash', { value, text: `Output:\n${LOG.replaceAll('\n', '\r\n')}` })).read(1, 'c1'), LOG)
   })
 
   test('a file that a program names itself is never opened', async () => {
@@ -281,11 +288,7 @@ describe('the complete output', { skip: missing }, () => {
       return calls(['c2', 'bash', { command: `tail -n +2 ${file} | tee copy` }], ['c3', 'grep', { path: file }], ['c4', 'bash', { command: 'tee copy < /tmp/dsh-subprocess-abc/bash-1.stdout' }])
     }, says('done')], { tools: { bash: LOG, grep: LOG, read: 'x' } })
     await dsh.send('go')
-    for (const id of ['c2', 'c3', 'c4']) {
-      const shown = dsh.read(2, id)
-      assert.equal(fileIn(shown), undefined, id)
-      assert.ok(shown.includes('/api/items/300 '), id)
-    }
+    for (const id of ['c2', 'c3', 'c4']) hasAll(dsh.read(2, id), LOG, id)
   })
 
   test('nothing is left out where the agent cannot open the file', async () => {
@@ -296,27 +299,29 @@ describe('the complete output', { skip: missing }, () => {
     }
     const service = (name, value) => ctx => { ctx.provide(name); ctx.set(name, value) }
     const elsewhere = { 'a session on another computer': service('execHostPolicy', { currentHost: () => ({ kind: 'exec-host', id: 'mini' }) }), 'files over SSH': service('fs', { processPathFromHostPath: () => undefined }) }
-    for (const [name, before] of Object.entries(elsewhere)) assert.equal(await shown({ before }), LOG, name)
+    for (const [name, before] of Object.entries(elsewhere)) hasAll(await shown({ before }), LOG, name)
     const here = service('execHostPolicy', { currentHost: () => ({ kind: 'local' }) })
     assert.ok(fileIn(await shown({ before: here })))
     const dsh = await start([calls(['c1', 'bash']), says('done')], { tools: { read: 'x' } })
     dsh.add('bash', LOG, { host: 'bound', resolveHost: () => ({ id: 'mini' }) })
     await dsh.send('go')
-    assert.equal(dsh.read(1, 'c1'), LOG, 'one call on another computer')
+    hasAll(dsh.read(1, 'c1'), LOG, 'one call on another computer')
     // As in the preset for chats, which has no tool for files.
     const chat = await start([calls(['c1', 'mcp__shop__logs']), says('done')], { tools: { mcp__shop__logs: LONG } })
     await chat.send('go')
-    assert.equal(chat.read(1, 'c1'), chat.chat('c1'))
+    // The gap that DSH made can be within a line.
+    const [head, tail] = chat.chat('c1').split('\n\n[...]\n\n')
+    hasAll(chat.read(1, 'c1'), `${head.slice(0, head.lastIndexOf('\n'))}${tail.slice(tail.indexOf('\n'), tail.indexOf('\n\n'))}`, 'a chat')
   })
 
   test('nothing is left out without a store, or with one that cannot write', async () => {
-    assert.equal((await once('bash', LOG, { store: false })).read(1, 'c1'), LOG)
+    hasAll((await once('bash', LOG, { store: false })).read(1, 'c1'), LOG, 'no store')
     const { SpillStore } = await import('@deepseek-ai/dsh-spill')
     class Full extends SpillStore { root = join(folder, 'full'); async saveText() { throw new Error('no space left') } }
     // The store says so while the next tool still runs.
     const dsh = await start([calls(['c1', 'bash'], ['c2', 'read']), says('done')], { store: Full, tools: { bash: LOG, read: () => sleep(200, 'x') } })
     await dsh.send('go')
-    assert.equal(dsh.read(1, 'c1'), LOG)
+    hasAll(dsh.read(1, 'c1'), LOG, 'a full store')
     assert.deepEqual(dsh.warnings(), ['token: Error: no space left; the result stays as it is'])
   })
 })

@@ -395,12 +395,19 @@ struct Again {
     count: usize,
     block: usize,
     from: usize,
+    /// What these lines cost.
+    cost: usize,
 }
 
 /// Blocks that stood in the output before, such as the same trace under many
 /// failures: the first gets a name, the others are only named.
 pub fn refer_back(page: &mut Page) {
+    let all = tokens::count(&page.text());
     let (blocks, again) = repeated(page);
+    let saved: usize = again.values().map(|again| again.cost.saturating_sub(NOTES)).sum();
+    if saved.saturating_sub(blocks.len() * NOTES) * SHARE < all {
+        return;
+    }
     let mut order: Vec<usize> = (0..blocks.len()).collect();
     order.sort_by_key(|block| blocks[*block].number);
     let mut names = vec![String::new(); blocks.len()];
@@ -408,21 +415,23 @@ pub fn refer_back(page: &mut Page) {
         names[block] = name(index);
     }
     page.each(|lines| {
-        let Some(Again { count, block, from }) = again.get(&lines[0].number) else { return Step::Skip(1) };
+        let Some(Again { count, block, from, .. }) = again.get(&lines[0].number) else { return Step::Skip(1) };
         let name = &names[*block];
         let text = match (from, count) {
-            (0, count) if *count == blocks[*block].count => format!("[all {count} lines of block {name} again]"),
-            (0, count) => format!("[the first {count} lines of block {name} again]"),
-            (from, count) => format!("[lines {}-{} of block {name} again]", from + 1, from + count),
+            (0, count) if *count == blocks[*block].count => format!("[the same {count} lines as block {name}]"),
+            (0, count) => format!("[the same as the first {count} lines of block {name}]"),
+            (from, count) => format!("[the same as lines {}-{} of block {name}]", from + 1, from + count),
         };
         Step::Spell(*count, Spelling { text, ..Spelling::default() })
     });
-    let notes = blocks.iter().zip(&names).map(|(block, name)| (block.number, format!("[block {name}, the next {} lines:]", block.count)));
+    let notes = blocks.iter().zip(&names).map(|(block, name)| (block.number, format!("[the next {} lines are block {name}]", block.count)));
     page.note_above(&notes.collect());
 }
 
 /// What a note about a block costs, and the one above it.
 const NOTES: usize = 16;
+/// All notes have to save one part in so many. A reader has to look up at each.
+const SHARE: usize = 5;
 
 /// The blocks, and by the number of its first line each place where one of
 /// them comes again.
@@ -458,7 +467,7 @@ fn repeated(page: &mut Page) -> (Vec<Block>, HashMap<usize, Again>) {
                     blocks.push(Block { from: place, count, number: shown[place].1 });
                     blocks.len() - 1
                 });
-                again.insert(lines[0].number, Again { count, block, from: place - blocks[block].from });
+                again.insert(lines[0].number, Again { count, block, from: place - blocks[block].from, cost });
                 shown.push(("\0", 0));
                 left = lines.len() - count;
                 return Step::Skip(count);
@@ -626,13 +635,17 @@ mod tests {
             pass(&text, refer_back),
             format!(
                 "{}{}{}{}end",
-                one("one", 4, &format!("[block A, the next 6 lines:]\n{trace}")),
-                one("two", 9, "[all 6 lines of block A again]"),
-                one("three", 11, "[the first 4 lines of block A again]"),
-                one("four", 13, "[all 6 lines of block A again]")
+                one("one", 4, &format!("[the next 6 lines are block A]\n{trace}")),
+                one("two", 9, "[the same 6 lines as block A]"),
+                one("three", 11, "[the same as the first 4 lines of block A]"),
+                one("four", 13, "[the same 6 lines as block A]")
             )
         );
         assert_eq!(pass("a\nb\nc\na\nb\nc", refer_back), "a\nb\nc\na\nb\nc");
+        // Looking up costs more than one block in a long text saves.
+        let other: Vec<String> = (0..60).map(|n| format!("step {n} of the work has come to its end")).collect();
+        let long = format!("{}{}\n{}", one("one", 4, trace), other.join("\n"), one("two", 9, trace));
+        assert_eq!(pass(&long, refer_back), long);
     }
 
     #[test]
@@ -643,7 +656,7 @@ mod tests {
         assert_eq!(
             short,
             format!(
-                "one\n[block A, the next 3 lines:]\n{code}\nE       KeyError: 'x'\n\nsrc/a.py:7: KeyError\n[all 3 lines of block A again]\ntwo\n[all 3 lines of block A again]\nE       KeyError: 'x'\n\nsrc/a.py:7: KeyError\n[all 3 lines of block A again]\n"
+                "one\n[the next 3 lines are block A]\n{code}\nE       KeyError: 'x'\n\nsrc/a.py:7: KeyError\n[the same 3 lines as block A]\ntwo\n[the same 3 lines as block A]\nE       KeyError: 'x'\n\nsrc/a.py:7: KeyError\n[the same 3 lines as block A]\n"
             )
         );
     }
@@ -661,7 +674,7 @@ mod tests {
         let counted = "nothing has changed since the last time this was printed\n[the line above 8 more times]";
         assert_eq!(
             short,
-            format!("[block A, the next 3 lines:]\n{}\n{counted}\n[all 3 lines of block A again]\n{counted}\n[all 3 lines of block A again]", lines.join("\n"))
+            format!("[the next 3 lines are block A]\n{}\n{counted}\n[the same 3 lines as block A]\n{counted}\n[the same 3 lines as block A]", lines.join("\n"))
         );
     }
 }

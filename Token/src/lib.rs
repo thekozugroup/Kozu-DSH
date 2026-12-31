@@ -12,6 +12,7 @@ pub mod diff;
 pub mod excerpt;
 pub mod failures;
 pub mod file;
+pub mod form;
 pub mod html;
 pub mod json;
 pub mod listing;
@@ -52,6 +53,18 @@ const ENOUGH: usize = 2;
 /// more request, and that costs more than this.
 const CUT: usize = 1000;
 
+/// How far a page goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Usual,
+    /// Nothing at all may be left out.
+    Complete,
+    /// Every line stays a line.
+    Plain,
+    /// More than anyone would read, so that lines no pass knows are cut as well.
+    Long,
+}
+
 /// A shorter spelling of what a command printed, or `None` where there is
 /// none. An output that costs more than twice the budget is cut down to about
 /// the budget, as far as the passes know its form. Text they do not know is
@@ -64,46 +77,52 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
     }
     let before = tokens::count(output);
     if source == Source::Numbered {
-        let text = file::renumber(output)?;
+        let text = file::shorten(output)?;
         let after = tokens::count(&text);
         return (after < before).then_some(Short { text, left_out: Vec::new(), printed: String::new(), before, after });
     }
     let plain = clean::clean(output);
     let ordered = command::is_sorted(command);
     let local = command::is_local(command);
-    let spell = |[room, trouble]: [Room; 2], complete: bool, long: bool| {
+    let spell = |[room, trouble]: [Room; 2], mode: Mode| {
         let mut page = Page::new(&plain, room);
-        (page.trouble, page.ordered, page.complete, page.long, page.local) = (trouble, ordered, complete, long, local);
+        (page.trouble, page.ordered, page.local) = (trouble, ordered, local);
+        (page.complete, page.long, page.forms) = (mode == Mode::Complete, mode == Mode::Long, !matches!(mode, Mode::Long | Mode::Plain));
         run(&mut page, source, command);
         page
     };
     let whole = [Room::ALL; 2];
-    let (mut page, mut room) = (spell(whole, budget.is_none(), false), whole);
+    let (mut page, mut room) = (spell(whole, if budget.is_none() { Mode::Complete } else { Mode::Usual }), whole);
     if let Some(budget) = budget {
         let cost = tokens::count(&page.text());
         // Whoever asks for the last eighty lines has already chosen.
         if cost > (budget * ENOUGH).min(MOST) && !command::is_measured(command) {
-            let probe = spell([Room::new(budget, cost); 2], false, false);
-            let known = cost.saturating_sub(probe.open());
+            // Rows of values are nothing that a pass could choose from.
+            let all = if page.formed { tokens::count(&spell(whole, Mode::Plain).text()) } else { cost };
+            let probe = spell([Room::new(budget, all); 2], Mode::Usual);
+            let known = all.saturating_sub(probe.open());
             let wrong = probe.wrong.min(known);
             // What went wrong gets its room first.
             let first = wrong.min((budget * 3 / 5).max(budget.saturating_sub(known - wrong)));
             // Reports are measured before lines that repeat are taken out.
             let rooms = [Room::new(budget - first, known - wrong), Room::new(first, probe.wrong)];
-            let cut = spell(rooms, false, false);
+            let cut = spell(rooms, Mode::Usual);
             if tokens::count(&cut.text()) + CUT < cost {
                 (page, room) = (cut, rooms);
             }
         }
         if tokens::count(&page.text()) > MOST {
-            page = spell(room, false, true);
-            let done = tokens::count(&page.text()).saturating_sub(page.open());
-            excerpt::shorten(&mut page, MOST.saturating_sub(done).max(MOST / 4));
+            let mut long = spell(room, Mode::Long);
+            let done = tokens::count(&long.text()).saturating_sub(long.open());
+            excerpt::shorten(&mut long, MOST.saturating_sub(done).max(MOST / 4));
+            if !page.formed || tokens::count(&long.text()) + CUT < tokens::count(&page.text()) {
+                page = long;
+            }
         }
     }
     let mut text = noise::shorten_rulers(&page.text());
     if !page.left_out.is_empty() {
-        let complete = spell(whole, true, false);
+        let complete = spell(whole, Mode::Complete);
         let all = noise::shorten_rulers(&complete.text());
         if tokens::count(&text) + CUT > tokens::count(&all) {
             (page, text) = (complete, all);
@@ -117,7 +136,11 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
 /// only a likeness between lines comes last.
 fn run(page: &mut Page, source: Source, command: &str) {
     if source == Source::Server {
-        return json::shorten(page);
+        json::shorten(page);
+        if form::is_mostly_log(page) {
+            form::shorten(page);
+        }
+        return json::shorten_lines(page);
     }
     prefix::name_once(page);
     if source == Source::None {
@@ -144,6 +167,11 @@ fn run(page: &mut Page, source: Source, command: &str) {
     listing::shorten_history(page);
     listing::shorten_blame(page);
     columns::shorten(page);
+    form::shorten(page);
+    if !command::names_json(command) {
+        json::shorten_lines(page);
+    }
+    columns::shorten_requests(page);
     tree::indent(page);
     search::renumber(page);
     search::group(page);

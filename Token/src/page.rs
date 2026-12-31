@@ -34,6 +34,9 @@ pub enum Step {
     Skip(usize),
     /// Put a shorter spelling in the place of this many lines.
     Spell(usize, Spelling),
+    /// The same with one that puts the lines in another order or under other
+    /// names. That takes some thought to read, so it has to save more.
+    Arrange(usize, Spelling),
     /// This many lines report what went wrong.
     Report(usize),
     /// Of a report of this many lines only these stay, each part below a note
@@ -163,6 +166,9 @@ pub struct Page<'a> {
     pub long: bool,
     /// Whether it comes from a server on this machine, such as the project's own.
     pub local: bool,
+    /// Whether lines of one form may become rows of values, and whether some did.
+    pub forms: bool,
+    pub formed: bool,
     pub left_out: Vec<String>,
     /// How the lines looked, of the first block that looks different and is not complete.
     pub printed: String,
@@ -176,10 +182,14 @@ impl<'a> Page<'a> {
             start += text.len() + 1;
             line
         });
-        let parts = vec![Part::Open(lines.collect())];
+        Self::of(text, lines.collect(), room)
+    }
+
+    /// Only these lines of a text.
+    pub fn of(source: &'a str, lines: Vec<Line<'a>>, room: Room) -> Self {
         Self {
-            source: text,
-            parts,
+            source,
+            parts: vec![Part::Open(lines)],
             room,
             trouble: room,
             wrong: 0,
@@ -187,6 +197,8 @@ impl<'a> Page<'a> {
             complete: false,
             long: false,
             local: false,
+            forms: true,
+            formed: false,
             left_out: Vec::new(),
             printed: String::new(),
         }
@@ -203,11 +215,13 @@ impl<'a> Page<'a> {
             };
             let (mut from, mut at) = (0, 0);
             while at < lines.len() {
-                let (count, kept, spelling) = match step(&lines[at..]) {
+                let step = step(&lines[at..]);
+                let least = if matches!(step, Step::Arrange(..)) { SAVING } else { 0 };
+                let (count, kept, spelling) = match step {
                     Step::Skip(count) => (count, None, None),
                     Step::Report(count) => (count, Some(vec![Kept { note: String::new(), lines: 0..count }]), None),
                     Step::Keep(count, kept, note) => (count, Some(kept), Some(note)),
-                    Step::Spell(count, spelling) => (count, None, Some(spelling)),
+                    Step::Spell(count, spelling) | Step::Arrange(count, spelling) => (count, None, Some(spelling)),
                 };
                 let end = at + count.clamp(1, lines.len() - at);
                 let block = &lines[at..end];
@@ -221,7 +235,7 @@ impl<'a> Page<'a> {
                     parts.push(Part::Open(own.iter().map(|line| Line { wrong: true, ..*line }).collect()));
                 }
                 let used = match &spelling {
-                    Some(spelling) => is_shorter(block, &parts, spelling) && !(self.complete && !spelling.left_out.is_empty()),
+                    Some(spelling) => is_shorter(block, &parts, spelling, least) && !(self.complete && !spelling.left_out.is_empty()),
                     None => report,
                 };
                 if used {
@@ -264,6 +278,20 @@ impl<'a> Page<'a> {
     /// Groups of lines instead of the lines there are, each below a note.
     pub fn regroup(&mut self, groups: Vec<(String, Vec<Line<'a>>)>) {
         self.parts = groups.into_iter().flat_map(|(note, lines)| [Part::Done(note), Part::Open(lines)]).collect();
+    }
+
+    /// Puts other texts in the place of the lines with these numbers. They are final.
+    pub fn replace(&mut self, texts: &HashMap<usize, String>) {
+        for part in std::mem::take(&mut self.parts) {
+            let Part::Open(lines) = part else {
+                self.parts.push(part);
+                continue;
+            };
+            for own in lines.chunk_by(|one, next| texts.contains_key(&one.number) == texts.contains_key(&next.number)) {
+                let texts: Vec<&str> = own.iter().filter_map(|line| texts.get(&line.number)).map(String::as_str).collect();
+                self.parts.push(if texts.is_empty() { Part::Open(own.to_vec()) } else { Part::Done(texts.join("\n")) });
+            }
+        }
     }
 
     /// Puts notes above the lines with these numbers.
@@ -310,17 +338,28 @@ impl Line<'_> {
     }
 }
 
-/// Whether a spelling saves enough to be worth reading something unusual, and
-/// twice as much where something is missing from it.
-fn is_shorter(lines: &[Line], kept: &[Part], spelling: &Spelling) -> bool {
-    let before: usize = lines.iter().map(Line::cost).sum();
+/// What an unusual arrangement has to save: so many tokens, and either a fifth
+/// of all or as many as `MUCH`.
+const SAVING: usize = 40;
+const MUCH: usize = 1000;
+
+/// Whether a spelling saves at least so many tokens and enough to be worth
+/// reading something unusual.
+fn is_shorter(lines: &[Line], kept: &[Part], spelling: &Spelling, least: usize) -> bool {
+    let cost = |lines: &[Line]| tokens::count_lines(lines.iter().map(|line| line.text));
+    let before = cost(lines);
     let kept = kept.iter().map(|part| match part {
-        Part::Open(lines) => lines.iter().map(Line::cost).sum(),
+        Part::Open(lines) => cost(lines),
         Part::Done(text) => tokens::count(text) + 1,
     });
     let after = kept.sum::<usize>() + spelling.tokens() + 1;
-    let percent = if spelling.left_out.is_empty() { 3 } else { 10 };
-    after + 8 < before && after * 100 < before * (100 - percent)
+    let percent = match least {
+        0 if spelling.left_out.is_empty() => 3,
+        0 => 10,
+        _ if after + MUCH < before => 3,
+        _ => 20,
+    };
+    after + least.max(8) < before && after * 100 < before * (100 - percent)
 }
 
 /// The most that one may take, so that all together fit into the room.
@@ -428,6 +467,24 @@ mod tests {
         assert_eq!(lines(Room::new(4000, 40_000)), 96);
         // Never nothing at all.
         assert_eq!(lines(Room::new(1, 1_000_000)), 6);
+    }
+
+    #[test]
+    fn another_order_has_to_save_more() {
+        let lines = |count: usize| vec!["one two three four"; count].join("\n");
+        // Whether so many lines get so many others in their place.
+        let is_used = |before: usize, after: usize, step: fn(usize, Spelling) -> Step| {
+            let (text, spelling) = (lines(before), lines(after));
+            let mut page = Page::new(&text, Room::ALL);
+            page.each(|lines| step(lines.len(), Spelling { text: spelling.clone(), ..Spelling::default() }));
+            page.text() == spelling
+        };
+        // Little of much, a fifth of little, a tenth of very much, and next to nothing.
+        for (before, after, spell, arrange) in
+            [(100, 90, true, false), (100, 75, true, true), (20, 15, true, false), (4000, 3600, true, true), (100, 99, false, false)]
+        {
+            assert_eq!((is_used(before, after, Step::Spell), is_used(before, after, Step::Arrange)), (spell, arrange), "{before} lines, {after} instead");
+        }
     }
 
     #[test]

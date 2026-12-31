@@ -1,7 +1,7 @@
 //! `ls -l` and `git log`: columns that say the same in every line are named
 //! once, and commit ids are as long as git needs them.
 
-use crate::page::{Line, Page, Spelling, Step, counted, not_shown, run};
+use crate::page::{self, Line, Page, Spelling, Step, counted, not_shown, run};
 
 const MIN: usize = 5;
 /// Characters of a commit id. git accepts any unique beginning of one.
@@ -17,13 +17,14 @@ struct Entry<'a> {
 }
 
 pub fn name_columns_once(page: &mut Page) {
+    let room = page.room;
     page.each(|lines| {
         let count = run(lines, |line| entry(line).is_some());
         if count < MIN {
             return Step::Skip(count);
         }
         let entries: Vec<Entry> = lines[..count].iter().filter_map(|line| entry(line.text)).collect();
-        Step::Spell(count, spell(&entries))
+        Step::Spell(count, room.fit(spell(&entries, usize::MAX), |items| spell(&entries, items)))
     });
 }
 
@@ -54,7 +55,8 @@ fn entry(line: &str) -> Option<Entry<'_>> {
     Some(Entry { mode, owner: format!("{owner} {group}"), size, date, name })
 }
 
-fn spell(entries: &[Entry]) -> Spelling {
+/// Up to so many of the lines, more from the start than from the end.
+fn spell(entries: &[Entry], items: usize) -> Spelling {
     fn same<'a>(entries: &'a [Entry], part: impl Fn(&'a Entry<'a>) -> &'a str) -> Option<&'a str> {
         let first = part(&entries[0]);
         entries.iter().all(|entry| part(entry) == first).then_some(first)
@@ -71,7 +73,14 @@ fn spell(entries: &[Entry]) -> Spelling {
     }
     let shared = if shared.is_empty() { String::new() } else { format!("; all: {}", shared.join(", ")) };
     let mut out = vec![format!("[{} of ls -l: {} name{shared}; without link counts]", counted(entries.len(), "line"), columns.join(" "))];
-    for entry in entries {
+    let hidden = if entries.len() > items { items - items / 3..entries.len() - items / 3 } else { 0..0 };
+    for (index, entry) in entries.iter().enumerate() {
+        if hidden.contains(&index) {
+            if index == hidden.start {
+                out.push(format!("[{} not shown]", counted(hidden.len(), "more line")));
+            }
+            continue;
+        }
         let mut words = vec![octal(entry.mode)];
         if owner.is_none() {
             words.push(entry.owner.clone());
@@ -83,7 +92,11 @@ fn spell(entries: &[Entry]) -> Spelling {
         words.push(entry.name.to_owned());
         out.push(words.join(" "));
     }
-    Spelling::whole(&out)
+    let mut spelling = Spelling::whole(&out);
+    if !hidden.is_empty() {
+        spelling.leave_out(format!("{} of {} lines of ls -l", hidden.len(), entries.len()));
+    }
+    spelling
 }
 
 /// `drwxr-xr-x` as `d755`. What octal digits cannot say stays as it is.
@@ -98,23 +111,26 @@ fn octal(mode: &str) -> String {
 }
 
 /// `git log`: the head of a commit in one line instead of three or four. Where
-/// there is little room, messages end after their first lines.
+/// there is little room, messages end after their first lines, and the list
+/// ends after the first commits.
 pub fn shorten_history(page: &mut Page) {
     let room = page.room;
     page.each(|lines| {
         let mut commits = Vec::new();
         let mut count = 0;
-        while let Some((commit, length)) = commit(&lines[count..]) {
-            commits.push(commit);
+        while let Some(((head, message), length)) = commit(&lines[count..]) {
+            commits.push((lines[count].number, head, message));
             count += length;
         }
         if commits.is_empty() {
             return Step::Skip(1);
         }
-        let spell = |most: usize| {
+        let spell = |items: usize| {
+            let listed = commits.len().min(items);
+            let most = (items / listed).max(1);
             let mut cut = false;
             let mut out = Vec::new();
-            for (head, message) in &commits {
+            for (_, head, message) in &commits[..listed] {
                 out.push(head.clone());
                 // A single line left out would cost as much as it spares.
                 let shown = if message.len() <= most.saturating_add(1) { message.len() } else { most };
@@ -128,9 +144,14 @@ pub fn shorten_history(page: &mut Page) {
             if cut {
                 spelling.leave_out("the rest of long commit messages");
             }
+            if let Some((first, ..)) = commits.get(listed) {
+                let more = commits.len() - listed;
+                spelling.text += &format!("\n[{}, {} of the full output]", counted(more, "more commit"), page::lines(*first, lines[count - 1].number));
+                spelling.leave_out(format!("{more} of {} commits", commits.len()));
+            }
             spelling
         };
-        Step::Spell(count, room.fit(spell(usize::MAX), |items| spell((items / commits.len()).max(1))))
+        Step::Spell(count, room.fit(spell(usize::MAX), spell))
     });
 }
 
@@ -227,6 +248,7 @@ mod tests {
     fn the_head_of_a_commit_gets_one_line() {
         let head = "commit 2b40687138943154feb41dbf378b3c795db54c72 (HEAD -> main)\nMerge: d04a0c1 bfc8f98\nAuthor: Ann <ann@example.org>\nDate:   Tue Dec 29 03:25:14 2026 +0000\n";
         let short = "commit 2b4068713894 (HEAD -> main) (merge of d04a0c1 bfc8f98) Ann <ann@example.org> Tue Dec 29 03:25:14 2026 +0000";
+        let line = short;
         let text = format!("{head}\n    fix: it\n\n    And why.\n\n src/a.ts | 2 +-");
         assert_eq!(pass(&text, shorten_history), format!("{short}\nfix: it\n\nAnd why.\n\n src/a.ts | 2 +-"));
         let long = format!("{head}\n    fix: it\n\n{}", "    One more reason for this change.\n".repeat(30));
@@ -238,5 +260,31 @@ mod tests {
             )
         );
         assert_eq!(left_out, ["the rest of long commit messages"]);
+        // With hundreds of commits, the first ones.
+        let text: Vec<String> = (0..400).map(|n| format!("{head}\n    fix: part {n}\n\n    And why.\n    In two lines.\n    Or three.\n")).collect();
+        let (short, left_out) = try_pass(&text.join("\n"), Room::new(2000, 40_000), shorten_history);
+        assert!(short.starts_with(&format!("{line}\nfix: part 0\n[lines 7-10 not shown]\n{line}\nfix: part 1\n")), "{short}");
+        let shown = short.matches("\nfix: part ").count();
+        let end = format!("fix: part {}\n[lines {}-{} not shown]\n[{} more commits, lines ", shown - 1, shown * 11 - 4, shown * 11 - 1, 400 - shown);
+        assert!(
+            shown > 10 && short.contains(&end) && short.trim_end().ends_with(&format!("lines {}-4399 of the full output]", shown * 11 + 1)),
+            "{end} {short}"
+        );
+        assert_eq!(left_out, ["the rest of long commit messages".to_owned(), format!("{} of 400 commits", 400 - shown)]);
+    }
+
+    #[test]
+    fn of_a_very_long_listing_the_ends_stay() {
+        let text: Vec<String> = (0..900).map(|n| format!("-rw-r--r-- 1 ann staff {n} Mar {} 10:{:02} part-{n}.ts", n % 28 + 1, n % 60)).collect();
+        let (short, left_out) = try_pass(&text.join("\n"), Room::new(1400, 30_000), name_columns_once);
+        assert!(
+            short.starts_with("[900 lines of ls -l: mode size date name; all: owner ann staff; without link counts]\n644 0 Mar 1 10:00 part-0.ts\n"),
+            "{short}"
+        );
+        let shown = short.matches(" part-").count();
+        let (first, last) = (shown - shown / 3 - 1, 900 - shown / 3);
+        let gap = format!(" part-{first}.ts\n[{} more lines not shown]\n644 {last} Mar ", 900 - shown);
+        assert!(shown > 20 && short.contains(&gap) && short.ends_with(" part-899.ts"), "{gap} {short}");
+        assert_eq!(left_out, [format!("{} of 900 lines of ls -l", 900 - shown)]);
     }
 }

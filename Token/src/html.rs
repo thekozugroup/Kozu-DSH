@@ -1,7 +1,8 @@
 //! Web pages: text, links and form fields stay. Scripts, styles, pictures drawn
 //! in the page, metadata and what is only there for looks go.
 
-use crate::page::{Page, Spelling, Step};
+use crate::excerpt;
+use crate::page::{Page, Room, Spelling, Step};
 
 /// Elements that hold nothing to read.
 const HIDDEN: [&str; 5] = ["script", "style", "svg", "noscript", "template"];
@@ -30,10 +31,13 @@ const ATTRIBUTES: [&str; 17] = [
     "colspan",
 ];
 
+/// Tokens of the text of a long page.
+const LONG: usize = 10_000;
+
 /// Only where there is no room for the whole page, as its markup may be the point.
 pub fn shorten(page: &mut Page) {
     // Of a page from the project's own server, the elements are what matters.
-    let (source, limited) = (page.source, page.room.is_limited() && !page.local);
+    let (source, limited, long) = (page.source, page.room.is_limited() && !page.local, page.long);
     page.each(|lines| {
         let start = lines[0].text.trim_start().get(..14).unwrap_or(lines[0].text).to_ascii_lowercase();
         if !limited || !(start.starts_with("<!doctype html") || start.starts_with("<html")) {
@@ -43,8 +47,20 @@ pub fn shorten(page: &mut Page) {
         let text = &source[lines[0].start..last.start + last.text.len()];
         let end = text.rfind("</html>").map_or(text.len(), |at| at + "</html>".len());
         let count = lines.partition_point(|line| line.start < lines[0].start + end);
-        let mut spelling = Spelling { text: format!("[web page without scripts, styles, metadata and looks]\n{}", read(&text[..end])), ..Spelling::default() };
+        let (mut head, mut text) = ("[web page without scripts, styles, metadata and looks]", read(&text[..end]));
+        let mut spelling = Spelling::default();
         spelling.leave_out("scripts, styles, metadata and looks of the page");
+        if long {
+            // Its own lines, and no longer those of the output.
+            let mut page = Page::new(&text, Room::ALL);
+            excerpt::shorten(&mut page, LONG);
+            if !page.left_out.is_empty() {
+                head = "[web page without scripts, styles, metadata and looks; the lines that are left have new numbers]";
+                spelling.leave_out("the lines that a note in brackets names");
+                text = page.text();
+            }
+        }
+        spelling.text = format!("{head}\n{text}");
         Step::Spell(count, spelling)
     });
 }
@@ -155,6 +171,23 @@ fn without_looks(tag: &str) -> String {
 mod tests {
     use super::*;
     use crate::page::{Room, try_pass};
+    use crate::tokens;
+
+    #[test]
+    fn of_a_very_long_page_the_headings_stay() {
+        let part = |n: usize| {
+            format!("<h2 id=\"part-{n}\" class=\"x\">Part {n}</h2>\n<p>{}</p>\n", format!("Some words about number {n} that explain it. ").repeat(40))
+        };
+        let text = format!("<!doctype html>\n<html>\n<body>\n{}</body>\n</html>", (0..100).map(part).collect::<String>());
+        let mut page = Page::new(&text, Room::new(4000, 60_000));
+        page.long = true;
+        shorten(&mut page);
+        let short = page.text();
+        assert!(short.starts_with("[web page without scripts, styles, metadata and looks; the lines that are left have new numbers]\n<html>\n<body>\n<h2 id=\"part-0\">Part 0</h2>\n<p>Some words"), "{short}");
+        assert!((0..100).all(|n| short.contains(&format!("Part {n}</h2>"))), "{short}");
+        assert!(tokens::count(&short) < LONG + 500 && short.contains(" not shown]\n<h2 id="), "{}", tokens::count(&short));
+        assert_eq!(page.left_out.len(), 2);
+    }
 
     #[test]
     fn keeps_what_a_reader_sees() {

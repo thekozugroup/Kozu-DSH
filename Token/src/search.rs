@@ -38,7 +38,7 @@ pub fn group(page: &mut Page) {
         if real < MIN {
             return Step::Skip(count);
         }
-        Step::Spell(count, spell(&matches, room))
+        Step::Arrange(count, spell(&matches, room))
     });
 }
 
@@ -253,8 +253,11 @@ mod tests {
 
     #[test]
     fn names_a_file_once() {
-        let text = "$ rg\nlib/one.ts:3:  call()\nlib/one.ts:9:  call(1)\nlib/one.ts:12:call(2)\nlib/two.ts:4:call(3)\nlib/two.ts:40:call: 4\nend";
-        assert_eq!(try_pass(text, Room::ALL, group).0, "$ rg\nlib/one.ts\n3:  call()\n9:  call(1)\n12:call(2)\nlib/two.ts\n4:call(3)\n40:call: 4\nend");
+        let text = "$ rg\npackages/client-app/source-files/user-interface/one.ts:3:  call()\npackages/client-app/source-files/user-interface/one.ts:9:  call(1)\npackages/client-app/source-files/user-interface/one.ts:12:call(2)\npackages/client-app/source-files/user-interface/two.ts:4:call(3)\npackages/client-app/source-files/user-interface/two.ts:40:call: 4\nend";
+        assert_eq!(
+            try_pass(text, Room::ALL, group).0,
+            "$ rg\npackages/client-app/source-files/user-interface/one.ts\n3:  call()\n9:  call(1)\n12:call(2)\npackages/client-app/source-files/user-interface/two.ts\n4:call(3)\n40:call: 4\nend"
+        );
     }
 
     #[test]

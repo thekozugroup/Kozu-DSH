@@ -14,7 +14,8 @@ export const kindOf = tool => /^(?:bash|pwsh|job_output|run_code)$/.test(tool) ?
 
 /**
  * Whether the engine knows the texts of a tool: what commands print, and files, of which only the line numbers get
- * shorter. A program that the model wrote (`run_code`) shows what the model wants to read letter by letter.
+ * shorter, and in logs the lines that differ only in values. A program that the model wrote (`run_code`) shows what the
+ * model wants to read letter by letter.
  * @param {string} tool
  */
 export const isKnown = tool => tool !== 'run_code' && ['commands', 'searches', 'lists', 'files', 'mcp'].includes(kindOf(tool))

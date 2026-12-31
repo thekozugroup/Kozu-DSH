@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::page::{self, Line, Page, Spelling, Step, counted};
+use crate::paths;
 use crate::search::{self, Match};
 use crate::tokens;
 
@@ -13,6 +14,8 @@ const AGAIN: usize = 3;
 const LINES: usize = 5;
 /// Second places, such as that of a definition, that are listed.
 const NAMED: usize = 12;
+/// Different messages that are still told one by one where there is little room.
+const KINDS: usize = 60;
 
 struct Message<'a> {
     title: &'a str,
@@ -37,8 +40,10 @@ pub fn gather(page: &mut Page) {
         }
         let kinds = kinds(&messages);
         if kinds.iter().all(|same| same.len() < AGAIN) {
-            wrong += lines[..count].iter().map(Line::cost).sum::<usize>();
-            return Step::Report(count);
+            let whole = lines[..count].iter().map(Line::cost).sum();
+            wrong += whole;
+            let items = room.items(whole, |items| tokens::count(&spell(&kinds, items).text));
+            return items.map_or(Step::Report(count), |items| Step::Spell(count, spell(&kinds, items)));
         }
         let whole = spell(&kinds, usize::MAX);
         wrong += tokens::count(&whole.text);
@@ -75,7 +80,7 @@ pub fn gather_by_text(page: &mut Page) {
             if tokens::count(&by_text.text) < tokens::count(&by_file.text) { by_text } else { by_file }
         };
         wrong += tokens::count(&whole.text);
-        Step::Spell(count, room.fit(whole, |items| name_places(&messages, &texts, items)))
+        Step::Arrange(count, room.fit(whole, |items| name_places(&messages, &texts, items)))
     });
     page.wrong += wrong;
 }
@@ -117,7 +122,8 @@ fn texts(messages: &[Place]) -> Vec<Vec<usize>> {
 
 /// Up to so many texts, and so many places in all.
 fn name_places(messages: &[Place], texts: &[Vec<usize>], items: usize) -> Spelling {
-    let mut out = vec![format!("[{}, {} different; below a text its places: file, then lines]", counted(messages.len(), "message"), texts.len())];
+    let mut out =
+        vec![format!("[{} with {}; each text stands once, above its places]", counted(messages.len(), "message"), counted(texts.len(), "different text"))];
     let each = (items / texts.len()).max(4);
     let mut unnamed = 0;
     for same in texts.iter().take(items) {
@@ -228,9 +234,26 @@ fn hint<'a>(lines: &[Line<'a>]) -> &'a str {
 fn spell(kinds: &[Vec<&Message>], items: usize) -> Spelling {
     let all = items == usize::MAX;
     let each = (items / kinds.len()).max(1);
+    // Errors come before warnings, both for those in full and for those that are told at all.
+    let mut order: Vec<usize> = (0..kinds.len()).collect();
+    order.sort_by_key(|index| kinds[*index][0].title.starts_with("warning"));
+    let mut ranks = vec![0; kinds.len()];
+    order.iter().enumerate().for_each(|(rank, index)| ranks[*index] = rank);
     let mut blocks: Vec<String> = Vec::new();
-    let mut hidden = 0;
+    let (mut hidden, mut briefly) = (0, 0);
+    let mut others: Vec<(&str, usize)> = Vec::new();
     for (index, same) in kinds.iter().enumerate() {
+        let in_full = ranks[index] < items / 4 + 1;
+        if ranks[index] >= KINDS.max(items) {
+            for message in same {
+                let (folder, _) = paths::split(message.place);
+                match others.iter_mut().find(|(known, _)| *known == folder) {
+                    Some((_, times)) => *times += 1,
+                    None => others.push((folder, 1)),
+                }
+            }
+            continue;
+        }
         let known = |text: &str| all || !(text.contains("for further information visit") || text.contains("implied by `"));
         let full = |message: &Message| message.lines.iter().map(|line| line.text).filter(|text| known(text)).collect::<Vec<_>>().join("\n");
         let first = same[0];
@@ -243,15 +266,20 @@ fn spell(kinds: &[Vec<&Message>], items: usize) -> Spelling {
             let other = message.other.filter(|_| message.other != first.other).map_or(String::new(), |other| format!(" [see {other}]"));
             format!("  {} {}{hint}{other}", message.place, message.code)
         };
+        let brief_first = || vec![first.title.to_owned(), format!("  {} {} ({})", first.place, first.code, first.hint).replace(" ()", "")];
         if same.len() < AGAIN {
-            blocks.extend(same.iter().map(|message| full(message)));
+            if in_full {
+                blocks.extend(same.iter().map(|message| full(message)));
+            } else {
+                briefly += same.len();
+                blocks.push(brief_first().into_iter().chain(same[1..].iter().map(|other| brief(other))).collect::<Vec<_>>().join("\n"));
+            }
             continue;
         }
         let others = &same[1..];
         hidden += others.len();
         // With many kinds of messages, the later ones only by their title.
-        let mut block =
-            if index < items / 4 + 1 { vec![full(first)] } else { vec![first.title.to_owned(), format!("  {} {} ({})", first.place, first.code, first.hint)] };
+        let mut block = if in_full { vec![full(first)] } else { brief_first() };
         let own = others.iter().take(each).filter(|other| other.hint != first.hint).count();
         let note = match (own, first.hint) {
             (0, _) => String::new(),
@@ -282,7 +310,19 @@ fn spell(kinds: &[Vec<&Message>], items: usize) -> Spelling {
         }
         blocks.push(block.join("\n"));
     }
-    Spelling { text: blocks.join("\n\n"), left_out: vec![format!("the full text of {hidden} repeated compiler messages")], ..Spelling::default() }
+    let mut spelling = Spelling { text: blocks.join("\n\n"), ..Spelling::default() };
+    if hidden > 0 {
+        spelling.leave_out(format!("the full text of {hidden} repeated compiler messages"));
+    }
+    if briefly > 0 {
+        spelling.leave_out(format!("the full text of {briefly} compiler messages"));
+    }
+    if !others.is_empty() {
+        let more: usize = others.iter().map(|(_, times)| times).sum();
+        spelling.text += &format!("\n\n[{} by folder:]\n{}", counted(more, "more message"), paths::count_others(&others, KINDS / 2, "message").join("\n"));
+        spelling.leave_out(format!("{more} of {} compiler messages", kinds.iter().map(Vec::len).sum::<usize>()));
+    }
+    spelling
 }
 
 #[cfg(test)]
@@ -335,6 +375,29 @@ mod tests {
     }
 
     #[test]
+    fn of_many_different_messages_the_errors_are_told_first() {
+        let one = |n: usize| {
+            let kind = if n > 390 { "error[E0425]: cannot find value" } else { "warning: unused variable:" };
+            format!(
+                "{kind} `value{n}`\n --> src/part{}/a{n}.rs:{n}:9\n  |\n{n} |     let value{n} = {n};\n  |         ^^^^^^^ help: prefix it: `_value{n}`\n",
+                n % 9
+            )
+        };
+        let text = (1..=400).map(one).collect::<Vec<_>>().join("\n");
+        assert_eq!(try_pass(&text, Room::ALL, gather).0, text);
+        let (short, left_out) = try_pass(&text, Room::new(8000, 40_000), gather);
+        // Errors stand complete, some warnings do, others say what, where and why in two lines.
+        assert!((391..=400).all(|n| short.contains(one(n).trim_end())), "{short}");
+        assert!(short.contains("\nwarning: unused variable: `value40`\n  src/part4/a40.rs:40:9 let value40 = 40; (help: prefix it: `_value40`)\n"), "{short}");
+        let told = short.lines().filter(|line| line.starts_with("warning: ") || line.starts_with("error[")).count();
+        assert!((60..=100).contains(&told) && short.contains(&format!("\n[{} more messages by folder:]\nsrc/part", 400 - told)), "{told} {short}");
+        let sums =
+            short.split("by folder:]").nth(1).expect("a list").lines().filter_map(|line| line.split(": ").nth(1)?.split(' ').next()?.parse::<usize>().ok());
+        assert_eq!(sums.sum::<usize>(), 400 - told);
+        assert_eq!(left_out[1], format!("{} of 400 compiler messages", 400 - told));
+    }
+
+    #[test]
     fn a_repeated_message_keeps_the_place_of_the_definition() {
         let one = |line: usize, defined: usize| {
             format!(
@@ -360,7 +423,7 @@ mod tests {
         let (short, left_out) = try_pass(&text, Room::ALL, gather_by_text);
         assert_eq!(
             short,
-            "[13 messages, 3 different; below a text its places: file, then lines]\n\
+            "[13 messages with 3 different texts; each text stands once, above its places]\n\
              error: Missing return statement  [return] (6 times)\n  shop/part0.py:0 14\n  shop/part1.py:28 42\n  shop/part2.py:56 70\n\
              error: Item \"None\" has no attribute \"email\"  [union-attr] (6 times)\n  shop/part0.py:7 21\n  shop/part1.py:35 49\n  shop/part2.py:63 77\n\
              shop/last.py:3: note: See the manual\nFound 13 errors"
@@ -372,9 +435,9 @@ mod tests {
         assert!(short.contains("[return] (100 times)\n") && short.contains("[union-attr] (100 times)\n") && short.contains(" more places in "), "{short}");
         assert!(left_out[0].ends_with(" of 200 places of messages"), "{left_out:?}");
         // Different texts go by file, and matches of a search are none.
-        let text: Vec<String> = (0..9).map(|n| format!("src/a.ts({n},5): error TS2322: Type 'a{n}' is not known here.")).collect();
+        let text: Vec<String> = (0..9).map(|n| format!("packages/client/src/a.ts({n},5): error TS2322: Type 'a{n}' is not known here.")).collect();
         let short = try_pass(&text.join("\n"), Room::ALL, gather_by_text).0;
-        assert!(short.starts_with("src/a.ts\n0,5:error TS2322: Type 'a0'"), "{short}");
+        assert!(short.starts_with("packages/client/src/a.ts\n0,5:error TS2322: Type 'a0'"), "{short}");
         let text: Vec<String> = (0..9).map(|n| format!("src/a.ts:{n}:error: string = 'x'")).collect();
         assert_eq!(try_pass(&text.join("\n"), Room::ALL, gather_by_text).0, text.join("\n"));
     }

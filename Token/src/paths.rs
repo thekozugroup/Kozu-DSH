@@ -16,7 +16,7 @@ pub fn group(page: &mut Page) {
         let Some((count, folders)) = (if is_list { Some((count, folders(entries, ordered))) } else { listing(lines) }) else {
             return Step::Skip(count);
         };
-        Step::Spell(count, room.fit(spell(&folders, is_list, usize::MAX), |items| spell(&folders, is_list, items)))
+        Step::Arrange(count, room.fit(spell(&folders, is_list, usize::MAX), |items| spell(&folders, is_list, items)))
     });
 }
 
@@ -32,7 +32,7 @@ pub fn group_changes(page: &mut Page) {
             return Step::Skip(count);
         }
         let folders = folders(lines[..count].iter().filter_map(|line| change(line.text)).collect(), false);
-        Step::Spell(count, room.fit(spell(&folders, true, usize::MAX), |items| spell(&folders, true, items)))
+        Step::Arrange(count, room.fit(spell(&folders, true, usize::MAX), |items| spell(&folders, true, items)))
     });
 }
 
@@ -71,6 +71,12 @@ fn parse(line: &str) -> Option<Entry<'_>> {
     }
     if text.contains(" | ") {
         return change(line).filter(|entry| is_path(entry.path));
+    }
+    // git status, in its long form: `modified:   src/a.ts`.
+    if let Some((before, path)) = text.split_once(":  ").map(|(before, path)| (before, path.trim_start()))
+        && matches!(before, "modified" | "new file" | "deleted")
+    {
+        return is_path(path).then_some(Entry { before, path, after: "" });
     }
     // wc, du, git status: `12 src/a.ts`, `4.0K<tab>src`, `?? src/b.ts`.
     let (before, path) = text.split_once('\t').or_else(|| text.rsplit_once(' '))?;
@@ -211,10 +217,7 @@ fn spell(folders: &[Folder], is_list: bool, items: usize) -> Spelling {
     }
     if !others.is_empty() {
         out.push("[further names by folder:]".to_owned());
-        let gathered = gather(&others, (items / 4).clamp(8, 60));
-        out.extend(gathered.iter().map(|(folder, names, count)| {
-            format!("{folder}: {}{}", counted(*names, "name"), if *count > 1 { format!(" in {count} folders") } else { String::new() })
-        }));
+        out.extend(count_others(&others, (items / 4).clamp(8, 60), "name"));
     }
     if is_list || hidden > 0 {
         out.insert(0, format!("[{}; each line is a folder and the names in it]", counted(all, "path")));
@@ -224,6 +227,14 @@ fn spell(folders: &[Folder], is_list: bool, items: usize) -> Spelling {
         spelling.leave_out(format!("{hidden} of {all} file names"));
     }
     spelling
+}
+
+/// `src/app/: 12 names in 3 folders`, in up to so many lines.
+pub fn count_others(others: &[(&str, usize)], most: usize, one: &str) -> Vec<String> {
+    let line = |(folder, sum, count): &(&str, usize, usize)| {
+        format!("{folder}: {}{}", counted(*sum, one), if *count > 1 { format!(" in {count} folders") } else { String::new() })
+    };
+    gather(others, most).iter().map(line).collect()
 }
 
 /// Sums up numbers for folders, under higher folders where there would be too
@@ -279,19 +290,32 @@ mod tests {
     use crate::tokens;
 
     #[test]
+    fn a_long_status_names_a_folder_once() {
+        let text: Vec<String> =
+            (0..12).map(|n| format!("\t{}   packages/client-app/source-files/part-{n}.ts", if n == 7 { "new file:" } else { "modified:" })).collect();
+        let short = try_pass(&format!("Changes not staged for commit:\n{}\n\nno changes", text.join("\n")), Room::ALL, group).0;
+        assert!(short.starts_with("Changes not staged for commit:\n[12 paths; each line is a folder and the names in it]\npackages/client-app/source-files/: modified part-0.ts, modified part-1.ts, "), "{short}");
+        assert!(short.contains(", new file part-7.ts, ") && short.ends_with(", modified part-11.ts\n\nno changes"), "{short}");
+    }
+
+    #[test]
     fn names_a_folder_once() {
         let app = ["main.ts", "page.ts", "menu.ts", "list.ts", "deep/one.ts", "other.ts", "more.ts", "last.ts"];
-        let app: Vec<String> = app.iter().map(|name| format!("packages/client/app/{name}")).collect();
+        let app: Vec<String> = app.iter().map(|name| format!("packages/client-app/source-files/user-interface/{name}")).collect();
         let text = format!("$ find\n{}\nREADME.md\npackages/lib/\ndone at last", app.join("\n"));
         assert_eq!(
             try_pass(&text, Room::ALL, group).0,
-            "$ find\n[10 paths; each line is a folder and the names in it]\npackages/client/app/: main.ts page.ts menu.ts list.ts other.ts more.ts last.ts\n\
-             packages/client/app/deep/one.ts\nREADME.md\npackages/lib/\ndone at last"
+            "$ find\n[10 paths; each line is a folder and the names in it]\npackages/client-app/source-files/user-interface/: main.ts page.ts menu.ts list.ts other.ts more.ts last.ts\n\
+             packages/client-app/source-files/user-interface/deep/one.ts\nREADME.md\npackages/lib/\ndone at last"
         );
         let mut page = Page::new(&text, Room::ALL);
         page.ordered = true;
         group(&mut page);
-        assert!(page.text().contains("list.ts\npackages/client/app/deep/one.ts\npackages/client/app/: other.ts more.ts last.ts\n"), "{}", page.text());
+        assert!(
+            page.text().contains("list.ts\npackages/client-app/source-files/user-interface/deep/one.ts\npackages/client-app/source-files/user-interface/: other.ts more.ts last.ts\n"),
+            "{}",
+            page.text()
+        );
     }
 
     #[test]
@@ -316,16 +340,16 @@ mod tests {
 
     #[test]
     fn keeps_what_stands_beside_a_path() {
-        let text: Vec<String> = (1..8).map(|n| format!("  {} src/client/pages/page{n}.ts", n * 11)).collect();
+        let text: Vec<String> = (1..8).map(|n| format!("  {} packages/client-app/source-files/user-interface/page{n}.ts", n * 11)).collect();
         assert_eq!(
             try_pass(&format!("{}\n  308 total", text.join("\n")), Room::ALL, group).0,
-            "[7 paths; each line is a folder and the names in it]\nsrc/client/pages/: 11 page1.ts, 22 page2.ts, 33 page3.ts, 44 page4.ts, 55 page5.ts, 66 page6.ts, 77 page7.ts\n  308 total"
+            "[7 paths; each line is a folder and the names in it]\npackages/client-app/source-files/user-interface/: 11 page1.ts, 22 page2.ts, 33 page3.ts, 44 page4.ts, 55 page5.ts, 66 page6.ts, 77 page7.ts\n  308 total"
         );
-        let text: Vec<String> = (1..8).map(|n| format!(" src/client/pages/page{n}.ts     |   {n} +-")).collect();
+        let text: Vec<String> = (1..8).map(|n| format!(" packages/client-app/source-files/user-interface/page{n}.ts     |   {n} +-")).collect();
         let out = try_pass(&format!("{}\n 7 files changed", text.join("\n")), Room::ALL, group).0;
         assert!(
             out.ends_with(
-                "\nsrc/client/pages/: page1.ts 1 +-, page2.ts 2 +-, page3.ts 3 +-, page4.ts 4 +-, page5.ts 5 +-, page6.ts 6 +-, page7.ts 7 +-\n 7 files changed"
+                "\npackages/client-app/source-files/user-interface/: page1.ts 1 +-, page2.ts 2 +-, page3.ts 3 +-, page4.ts 4 +-, page5.ts 5 +-, page6.ts 6 +-, page7.ts 7 +-\n 7 files changed"
             ),
             "{out}"
         );
@@ -334,11 +358,11 @@ mod tests {
     #[test]
     fn groups_the_files_of_a_commit() {
         let changes = [
-            " packages/client/app/src/a.ts               |  12 ++--",
-            " packages/client/app/src/{old => new}/b.png | Bin 0 -> 512 bytes",
-            " packages/client/app/src/{one.ts => two.ts} |   0",
-            " packages/client/app/src/c.ts               | 100 +++++++",
-            " packages/client/app/src/d.ts               |   2 +-",
+            " packages/client-app/source-files/user-interface/a.ts               |  12 ++--",
+            " packages/client-app/source-files/user-interface/{old => new}/b.png | Bin 0 -> 512 bytes",
+            " packages/client-app/source-files/user-interface/{one.ts => two.ts} |   0",
+            " packages/client-app/source-files/user-interface/c.ts               | 100 +++++++",
+            " packages/client-app/source-files/user-interface/d.ts               |   2 +-",
             " \"docs/\\303\\274.md\"                         |   2 +-",
             " docs/a.md => notes/b.md                    |   4 ++--",
         ];
@@ -346,7 +370,7 @@ mod tests {
         assert_eq!(
             try_pass(&text, Room::ALL, group_changes).0,
             "[7 paths; each line is a folder and the names in it]\n\
-             packages/client/app/src/: a.ts 12 ++--, \"{old => new}/b.png\" Bin 0 -> 512 bytes, \"{one.ts => two.ts}\" 0, c.ts 100 +++++++, d.ts 2 +-\n\
+             packages/client-app/source-files/user-interface/: a.ts 12 ++--, \"{old => new}/b.png\" Bin 0 -> 512 bytes, \"{one.ts => two.ts}\" 0, c.ts 100 +++++++, d.ts 2 +-\n\
              \"docs/\\303\\274.md\" 2 +-\ndocs/a.md => notes/b.md 4 ++--\n 7 files changed, 62 insertions(+), 58 deletions(-)\n"
         );
         let table = text.replace(" 7 files changed, 62 insertions(+), 58 deletions(-)", " total | 118");
@@ -355,19 +379,20 @@ mod tests {
 
     #[test]
     fn listings_of_folders_get_a_line_each() {
-        let text = "lib:\napplication.js\nexpress.js\nrequest.js\nresponse.js\nutils.js\nview.js\n\ntest/support:\nenv.js\ntmpl.js\n";
-        assert_eq!(
-            try_pass(text, Room::ALL, group).0,
-            "lib/: application.js express.js request.js response.js utils.js view.js\ntest/support/: env.js tmpl.js\n"
-        );
+        let folder = |name: &str| format!("{name}:\n{}\n", (0..30).map(|n| format!("{n}.js")).collect::<Vec<_>>().join("\n"));
+        let names = (0..30).map(|n| format!("{n}.js")).collect::<Vec<_>>().join(" ");
+        assert_eq!(try_pass(&format!("{}\n{}", folder("lib"), folder("test/support")), Room::ALL, group).0, format!("lib/: {names}\ntest/support/: {names}\n"));
+        // Few names are read as fast one below the other.
+        let few = "lib:\napplication.js\nexpress.js\nrequest.js\nresponse.js\nutils.js\nview.js\n";
+        assert_eq!(try_pass(few, Room::ALL, group).0, few);
     }
 
     #[test]
     fn a_list_goes_on_after_unusual_names() {
-        let text = "./app/(shop)/[id]/page.tsx\n./app/(shop)/layout.tsx\n./data/day=12/a.csv\n./data/day=12/b.csv\n./My Files/Annual report.pdf\n./My Files/notes.txt\n./My Files/plan.txt\n./My Files/sums.txt\n./My Files/names.txt";
+        let text = "./app/(shop)/[id]/page.tsx\n./app/(shop)/layout.tsx\n./data/day=12/a.csv\n./data/day=12/b.csv\n./Documents and Pictures/Reports of 2026/My Files/Annual report.pdf\n./Documents and Pictures/Reports of 2026/My Files/notes.txt\n./Documents and Pictures/Reports of 2026/My Files/plan.txt\n./Documents and Pictures/Reports of 2026/My Files/sums.txt\n./Documents and Pictures/Reports of 2026/My Files/names.txt";
         assert_eq!(
             try_pass(text, Room::ALL, group).0,
-            "[9 paths; each line is a folder and the names in it]\n./app/(shop)/[id]/page.tsx\n./app/(shop)/layout.tsx\n./data/day=12/: a.csv b.csv\n./My Files/: \"Annual report.pdf\" notes.txt plan.txt sums.txt names.txt"
+            "[9 paths; each line is a folder and the names in it]\n./app/(shop)/[id]/page.tsx\n./app/(shop)/layout.tsx\n./data/day=12/: a.csv b.csv\n./Documents and Pictures/Reports of 2026/My Files/: \"Annual report.pdf\" notes.txt plan.txt sums.txt names.txt"
         );
         for line in [
             "/api/items 200 5ms",

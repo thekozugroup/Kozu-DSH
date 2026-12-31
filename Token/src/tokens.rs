@@ -16,6 +16,15 @@ const WIDE: usize = 71;
 
 /// The estimated number of tokens in `text`.
 pub fn count(text: &str) -> usize {
+    hundredths(text).div_ceil(100)
+}
+
+/// The same for lines of a text, with their ends.
+pub fn count_lines<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
+    lines.map(|line| hundredths(line) + BREAK).sum::<usize>().div_ceil(100)
+}
+
+fn hundredths(text: &str) -> usize {
     let bytes = text.as_bytes();
     let run = |from: usize, same: fn(&u8) -> bool| bytes[from..].iter().take_while(|byte| same(byte)).count();
     let mut sum = 0;
@@ -54,12 +63,12 @@ pub fn count(text: &str) -> usize {
             }
         };
     }
-    sum.div_ceil(100)
+    sum
 }
 
 #[cfg(test)]
 mod tests {
-    use super::count;
+    use super::{count, count_lines};
 
     #[test]
     fn counts_kinds_of_text_apart() {
@@ -69,5 +78,6 @@ mod tests {
         assert!(count("2026-12-31T08:03:13Z") > count("a quiet little house"));
         assert_eq!(count("漢字"), 2);
         assert_eq!(count("\n\n\n"), count("\n"));
+        assert_eq!(count_lines(["a", "b", "c"].into_iter()), count("a\nb\nc\n"));
     }
 }

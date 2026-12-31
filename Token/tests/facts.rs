@@ -256,7 +256,7 @@ fn what_matters_in_a_long_log() {
     keeps("docker logs web", &output, facts.iter().map(String::as_str));
 
     // The best epoch is in the middle.
-    let output = lines(400, |n| {
+    let output = lines(1200, |n| {
         let distance = n.abs_diff(90);
         format!(
             "2026-01-01T{:02}:{:02}:00Z INFO epoch={n} train_loss={:.4} val_loss={:.4} lr=0.0003 seconds=61",
@@ -266,7 +266,7 @@ fn what_matters_in_a_long_log() {
             0.1234 + distance as f64 / 1000.0
         )
     });
-    let text = keeps("docker logs trainer", &output, ["0.1234", "epoch=399"]);
+    let text = keeps("docker logs trainer", &output, ["0.1234", "epoch=1199"]);
     assert!(text.contains("epoch=90 ") || text.contains("(L91)"), "{text}");
 
     // When requests to a web server failed.

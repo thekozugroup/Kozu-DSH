@@ -8,6 +8,8 @@ use crate::paths;
 const WRITTEN: usize = 12;
 /// Lines of a file that are worth showing without the rest of it.
 const EACH: usize = 12;
+/// Files whose changes are not shown that are still named one by one.
+const NAMES: usize = 120;
 
 struct File<'a> {
     name: String,
@@ -262,7 +264,23 @@ fn short(files: &[File], items: usize) -> Spelling {
     }
     if !listed.is_empty() {
         out.push("[changed files that are not shown, with their lines in the full output:]".to_owned());
-        out.extend(listed.iter().map(|(folder, names)| format!("{}: {}", if folder.is_empty() { "./" } else { folder }, names.join("; "))));
+        let mut left = NAMES.max(items);
+        let mut others: Vec<(&str, usize)> = Vec::new();
+        for (folder, names) in &listed {
+            let folder = if folder.is_empty() { "./" } else { folder };
+            let (named, rest) = names.split_at(names.len().min(left));
+            left -= named.len();
+            if !named.is_empty() {
+                out.push(format!("{folder}: {}", named.join("; ")));
+            }
+            if !rest.is_empty() {
+                others.push((folder, rest.len()));
+            }
+        }
+        if !others.is_empty() {
+            out.push("[further changed files by folder:]".to_owned());
+            out.extend(paths::count_others(&others, NAMES / 4, "file"));
+        }
     }
     if hidden > 0 {
         spelling.leave_out(format!("{hidden} of {} changed lines", added + removed));
@@ -288,6 +306,30 @@ mod tests {
     use crate::page::{Room, try_pass};
 
     const CHANGE: &str = "diff --git a/src/app/one.ts b/src/app/one.ts\nindex 1234567..89abcde 100644\n--- a/src/app/one.ts\n+++ b/src/app/one.ts\n@@ -1,4 +1,4 @@ function one()\n a\n-b \n+b\n c\n d\ndiff --git a/two.md b/two.md\nnew file mode 100644\nindex 0000000..89abcde\n--- /dev/null\n+++ b/two.md\n@@ -0,0 +1,2 @@\n+--- a\n+++ b\n\\ No newline at end of file\n";
+
+    #[test]
+    fn hundreds_of_files_are_counted_by_folder() {
+        let one = |n: usize| {
+            format!(
+                "diff --git a/src/p{}/a{n}.ts b/src/p{0}/a{n}.ts\nindex 1..2 100644\n--- a/src/p{0}/a{n}.ts\n+++ b/src/p{0}/a{n}.ts\n@@ -1,2 +1,2 @@\n a\n-old {n}\n+new {n}\n",
+                n / 50
+            )
+        };
+        let text: String = (0..500).map(one).collect();
+        let (short, left_out) = try_pass(&text, Room::new(4000, 15_000), shorten);
+        assert!(short.starts_with("[500 files changed, +500 -500]\ndiff src/p0/a0.ts\n@@ -1,2 +1,2 @@\n a\n-old 0\n+new 0\ndiff src/p0/a1.ts\n"), "{short}");
+        assert!(short.contains("; a49.ts +1 -1, lines 397-400\nsrc/p1/: a50.ts +1 -1, lines 405-408; "), "{short}");
+        assert!(short.ends_with("\nsrc/p7/: 50 files\nsrc/p8/: 50 files\nsrc/p9/: 50 files\n"), "{short}");
+        let (shown, named) = (short.matches("\n+new ").count(), short.matches(" +1 -1, lines ").count());
+        let counted: usize = short
+            .split("by folder:]")
+            .nth(1)
+            .expect("a list")
+            .lines()
+            .filter_map(|line| line.split(": ").nth(1)?.split(' ').next()?.parse::<usize>().ok())
+            .sum();
+        assert_eq!((counted, left_out), (500 - shown - named, vec![format!("{} of 1000 changed lines", 1000 - shown * 2)]));
+    }
 
     #[test]
     fn keeps_every_changed_line() {

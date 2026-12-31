@@ -1,26 +1,38 @@
 //! Tables that programs print: columns lined up with spaces, as from
 //! `docker ps` or `ps`, drawn with bars, as from `psql`, or parted by commas.
 
+use crate::form::is_log;
 use crate::page::{Line, Page, Step, run};
 use crate::table::{Place, Table};
 use crate::tokens;
 
 /// Rows without the head.
 const MIN: usize = 5;
+/// Requests of a web server. Fewer are a look at how the lines of its log are written.
+const REQUESTS: usize = 8;
 /// Rows of a CSV file before it is taken for one.
 const RECORDS: usize = 30;
 
 pub fn shorten(page: &mut Page) {
+    let long = page.long || page.room.is_limited();
+    // Values parted by commas are as short as they can be.
+    let limited = page.room.is_limited();
+    spell_all(page, |lines| bars(lines, long).or_else(|| aligned(lines)).or_else(|| if limited { commas(lines) } else { None }));
+}
+
+/// The requests that a web server has written down.
+pub fn shorten_requests(page: &mut Page) {
+    spell_all(page, requests);
+}
+
+fn spell_all(page: &mut Page, find: impl Fn(&[Line]) -> Option<(Table, usize)>) {
     let room = page.room;
-    let long = page.long || room.is_limited();
     page.each(|lines| {
-        // Values parted by commas are as short as they can be.
-        let found = bars(lines, long).or_else(|| aligned(lines)).or_else(|| requests(lines)).or_else(|| if room.is_limited() { commas(lines) } else { None });
-        let Some((table, count)) = found else { return Step::Skip(1) };
+        let Some((table, count)) = find(lines) else { return Step::Skip(1) };
         let whole = table.spell(usize::MAX);
         let limit = room.of(tokens::count(&whole.text));
         let short = if limit == usize::MAX { whole } else { table.spell(limit) };
-        Step::Spell(count, short.printed_as(lines[count - 1].text))
+        Step::Arrange(count, short.printed_as(lines[count - 1].text))
     });
 }
 
@@ -53,7 +65,7 @@ fn bars(lines: &[Line], long: bool) -> Option<(Table, usize)> {
 fn aligned(lines: &[Line]) -> Option<(Table, usize)> {
     let head = lines[0].text;
     // The head names the columns in words of their own, most often in capitals.
-    if head.starts_with(' ') && !head.trim_start().starts_with(|first: char| first.is_ascii_uppercase()) || !is_head(head) {
+    if head.starts_with(' ') && !head.trim_start().starts_with(|first: char| first.is_ascii_uppercase()) || !is_head(head) || is_log(head) {
         return None;
     }
     let width = head.trim_end().len();
@@ -133,7 +145,7 @@ fn requests(lines: &[Line]) -> Option<(Table, usize)> {
     let rows: Vec<Vec<String>> = lines.iter().map_while(|line| cells(line.text)).collect();
     let columns = ["from", "time", "method", "path", "status", "bytes", "referrer", "agent"].map(str::to_owned).to_vec();
     let count = rows.len();
-    (count >= MIN).then(|| (named("access log", lines[0].number, columns, rows), count))
+    (count >= REQUESTS).then(|| (named("access log", lines[0].number, columns, rows), count))
 }
 
 /// Comma separated values.
@@ -203,7 +215,9 @@ mod tests {
         let text: Vec<String> = (0..8)
             .map(|n| format!("10.0.0.{n} - - [01/01/2026:00:00:0{n} +0000] \"GET /items/{n} HTTP/1.1\" 200 5{n} \"-\" \"Mozilla/5.0 (X11; Linux)\""))
             .collect();
-        let out = try_pass(&text.join("\n"), Room::ALL, shorten).0;
+        let few = text[..7].join("\n");
+        assert_eq!(try_pass(&few, Room::ALL, shorten_requests).0, few);
+        let out = try_pass(&text.join("\n"), Room::ALL, shorten_requests).0;
         assert!(out.starts_with("[access log, 8 rows; columns from,time,path,bytes; every time starts with 01/01/2026:; further columns, the same in every row: method=GET, status=200, referrer=-, agent=Mozilla/5.0 (X11; Linux)]\n10.0.0.0,00:00:00 +0000,/items/0,50\n"), "{out}");
     }
 
@@ -212,6 +226,7 @@ mod tests {
         for text in [
             "This Is A Title Of Something\nand here is some text that goes on\nfor a few lines and has no columns\nat all in it even if it is long\nand another line of the same text\nand one more to be sure of it\nthe end",
             "const A = 1\nconst B = 2\nconst C = 3\nconst D = 4\nconst E = 5\nconst F = 6\nconst G = 7",
+            &"2026-03-04 04:40:53, Info                  CBS    Scavenge: Starts\n".repeat(20),
             "Usage: x [options]\n  -a, --all      everything\n  -b, --both     two of them\n  -c, --calm     no noise\n  -d, --dry      only say it\n  -e, --even     every second\n  -f, --fast     hurry",
         ] {
             assert_eq!(try_pass(text, Room::ALL, shorten).0, text);

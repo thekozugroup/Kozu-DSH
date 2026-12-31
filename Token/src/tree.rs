@@ -65,12 +65,15 @@ mod tests {
     #[test]
     fn keeps_the_levels() {
         for (text, unit) in [
-            ("app\n+-- one\n| +-- two\n| | `-- three\n| `-- four\n+-- five\n`-- six\n  `-- seven", 2),
-            ("app\n├── one\n│   ├── two\n│   │   └── three\n│   └── four\n├── five\n└── six\n    └── seven", 4),
+            ("\n+-- one\n| +-- two\n| | `-- three\n| `-- four\n+-- five\n`-- six\n  `-- seven", 2),
+            ("\n├── one\n│   ├── two\n│   │   └── three\n│   └── four\n├── five\n└── six\n    └── seven", 4),
         ] {
-            let mut page = Page::new(text, Room::ALL);
+            // Twice, because a few letters less are not worth a change.
+            let twice = |lines: &str| format!("app{lines}{lines}");
+            let (text, short) = (twice(text), twice("\n one\n  two\n   three\n  four\n five\n six\n  seven"));
+            let mut page = Page::new(&text, Room::ALL);
             indent(&mut page);
-            assert_eq!(page.text(), "app\n one\n  two\n   three\n  four\n five\n six\n  seven", "{unit}");
+            assert_eq!(page.text(), short, "{unit}");
             let levels = [(0, "one"), (1, "two"), (2, "three"), (1, "four"), (0, "five"), (0, "six"), (1, "seven")];
             assert_eq!(spell(&levels, 6).text, " one\n  two (+1 below)\n  four\n five\n six\n  seven");
             assert_eq!(spell(&levels, 3).text, " one (+3 below)\n five\n six (+1 below)");

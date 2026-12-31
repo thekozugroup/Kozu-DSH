@@ -89,6 +89,13 @@ fn is_written(path: &str) -> bool {
     ends(&WRITTEN) || (ends(&DATA) && FOLDERS.iter().any(|folder| path.starts_with(folder)))
 }
 
+/// Whether a file is a log, by its name. What DSH has saved for the model is not.
+pub fn is_log(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let is_saved = ["dsh-spill-", "dsh-subprocess-"].iter().any(|start| path.contains(start));
+    !is_saved && ([".log", ".out", ".jsonl", ".ndjson"].iter().any(|end| name.ends_with(end)) || name.contains(".log.") || path.starts_with("/var/log/"))
+}
+
 /// Whether a command shows a JSON file that people write, as in `jq .scripts
 /// package.json`. Who edits that file needs its spaces.
 pub fn names_json(command: &str) -> bool {
@@ -201,6 +208,17 @@ mod tests {
             assert_eq!(source(command), Source::Some, "{command}");
         }
     }
+
+    #[test]
+    fn knows_logs_by_their_names() {
+        for path in ["/srv/api.log", "api.out", "data/events.jsonl", "a.ndjson", "/srv/api.log.1", "C:\\logs\\api.log.2026-03-04", "/var/log/syslog"] {
+            assert!(is_log(path), "{path}");
+        }
+        for path in ["/srv/log/index.ts", "src/log.rs", "a.txt", "/srv/api.log/readme.md", "/tmp/dsh-subprocess-7/dsh-subprocess-7-stdout.log", ""] {
+            assert!(!is_log(path), "{path}");
+        }
+    }
+
     #[test]
     fn knows_who_chose_the_length() {
         for command in ["npm test 2>&1 | tail -80", "git log | head", "ls -t | head -n 20", "head -c 3000 a.log", "psql -c 'select * from a limit 50'"] {

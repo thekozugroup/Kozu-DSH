@@ -14,6 +14,8 @@ const DEPTH: usize = 100;
 const WIDTH: usize = 160;
 /// Fewer records than this stay as they are.
 const RECORDS: usize = 4;
+/// Documents with a line each. Fewer are a look at how the lines of a file are written.
+const LINES: usize = 8;
 /// The least room an entry gets before others are left out for it.
 const LEAST: usize = 12;
 /// Keys of an object that every record has, such as its author.
@@ -27,6 +29,16 @@ static EMPTY: Value = Value::Map(Vec::new());
 /// Every document in the output, whatever stands before and after it. JSON in
 /// a block of code of a text is an example to copy, and stays.
 pub fn shorten(page: &mut Page) {
+    spell_all(page, false);
+}
+
+/// Documents with a line each. As one table they cost the least, but nobody
+/// sees how the lines look any more.
+pub fn shorten_lines(page: &mut Page) {
+    spell_all(page, true);
+}
+
+fn spell_all(page: &mut Page, wants_lines: bool) {
     let (source, room) = (page.source, page.room);
     let mut is_code = false;
     page.each(|lines| {
@@ -35,8 +47,12 @@ pub fn shorten(page: &mut Page) {
             return Step::Skip(1);
         }
         let Some((value, count)) = document(source, lines) else { return Step::Skip(1) };
+        let has_lines = matches!(value, Value::List(_)) && read(lines[0].text).is_some_and(|(first, _)| first != value);
+        if has_lines != wants_lines || has_lines && count < LINES {
+            return Step::Skip(count);
+        }
         let kind = match value {
-            Value::List(_) if read(lines[0].text).is_some_and(|(first, _)| first != value) => Kind { name: "JSON lines", start: Some(lines[0].number) },
+            Value::List(_) if has_lines => Kind { name: "JSON lines", start: Some(lines[0].number) },
             Value::List(_) => Kind { name: "JSON array", start: None },
             _ => Kind { name: "JSON object", start: None },
         };
@@ -507,6 +523,7 @@ fn cell_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::{Room, try_pass};
 
     fn spelled(text: &str, room: usize) -> Spelling {
         let (value, length) = read(text).expect("JSON");
@@ -537,6 +554,15 @@ mod tests {
             spelled(&format!("[{}]", rows.join(", ")), usize::MAX).text,
             "[5 rows; columns id,name,uses; further columns, the same in every row: kind=tool, by.who=ann]\n0,item 0,{\"part0\":1,\"other0\":2}\n1,item 1,{\"part1\":1,\"other1\":2}\n2,item 2,{\"part2\":1,\"other2\":2}\n3,item 3,{\"part3\":1,\"other3\":2}\n4,item 4,{\"part4\":1,\"other4\":2}"
         );
+    }
+
+    #[test]
+    fn a_few_lines_of_a_file_show_how_it_is_written() {
+        let line = |n: usize| format!(r#"{{"id": {n}, "name": "item {n}", "kind": "tool", "state": "ready", "note": "nothing"}}"#);
+        let lines = |count: usize| (0..count).map(line).collect::<Vec<_>>().join("\n");
+        assert_eq!(try_pass(&lines(7), Room::ALL, shorten_lines).0, lines(7));
+        assert_eq!(try_pass(&lines(8), Room::ALL, shorten).0, lines(8));
+        assert!(try_pass(&lines(8), Room::ALL, shorten_lines).0.starts_with("[JSON lines, 8 rows; columns id,name; "));
     }
 
     #[test]
