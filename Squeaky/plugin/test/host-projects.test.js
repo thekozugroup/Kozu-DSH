@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { test } from 'node:test'
 import { at, read, until, write } from './setup.js'
 import { Dsh } from './fakes.js'
-const { holds, Projects } = await import('../lib/projects.js')
+const { hash, holds, Projects } = await import('../lib/projects.js')
 
 const DAY = 86_400_000
 const setup = (fill = () => {}) => {
@@ -15,6 +15,10 @@ const setup = (fill = () => {}) => {
 
 test('a folder holds what is in it, and not its neighbour', () => {
   assert.deepEqual([['/a', '/a'], ['/a', '/a/b'], ['/a', '/ab'], ['/', '/a'], ['/a/b', '/a']].map(([outer, inner]) => holds(outer, inner)), [true, true, false, true, false])
+})
+
+test('a project and the folder of a thread have a short name that stays the same', () => {
+  assert.deepEqual([hash('/work/a', 12), hash('/work/a', 6)], ['d7f974724669', 'd7f974'])
 })
 
 test('threads belong to the innermost folder they work in', async () => {
@@ -29,6 +33,7 @@ test('threads belong to the innermost folder they work in', async () => {
     dsh.thread('helper', '/work/site', { origin: 'subagent', parentSessionId: 't1' })
     dsh.thread('aside', '/work/site', { origin: 'side', parentSessionId: 't1' })
     dsh.thread('other', '/elsewhere')
+    dsh.thread('nowhere', undefined, { projections: undefined })
   })
   const { '/work/site': site, '/work/site/docs': docs } = await folders()
   assert.deepEqual([site.threads.map(({ id }) => id), site.usedAt], [['t1', 't3'], 9000])
@@ -47,6 +52,7 @@ test('a project is archived when all of its threads are, wherever they work', as
   })
   const known = await folders()
   assert.equal(typeof known['/work/done'].archivedAt, 'number')
+  assert.equal(known['/work/fresh'].usedAt, 1000, 'nobody used it since it was made')
   assert.deepEqual(['half', 'fresh', 'outside'].map(name => known[`/work/${name}`].archivedAt), [null, null, null], 'one without threads is new, and not archived')
 })
 
@@ -103,6 +109,33 @@ test('a date is written down soon, also when nobody looks', async (t) => {
   await until(() => { assert.deepEqual(read(FILE()).threads, { a: 100 * DAY }) })
 })
 
+test('a date that is written down stays, whatever happens in other threads', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100 * DAY })
+  const { dsh, projects, folders } = setup((dsh) => {
+    dsh.project('a', '/work/a')
+    for (const id of ['a', 'b', 'c']) dsh.thread(id, '/work/a')
+  })
+  await folders()
+  // DSH says so in the middle of the writing.
+  const { change } = projects.archived
+  projects.archived.change = async (...params) => {
+    projects.archived.change = change
+    const result = await change.apply(projects.archived, params)
+    t.mock.timers.setTime(101 * DAY)
+    dsh.emit('workspace/session-archived', { sessionId: 'b' })
+    return result
+  }
+  await Promise.all(['a', 'b'].map(id => dsh.workspaceRegistry.archiveSession(id)))
+  await folders()
+  assert.deepEqual(await written(folders), { a: 100 * DAY, b: 101 * DAY })
+  t.mock.timers.setTime(130 * DAY)
+  dsh.emit('api-session/activity', 'c', 130 * DAY)
+  assert.deepEqual(await written(folders), { a: 100 * DAY, b: 101 * DAY })
+  utimesSync(FILE(), 1, 1)
+  await projects.known(true)
+  assert.equal(statSync(FILE()).mtimeMs, 1000, 'nothing is written when nothing is new')
+})
+
 test('no date is older than the last use, whatever another DSH or a wrong clock did', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100 * DAY })
   write(FILE(), { threads: { again: 60 * DAY, later: 95 * DAY } })
@@ -157,6 +190,10 @@ test('a project whose archived threads were deleted is still archived', async (t
   assert.deepEqual(await dates(later), [['new', null], ['a', null]], 'until somebody starts a thread in it')
   await again.workspaceRegistry.deleteSession('c')
   assert.deepEqual(await dates(later), [['new', null], ['a', null]])
+
+  write(FILE(), { folders: { '/work/a': 60 * DAY } })
+  const { folders: anew } = setup((dsh) => { fill(dsh); dsh.workspaceRegistry.list()[1].createdAt = new Date(70 * DAY).toISOString() })
+  assert.deepEqual(await dates(anew), [['new', null], ['a', null]], 'and one that was added again since is a new one')
 })
 
 test('what DSH knows is read once, until something changes', async () => {
@@ -191,8 +228,12 @@ test('the list of threads follows DSH, and is only made anew after a while or be
   dsh.emit('workspace/session-deleted', { sessionIds: ['new'] })
   assert.deepEqual([await threads(), dsh.listed], [[['first', 1000]], 1])
 
+  // Something that DSH did not say.
+  const { list } = dsh.sessionController
+  dsh.sessionController.list = async () => { const { items } = await list(); return { items: items.map(item => ({ ...item, updatedAt: 7000 })) } }
+  await folders()
   await projects.known(true)
-  assert.equal(dsh.listed, 2)
+  assert.deepEqual([dsh.listed, (await threads()).find(([id]) => id === 'first')], [2, ['first', 7000]])
   t.mock.timers.tick(900_000)
   await folders()
   assert.equal(dsh.listed, 2)
@@ -207,6 +248,14 @@ test('a list that DSH could not make is asked for again', async () => {
   dsh.sessionController.list = async () => { throw new Error('not now') }
   await assert.rejects(projects.known(), { message: 'not now' })
   dsh.sessionController.list = list
+  assert.equal((await projects.known()).folders.length, 1)
+
+  const { environments } = dsh.workspaceRegistry
+  const { require: find } = environments
+  environments.require = () => { throw new Error('not now either') }
+  dsh.emit('domain/changed', { domain: 'workspace' })
+  await assert.rejects(projects.known(), { message: 'not now either' })
+  environments.require = find
   assert.equal((await projects.known()).folders.length, 1)
 })
 
@@ -231,6 +280,9 @@ test('without the file of DSH nothing is archived, and one that cannot be read i
   await assert.rejects(projects.archivedOnDisk(), { name: 'SyntaxError' })
   write(at('storages', 'workspace.json'), { version: 9 })
   await assert.rejects(projects.archivedOnDisk(), { name: 'TypeError' })
+  rmSync(at('storages', 'workspace.json'))
+  mkdirSync(at('storages', 'workspace.json'))
+  await assert.rejects(projects.archivedOnDisk(), { code: 'EISDIR' })
 })
 
 test('a project rests only if it does for another DSH too', async () => {

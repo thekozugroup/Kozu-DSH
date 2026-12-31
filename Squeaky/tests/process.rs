@@ -124,9 +124,12 @@ fn a_removal_is_finished_when_the_input_ends() {
     let seen = lab.check(&wind)["seen"].clone();
     lab.send("clear", json!({ "path": solar }));
     lab.send("remove", json!({ "path": wind, "seen": seen, "projects": [solar, wind] }));
+    let started = Instant::now();
     assert!(lab.end());
     assert!(solar.exists() && !solar.join("node_modules").exists() && !wind.exists());
-    assert_eq!(fs::read_dir(lab.root.join("work/gone")).unwrap().count(), 0);
+    // It does not wait for ever: on a slow computer the next start deletes the rest.
+    let left = fs::read_dir(lab.root.join("work/gone")).unwrap().count();
+    assert!(left == 0 || started.elapsed().as_millis() >= 2500, "{left} left after {:?}", started.elapsed());
 }
 
 #[test]

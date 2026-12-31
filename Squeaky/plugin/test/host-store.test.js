@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, utimesSync } from 'node:
 import { uptime } from 'node:os'
 import { test } from 'node:test'
 import { failed, reason, squeakyError } from '../lib/failure.js'
-import { at, write } from './setup.js'
+import { at, until, write } from './setup.js'
 const { bootedAt, isRecord, list, locked, Stored } = await import('../lib/store.js')
 
 test('a missing or damaged file is read as nothing, and the next change repairs it', async () => {
@@ -62,7 +62,7 @@ test('somebody in this process who holds a lock keeps it', async () => {
   const path = at('a.json')
   const { promise, resolve } = Promise.withResolvers()
   const first = locked(path, () => promise)
-  // As soon as the lock is there, or just before.
+  await until(() => { assert.ok(existsSync(`${path}.lock`)) })
   await assert.rejects(locked(path, async () => 'too early', { waitMs: 0 }), { code: 'FILE_LOCK_TIMEOUT' })
   resolve('done')
   assert.equal(await first, 'done')

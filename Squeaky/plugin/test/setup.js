@@ -61,6 +61,10 @@ const modules = {
     }
     export default { object: fields => fields, boolean: field, number: field, string: field, array: field, union: field }`,
 }
+/** A removal gives the engine some seconds to come back. Here they pass faster. */
+const FASTER = 20
+const waits = `import { setTimeout as pause } from 'node:timers/promises'
+  export const setTimeout = (ms, ...rest) => pause(ms / ${FASTER}, ...rest)`
 // Only what lib/index.js itself loads: host-core.test.js tries the real one.
 const engine = `export class Core {
   problem = null
@@ -77,7 +81,8 @@ const engine = `export class Core {
 }`
 registerHooks({
   resolve: (name, from, next) => {
-    const source = name === './core.js' && from.parentURL?.endsWith('/lib/index.js') ? engine : Object.hasOwn(modules, name) ? modules[name] : undefined
+    const by = from.parentURL?.split('/').at(-1)
+    const source = name === './core.js' && by === 'index.js' ? engine : name === 'node:timers/promises' && by === 'removal.js' ? waits : Object.hasOwn(modules, name) ? modules[name] : undefined
     return source === undefined ? next(name, from) : { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true }
   },
 })

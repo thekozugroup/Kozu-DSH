@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import { at, read, settle, until, write } from './setup.js'
 import { Dsh, refusal, report } from './fakes.js'
@@ -17,10 +18,10 @@ const FILE = () => at('data', 'squeaky', 'cleanup.json')
 const work = name => at('work', name)
 
 /**
- * A DSH where everything is long ago. `reports` says what the engine finds in each project.
+ * A DSH where everything is long ago. `reports` says what the engine finds in each project, or why it cannot look.
  * @param {object} options - `ages`: when each archived thread was archived, in days.
  */
-function setup(t, { settings = {}, ages = {}, reports = {}, used = {}, stored } = {}) {
+function setup(t, { settings = {}, ages = {}, reports = {}, used = {}, stored, sweep = async () => ({ count: 1, bytes: 4 }) } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: NOW })
   const { now } = Date
   let ahead = 0
@@ -36,7 +37,11 @@ function setup(t, { settings = {}, ages = {}, reports = {}, used = {}, stored } 
   write(at('data', 'squeaky', 'archived.json'), { threads: Object.fromEntries(Object.entries(ages).filter(([, days]) => days !== null).map(([id, days]) => [id, NOW - days * DAY])) })
   if (stored !== undefined) write(FILE(), stored)
   const { engine } = dsh
-  engine.answers.check = ({ path }) => report(path, { changedAt: NOW - 100 * DAY, checkedAt: Date.now(), ...reports[path.split('/').at(-1)] })
+  engine.answers.check = ({ path }) => {
+    const found = reports[path.split('/').at(-1)]
+    if (found instanceof Error) throw found
+    return report(path, { changedAt: NOW - 100 * DAY, checkedAt: Date.now(), ...found })
+  }
   engine.answers.leftovers = { count: 2, bytes: 30 }
   dsh.settings = { cleanup: 'off', threadsAfter: 30, projectsAfter: 30, cachesAfter: 30, ...settings }
   const folder = at('data', 'squeaky')
@@ -48,7 +53,7 @@ function setup(t, { settings = {}, ages = {}, reports = {}, used = {}, stored } 
   const removal = new Removal(dsh.ctx, { core: engine, projects, checks, folder, about, log })
   const swept = []
   const make = () => {
-    const cleanup = new Cleanup(dsh.ctx, { core: engine, projects, checks, removal, scratch: () => ({ sweep: async (threads) => { swept.push([...threads].length); return { count: 1, bytes: 4 } } }), settings: () => dsh.settings, folder, log })
+    const cleanup = new Cleanup(dsh.ctx, { core: engine, projects, checks, removal, scratch: () => ({ sweep: async (threads) => { swept.push([...threads].length); return sweep() } }), settings: () => dsh.settings, folder, log })
     t.after(() => { cleanup.stop() })
     return cleanup
   }
@@ -70,18 +75,23 @@ const ran = () => until(() => { assert.ok(read(FILE()).next > Date.now()) })
 
 test('only what is old enough goes, and the rest is named', async (t) => {
   const item = (path, more) => ({ path, folder: false, bytes: 1, ignored: true, ...more })
-  const { dsh, engine, cleanup } = setup(t, {
-    ages: { 'old-1': 40, 'old-2': 31, 'young-1': 40, 'young-2': 29, 'half-1': 90, 'half-2': null, 'loses-1': 50, 'keys-1': 50, 'fixed-1': 50, 'gone-1': 50, 'odd-1': 50, 'tagged-1': 50, 'copied-1': 50, 'notes-1': 50, 'tools-1': 50, 'edited-1': 50 },
+  const { dsh, engine, checks, cleanup } = setup(t, {
+    ages: { 'old-1': 40, 'old-2': 31, 'young-1': 40, 'young-2': 29, 'half-1': 90, 'half-2': null, 'loses-1': 50, 'keys-1': 50, 'fixed-1': 50, 'gone-1': 50, 'odd-1': 50, 'tagged-1': 50, 'copied-1': 50, 'notes-1': 50, 'tools-1': 50, 'edited-1': 50, 'broken-1': 50 },
     reports: {
-      loses: { state: 'notBackedUp' }, keys: { private: [item('.env'), item('a.pem')], onlyHere: [item('data')], onlyHereCount: 5 },
+      // It goes as a whole, so nobody has to clear its caches first.
+      old: { caches: [cache(5_000_000)] }, broken: refusal('unreadable'),
+      loses: { state: 'notBackedUp' }, keys: { private: [item('.env'), item('a.pem'), item('b.pem')], onlyHere: [item('data')], onlyHereCount: 5 },
       fixed: { stays: 'home' }, gone: { state: 'missing' }, odd: { state: 'unknown' }, tagged: { tags: ['v1'] }, copied: { syncedBy: 'iCloud Drive' },
       notes: { onlyHereCount: 1, onlyHere: [item('notes.txt')] }, tools: { snapshots: { count: 3, bytes: 0, names: ['refs/tool/1', 'refs/tool/2', 'refs/tool/3'] } }, edited: { changedAt: NOW - DAY },
     },
   })
+  // This one could be looked at yesterday.
+  checks.found(report(work('broken'), { changedAt: NOW - 100 * DAY }))
+  checks.found(report(work('half'), { changedAt: NOW - 29.5 * DAY }))
   const { ticket, ...shown } = await cleanup.preview()
-  assert.deepEqual(titles(shown.projects), ['old'])
+  assert.deepEqual([titles(shown.projects), shown.caches], [['old'], []])
   assert.deepEqual(Object.fromEntries(shown.waiting.map(({ title, path, ...why }) => [title, why])), {
-    loses: { why: 'notBackedUp' }, keys: { why: 'private', count: 7, names: ['.env', 'a.pem', 'data'] }, fixed: { why: 'stays' }, odd: { why: 'unknown' },
+    loses: { why: 'notBackedUp' }, keys: { why: 'private', count: 8, names: ['.env', 'a.pem', 'b.pem'] }, fixed: { why: 'stays' }, odd: { why: 'unknown' }, broken: { why: 'unknown' },
     tagged: { why: 'private', count: 1, names: ['v1'] }, copied: { why: 'synced', service: 'iCloud Drive' },
     notes: { why: 'private', count: 1, names: ['notes.txt'] }, tools: { why: 'private', count: 3, names: ['refs/tool/1', 'refs/tool/2', 'refs/tool/3'] },
   }, 'one that somebody still changes without DSH is not listed at all')
@@ -91,30 +101,39 @@ test('only what is old enough goes, and the rest is named', async (t) => {
   ])
   assert.deepEqual([shown.leftovers, shown.later, shown.first], [{ count: 2, bytes: 30 }, 0, NOW + DAY], 'the next one is due tomorrow')
   assert.deepEqual([dsh.changes, engine.asked('check').some(params => !('answers' in params) && !params.local)], [[], false], 'a look changes nothing, and does not wait for servers')
+  assert.deepEqual(engine.asked('leftovers'), [{ root: tmpdir(), clear: false }])
 
   const last = await cleanup.use(ticket)
-  assert.deepEqual([titles(last.projects), last.threads.length, last.bytes, last.failed], [['old'], 11, 5 + 34, []])
-  assert.deepEqual([dsh.titles.includes('old'), dsh.archived.toSorted()], [false, ['odd-1', 'old-1', 'old-2', 'young-2']])
+  assert.deepEqual([titles(last.projects), last.threads.length, last.bytes, last.failed, last.leftovers], [['old'], 11, 5 + 34, [], { count: 3, bytes: 34 }])
+  assert.deepEqual([dsh.titles.includes('old'), dsh.archived.toSorted()], [false, ['broken-1', 'odd-1', 'old-1', 'old-2', 'young-2']])
+  assert.deepEqual(engine.asked('leftovers').at(-1), { root: tmpdir(), clear: true })
   await assert.rejects(cleanup.use(ticket), { code: 'expired' })
 })
 
 test('caches go when nobody used the project, with DSH or without', async (t) => {
   const { engine, cleanup } = setup(t, {
-    used: { rests: 40, busy: 5, edited: 40, small: 40 },
+    used: { rests: 40, busy: 5, edited: 40, small: 40, stuck: 40, bare: 40, broken: 40 },
     reports: {
-      rests: { caches: [cache(5_000_000)] }, busy: { caches: [cache(5_000_000)] },
+      rests: { caches: [cache(5_000_000)] }, busy: { caches: [cache(5_000_000)] }, stuck: { caches: [cache(5_000_000)] }, broken: refusal('unreadable'),
+      // One without a single file of its own.
+      bare: { caches: [cache(5_000_000)], changedAt: null },
       edited: { caches: [cache(5_000_000)], changedAt: NOW - DAY }, small: { caches: [cache(900_000)] },
     },
   })
   const { ticket, caches } = await cleanup.preview()
-  assert.deepEqual(caches, [{ title: 'rests', path: work('rests'), bytes: 5_000_000 }])
+  assert.deepEqual(caches.toSorted((a, b) => a.title < b.title ? -1 : 1), ['bare', 'rests', 'stuck'].map(title => ({ title, path: work(title), bytes: 5_000_000 })))
   assert.ok(engine.asked('check').every(({ local }) => local === true), 'no server is asked for this')
-  assert.deepEqual((await cleanup.use(ticket)).caches, [{ title: 'rests', path: work('rests'), bytes: 9 }])
-  assert.deepEqual(engine.asked('clear'), [{ path: work('rests') }])
+  const { clear } = engine.answers
+  engine.answers.clear = ({ path }) => path === work('stuck') ? { bytes: 0, gone: [], kept: [] } : clear
+  const last = await cleanup.use(ticket)
+  assert.deepEqual([last.caches.map(({ title, bytes }) => [title, bytes]).toSorted(), last.failed], [[['bare', 9], ['rests', 9]], []], 'where nothing went, there is nothing to tell')
+  assert.deepEqual(engine.asked('clear').map(({ path }) => path).toSorted(), ['bare', 'rests', 'stuck'].map(work))
 })
 
 test('zero days means never', async (t) => {
-  const { cleanup } = setup(t, { settings: { threadsAfter: 0, projectsAfter: 0, cachesAfter: 0 }, ages: { 'old-1': 400 }, used: { rests: 400 }, reports: { rests: { caches: [cache(5_000_000)] } } })
+  const { dsh, cleanup } = setup(t, { settings: { threadsAfter: 0, projectsAfter: 0, cachesAfter: 0 }, ages: { 'old-1': 400 }, used: { rests: 400 }, reports: { rests: { caches: [cache(5_000_000)] } } })
+  // One without automation.
+  delete dsh.services.schedule
   const { threads, projects, caches, first } = await cleanup.preview()
   assert.deepEqual([threads, projects, caches, first], [[], [], [], null])
 })
@@ -122,17 +141,20 @@ test('zero days means never', async (t) => {
 test('no more than two hundred threads and twenty projects go at once, the oldest first', async (t) => {
   const ages = Object.fromEntries([...Array.from({ length: 22 }, (_, index) => [`p${index}-1`, 60 + index]), ...Array.from({ length: 205 }, (_, index) => [`many-${index}`, 40]), ['many-open', null]])
   const { cleanup } = setup(t, { ages })
-  const { threads, projects } = await cleanup.preview()
-  assert.deepEqual([threads.length, projects.length, projects[0].title, projects.at(-1).title], [200, 20, 'p21', 'p2'])
+  const { threads, projects, waiting } = await cleanup.preview()
+  assert.deepEqual([threads.length, projects.length, projects[0].title, projects.at(-1).title, waiting], [200, 20, 'p21', 'p2', []])
 })
 
 test('threads that something still needs stay, and helpers are no threads', async (t) => {
   const { dsh, removal, cleanup } = setup(t, { ages: { 'a-1': 40, 'a-2': 40, 'a-3': 40, 'a-open': null }, settings: { projectsAfter: 0 } })
   dsh.thread('helper', work('a'), { archived: true, origin: 'subagent', parentSessionId: 'a-3' })
-  write(at('data', 'squeaky', 'archived.json'), { threads: { 'a-1': 0, 'a-2': 0, 'a-3': 0, helper: 0 } })
-  dsh.tasks = [{ status: 'active', target: { sessionId: 'a-1' } }]
+  dsh.thread('loose', at('nowhere'), { archived: true })
+  write(at('data', 'squeaky', 'archived.json'), { threads: { 'a-1': 0, 'a-2': 0, 'a-3': 0, helper: NOW - 29 * DAY, loose: 1 } })
+  dsh.tasks = [{ status: 'active', target: { sessionId: 'a-1' } }, { status: 'ended', target: { sessionId: 'a-3' } }, { status: 'active', target: { create: { workspaceId: 'p-a' } } }]
   removal.threads = async () => ['a-2']
-  assert.deepEqual(titles((await cleanup.preview()).threads), ['a-3'])
+  const { ticket, threads, first } = await cleanup.preview()
+  assert.deepEqual([threads, first], [[{ title: 'a-3', project: 'a' }, { title: 'loose', project: null }], null])
+  assert.deepEqual((await cleanup.use(ticket)).threads, threads)
 })
 
 test('what somebody took back meanwhile stays', async (t) => {
@@ -182,7 +204,7 @@ test('nothing runs by itself until somebody turns it on, and then after a whole 
   cleanup.start()
   await later(MINUTE)
   await days(3)
-  assert.deepEqual([dsh.changes, (await cleanup.state()).next], [[], null])
+  assert.deepEqual([dsh.changes, (await cleanup.state()).next, dsh.listed, existsSync(FILE())], [[], null, 0, false])
   dsh.settings.cleanup = 'weekly'
   const { next } = await cleanup.state()
   assert.equal(next, Date.now() + 7 * DAY)
@@ -225,6 +247,57 @@ test('a clock that is wrong for a while deletes nothing', async (t) => {
   assert.deepEqual([dsh.archived, (await cleanup.state()).last?.threads], [['a-1'], []], 'an hour later it goes on as usual')
 })
 
+test('after weeks without DSH it goes on, an hour after the start', async (t) => {
+  const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'weekly', projectsAfter: 0 }, ages: { 'a-1': 40 } })
+  write(FILE(), { ...due, often: 'weekly', seen: NOW - 20 * DAY })
+  cleanup.start()
+  await later(MINUTE)
+  await later(5 * MINUTE)
+  assert.deepEqual([dsh.archived, read(FILE()).seen], [['a-1'], NOW + MINUTE], 'the clock could be wrong')
+  for (let step = 0; step < 12; step++) await later(5 * MINUTE)
+  await ran()
+  assert.deepEqual([dsh.archived, dsh.warnings], [[], []])
+})
+
+test('while nothing is due, it neither reads nor writes much', async (t) => {
+  const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily' }, ages: { 'a-1': 40 } })
+  const next = NOW + DAY
+  write(FILE(), { ...due, next, seen: NOW })
+  cleanup.start()
+  await later(MINUTE)
+  for (let step = 0; step < 6; step++) await later(5 * MINUTE)
+  assert.deepEqual([dsh.listed, read(FILE()).seen], [0, NOW])
+  for (let step = 0; step < 7; step++) await later(5 * MINUTE)
+  assert.deepEqual([dsh.listed, read(FILE()).seen > NOW, read(FILE()).next], [0, true, next])
+})
+
+test('a cleanup that fails as a whole is told in the log, and tried again', async (t) => {
+  const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily', projectsAfter: 0 }, ages: { 'a-1': 40 } })
+  write(FILE(), due)
+  const { list } = dsh.sessionController
+  dsh.sessionController.list = async () => { throw new Error('no list') }
+  cleanup.start()
+  await later(MINUTE)
+  await until(() => { assert.deepEqual([dsh.warnings, cleanup.running], [['cleanup failed: no list'], false]) })
+  dsh.sessionController.list = list
+  await later(5 * MINUTE)
+  await ran()
+  assert.deepEqual([dsh.archived, dsh.warnings.length], [[], 1])
+})
+
+test('another DSH that was a moment faster has done it', async (t) => {
+  const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily' }, ages: { 'a-1': 40 } })
+  write(FILE(), { ...due, held: ['unknown'] })
+  const { list } = dsh.sessionController
+  // While this one still reads the threads for something else.
+  dsh.sessionController.list = async () => { write(FILE(), { ...read(FILE()), next: NOW + DAY }); return list() }
+  cleanup.start()
+  await later(MINUTE)
+  await until(() => { assert.deepEqual([read(FILE()).held, cleanup.running], [[], false]) })
+  await settle()
+  assert.deepEqual([dsh.changes, dsh.warnings, read(FILE()).last], [[], [], null])
+})
+
 test('with two DSH on one computer, only one cleans up', async (t) => {
   const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily' }, ages: { 'a-1': 40 } })
   write(FILE(), due)
@@ -261,6 +334,40 @@ test('a thread that DSH holds goes after the next start, if it is still old enou
   assert.deepEqual([titles(read(FILE()).last.threads), read(FILE()).last.later], [['b-1', 'a-1'], 0])
 })
 
+test('a thread that DSH holds is not asked for again and again', async (t) => {
+  const { dsh, cleanup, make, later } = setup(t, { ages: { 'a-1': 40, 'a-open': null }, settings: { projectsAfter: 0 } })
+  write(FILE(), { often: 'off', next: null, last: null, held: ['a-1'], tries: 0, seen: NOW - 20 * DAY, quiet: 0 })
+  dsh.open.set('a-1', {})
+  cleanup.start()
+  await later(MINUTE)
+  assert.deepEqual([read(FILE()).next, dsh.listed], [null, 0], 'after so long the clock could be wrong')
+  for (let step = 0; step < 13; step++) await later(5 * MINUTE)
+  await until(() => { assert.equal(cleanup.running, false) })
+  const { listed } = dsh
+  assert.ok(listed > 0)
+  dsh.open.clear()
+  for (let step = 0; step < 3; step++) await later(5 * MINUTE)
+  assert.deepEqual([dsh.listed, dsh.archived, read(FILE()).held], [listed, ['a-1'], ['a-1']])
+  cleanup.stop()
+  make().start()
+  await later(MINUTE)
+  await until(() => { assert.deepEqual([dsh.archived, read(FILE()).held, read(FILE()).last], [[], [], null]) })
+  assert.deepEqual(dsh.warnings, [])
+})
+
+test('once it is turned off, no further project goes', async (t) => {
+  const { dsh, engine, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily' }, ages: { 'a-1': 41, 'b-1': 40 }, used: { c: 40 }, reports: { c: { caches: [cache(5_000_000)] } } })
+  write(FILE(), due)
+  const { remove } = engine.answers
+  engine.answers.remove = (params) => { dsh.settings.cleanup = 'off'; return remove(params) }
+  cleanup.start()
+  await later(MINUTE)
+  await until(() => { assert.notEqual(read(FILE()).last, null) })
+  const { last } = read(FILE())
+  assert.deepEqual([dsh.titles.toSorted(), titles(last.projects), last.caches, last.leftovers], [['b', 'c'], ['a'], [], { count: 0, bytes: 0 }])
+  assert.deepEqual([engine.asked('clear'), engine.asked('leftovers').some(({ clear }) => clear)], [[], false])
+})
+
 test('once it is turned off, nothing goes by itself, also not what was put off', async (t) => {
   const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily', projectsAfter: 0 }, ages: { 'a-1': 40, 'a-2': 39, 'a-open': null } })
   const { gate, open } = (() => { const { promise, resolve } = Promise.withResolvers(); return { gate: promise, open: resolve } })()
@@ -289,13 +396,19 @@ test('when DSH is closed, it stops, and goes on at the next start', async (t) =>
   dsh.workspaceRegistry.deleteSession = async (id) => { await gate; return deleteSession(id) }
   cleanup.start()
   await later(MINUTE)
-  assert.equal(cleanup.running, true)
+  await later(5 * MINUTE)
+  assert.deepEqual([cleanup.running, dsh.warnings], [true, []])
+  const { ticket } = await cleanup.preview()
+  await assert.rejects(cleanup.use(ticket), { code: 'busy' })
   const closed = cleanup.close()
   open()
   await closed
   assert.deepEqual([dsh.archived, swept, engine.asked('clear')], [['a-2'], [], []])
   const { next, held, last } = read(FILE())
-  assert.deepEqual([next, held, last.later], [due.next, ['a-2'], 1])
+  assert.deepEqual([next, held, last.later, last.leftovers], [due.next, ['a-2'], 1, { count: 0, bytes: 0 }])
+  const { listed } = dsh
+  for (let step = 0; step < 3; step++) await later(5 * MINUTE)
+  assert.equal(dsh.listed, listed, 'and it has ended')
   make().start()
   await later(MINUTE)
   await ran()
@@ -321,16 +434,18 @@ test('without a network it waits for one, but not for ever', async (t) => {
 })
 
 test('one server that does not answer does not hold up the rest', async (t) => {
-  const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily' }, ages: { 'far-1': 40, 'near-1': 40 }, reports: { far: OFFLINE } })
+  const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily' }, ages: { 'far-1': 40, 'near-1': 40, 'broken-1': 40 }, reports: { far: OFFLINE, broken: refusal('unreadable') } })
   write(FILE(), due)
   cleanup.start()
   await later(MINUTE)
   await ran()
-  assert.deepEqual([dsh.titles, read(FILE()).last.waiting.map(({ title }) => title)], [['far'], ['far']])
+  assert.deepEqual([dsh.titles, read(FILE()).last.waiting.map(({ title }) => title).toSorted()], [['broken', 'far'], ['broken', 'far']])
 })
 
 test('one thing that fails does not stop the rest', async (t) => {
-  const { dsh, engine, cleanup } = setup(t, { ages: { 'a-1': 42, 'b-1': 41, 'd-1': 40, 'd-2': 40, 'd-open': null }, used: { c: 40 }, reports: { c: { caches: [cache(5_000_000)] } } })
+  const { dsh, engine, cleanup } = setup(t, {
+    ages: { 'a-1': 42, 'b-1': 41, 'd-1': 40, 'd-2': 40, 'd-open': null }, used: { c: 40 }, reports: { c: { caches: [cache(5_000_000)] } }, sweep: async () => { throw new Error('no helper') },
+  })
   engine.answers.remove = () => { throw refusal('no_trash', 'no Trash here') }
   engine.answers.clear = () => { throw refusal('busy', 'Xcode') }
   const { deleteSession } = dsh.workspaceRegistry
@@ -339,7 +454,7 @@ test('one thing that fails does not stop the rest', async (t) => {
   const last = await cleanup.use(ticket)
   assert.deepEqual([last.projects, last.waiting.map(({ title, why, problem }) => [title, why, problem.code])], [[], [['a', 'failed', 'no_trash'], ['b', 'failed', 'no_trash']]])
   assert.deepEqual([titles(last.threads), last.failed.map(({ title, code }) => [title, code])], [['d-2'], [['d-1', 'internal'], ['c', 'busy']]])
-  assert.deepEqual([dsh.titles.toSorted(), cleanup.running, dsh.warnings.length], [['a', 'b', 'c', 'd'], false, 2])
+  assert.deepEqual([dsh.titles.toSorted(), cleanup.running, dsh.warnings.length, last.leftovers], [['a', 'b', 'c', 'd'], false, 2, { count: 2, bytes: 30 }])
 })
 
 test('caches that stay are told, also those that are not in the project', async (t) => {
@@ -359,6 +474,19 @@ test('a thread that is in use, or not archived on the disk, is not deleted', asy
   write(at('storages', 'workspace.json'), { global: { archivedSessionIds: ['a-1'] } })
   const last = await cleanup.use(ticket)
   assert.deepEqual([last.threads, last.later, last.failed, dsh.changes], [[], 0, [], []])
+})
+
+test('a thread whose helper DSH still holds goes later, and one that comes back in the last moment stays', async (t) => {
+  const { dsh, cleanup } = setup(t, { ages: { 'a-1': 41, 'a-2': 40, 'a-open': null }, settings: { projectsAfter: 0 } })
+  dsh.thread('helper', work('a'), { origin: 'subagent', parentSessionId: 'a-1' })
+  dsh.open.set('helper', {})
+  const { waterfall } = dsh.ctx
+  dsh.ctx.waterfall = async (name, params, next) => {
+    if (params.sessionId === 'a-2') await dsh.workspaceRegistry.unarchiveSession('a-2')
+    return waterfall(name, params, next)
+  }
+  const last = await cleanup.use((await cleanup.preview()).ticket)
+  assert.deepEqual([last.threads, last.later, dsh.changes, dsh.archived], [[], 1, ['unarchive a-2'], ['a-1']])
 })
 
 test('DSH has the last word on a thread, and the pages learn of one that is gone', async (t) => {
@@ -397,8 +525,11 @@ test('a full disk stops nothing that is under way, and is told', async (t) => {
 
 test('what somebody else wrote into the file does not break the page', async (t) => {
   const { cleanup } = setup(t)
-  for (const last of [5, {}, { at: 1, threads: 3, projects: [], caches: [], waiting: [], failed: 0, leftovers: { count: 0, bytes: 0 } }]) {
-    write(FILE(), { often: 'off', next: null, last, held: 'a' })
+  const last = { at: 1, threads: [], projects: [], caches: [], waiting: [], failed: [], leftovers: { count: 0, bytes: 0 } }
+  write(FILE(), { often: 'off', next: null, last })
+  assert.deepEqual((await cleanup.state()).last, last)
+  for (const odd of [5, {}, { ...last, threads: 3, failed: 0 }, { ...last, at: 'now' }, { ...last, leftovers: 1 }]) {
+    write(FILE(), { often: 'off', next: null, last: odd, held: 'a' })
     assert.deepEqual(await cleanup.state(), { running: false, next: null, last: null })
   }
 })

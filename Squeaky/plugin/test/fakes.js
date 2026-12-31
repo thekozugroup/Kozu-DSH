@@ -3,6 +3,8 @@ import { at, write } from './setup.js'
 
 const named = (name, message) => Object.assign(new Error(message), { name })
 export const refusal = (code, message = '') => Object.assign(new Error(message), { code })
+/** DSH writes what it changes to the disk first, so nothing is done at once. */
+const later = change => async (...params) => { await new Promise((resolve) => { setImmediate(resolve) }); return change(...params) }
 
 export class Engine {
   calls = []
@@ -65,19 +67,19 @@ export class Dsh {
       get: id => this.#projects.find(project => project.id === id),
       environments: {
         require: id => ({ resources: this.#places.get(id).map(path => ({ kind: 'dir', path })) }),
-        setResources: async (id, resources) => { this.#places.set(id, resources.map(({ path }) => path)); this.#changed('folders', id, ...this.#places.get(id)) },
+        setResources: later((id, resources) => { this.#places.set(id, resources.map(({ path }) => path)); this.#changed('folders', id, ...this.#places.get(id)) }),
       },
-      create: async (path, title) => {
+      create: later((path, title) => {
         const there = this.#projects.find(({ defaultEnvironmentId }) => this.#places.get(defaultEnvironmentId)[0] === path)
         if (there !== undefined) return there
         const project = this.project(title, path)
         this.#changed('create', path, title)
         return project
-      },
-      delete: async (id) => { this.#projects = this.#projects.filter(project => project.id !== id); this.#changed('delete', id) },
-      archiveSession: async (id) => { this.#refuseWork([id]); this.#setArchived([...this.#archived, id]); this.#changed('archive', id); this.emit('workspace/session-archived', { sessionId: id }) },
-      unarchiveSession: async (id) => { this.emit('workspace/session-unarchiving', { sessionId: id }); this.#setArchived(this.#archived.filter(other => other !== id)); this.#changed('unarchive', id) },
-      archiveAllSessions: async (id) => {
+      }),
+      delete: later((id) => { this.#projects = this.#projects.filter(project => project.id !== id); this.#changed('delete', id) }),
+      archiveSession: later((id) => { this.#refuseWork([id]); this.#setArchived([...this.#archived, id]); this.#changed('archive', id); this.emit('workspace/session-archived', { sessionId: id }) }),
+      unarchiveSession: later((id) => { this.emit('workspace/session-unarchiving', { sessionId: id }); this.#setArchived(this.#archived.filter(other => other !== id)); this.#changed('unarchive', id) }),
+      archiveAllSessions: later((id) => {
         const members = this.workspaceRegistry.get(id)?.sessionIds.filter(member => !this.#archived.includes(member))
         if (members === undefined || members.length === 0) return members
         this.#refuseWork(members)
@@ -85,15 +87,15 @@ export class Dsh {
         this.#changed('archiveAll', id)
         for (const sessionId of members) this.emit('workspace/session-archived', { sessionId })
         return members
-      },
-      deleteSession: async (id) => {
+      }),
+      deleteSession: later((id) => {
         if (!this.#threads.some(thread => thread.sessionId === id)) throw named('WorkspaceUnknownSessionError', 'unknown')
         this.#threads = this.#threads.filter(thread => thread.sessionId !== id)
         this.#setArchived(this.#archived.filter(other => other !== id))
         this.#changed('deleteThread', id)
         this.emit('workspace/session-deleted', { sessionIds: [id] })
         return [id]
-      },
+      }),
     }
     this.sessionController = { list: async () => { this.listed++; return { items: structuredClone(this.#threads) } } }
     this.sessions = { get: id => this.open.get(id) }
@@ -132,7 +134,7 @@ export class Dsh {
   project(title, ...folders) {
     const id = `p-${title}`
     this.#places.set(`e-${title}`, folders)
-    const project = { id, title, defaultEnvironmentId: `e-${title}`, sessionIds: [], createdAt: '1970-01-01T00:00:01.000Z', attachSession: async (thread) => { project.sessionIds.unshift(thread); this.changes.push(`attach ${thread}`) } }
+    const project = { id, title, defaultEnvironmentId: `e-${title}`, sessionIds: [], createdAt: '1970-01-01T00:00:01.000Z', attachSession: later((thread) => { project.sessionIds.unshift(thread); this.changes.push(`attach ${thread}`) }) }
     this.#projects.unshift(project)
     return project
   }

@@ -157,7 +157,7 @@ test('ten minutes after a thread is archived, its files go', async (t) => {
     // The one in its folder comes first, so once the others are noted it would be too. The last one is neither in a project nor temporary.
     for (const path of [write(join(folder('t1'), 'inside.txt'), ''), fileURLToPath(new URL('fakes.js', import.meta.url)), stray, script, work]) wrote(thread, path)
     // Everything of this test is in the system's folder for temporary files, but a project there is a project.
-    await until(() => { assert.deepEqual([notes().t1.strays.map(({ path, bytes }) => [path, bytes]), notes().t1.made], [[[stray, 3]], [script, work]]) })
+    await until(() => { assert.deepEqual([notes().t1.strays.map(({ path, bytes }) => [path, bytes]), notes().t1.made.toSorted()], [[[stray, 3]], [work, script]]) })
   } finally {
     rmSync(stray)
   }
@@ -174,7 +174,7 @@ test('ten minutes after a thread is archived, its files go', async (t) => {
   await until(() => { assert.deepEqual(notes(), {}) })
   assert.deepEqual(engine.asked('scratch.close'), [{ names: [hash('t1', 12)] }])
   assert.deepEqual(engine.asked('strays').map(({ files }) => files), [strays])
-  assert.deepEqual([state.made, state.granted, variables(thread)], [[[script, work]], [], {}])
+  assert.deepEqual([state.made.map(made => made.toSorted()), state.granted, variables(thread)], [[[work, script]], [], {}])
   assert.deepEqual((await folders.lately()).names, [basename(stray), 'try_it.py'], 'and somebody can see what went to the Trash')
 })
 
@@ -186,8 +186,8 @@ test('a thread that is back in another DSH keeps its files, and one that is gone
     await until(() => { assert.ok(notes()[id]) })
   }
   await archive('back')
-  folders.leave('back', { wait: 0 })
   await dsh.workspaceRegistry.unarchiveSession('back')
+  folders.leave('back', { wait: 0 })
   folders.leave('gone', { wait: 0, deleted: true })
   await until(() => { assert.deepEqual(Object.keys(notes()), ['back']) })
   assert.deepEqual(engine.asked('scratch.close'), [{ names: [basename(folder('gone'))] }])
