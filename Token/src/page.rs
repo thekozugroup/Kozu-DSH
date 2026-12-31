@@ -130,6 +130,9 @@ pub struct Page<'a> {
     pub ordered: bool,
     /// Whether nothing at all may be left out.
     pub complete: bool,
+    /// Whether it is more than anyone would read, so that lines no pass knows
+    /// are cut as well.
+    pub long: bool,
     /// Whether it comes from a server on this machine, such as the project's own.
     pub local: bool,
     pub left_out: Vec<String>,
@@ -144,7 +147,7 @@ impl<'a> Page<'a> {
             line
         });
         let parts = vec![Part::Open(lines.collect())];
-        Self { source: text, parts, room, trouble: room, wrong: 0, ordered: false, complete: false, local: false, left_out: Vec::new() }
+        Self { source: text, parts, room, trouble: room, wrong: 0, ordered: false, complete: false, long: false, local: false, left_out: Vec::new() }
     }
 
     /// Runs `step` over all lines that have no final spelling yet. It sees the
@@ -316,29 +319,47 @@ pub fn counted(count: usize, one: &str) -> String {
     format!("{count} {more}")
 }
 
+/// What a cut has to hide, or half of what it shows if that is less. The note
+/// in its place costs as much as a few words.
+const HIDDEN: usize = 100;
+
+/// Whether a text is so long that it is cut when so much of it may be shown.
+pub fn is_long(text: &str, length: usize) -> bool {
+    text.len() > length.saturating_add(HIDDEN.min(length / 2))
+}
+
+/// The last place up to `at` that is not within a letter.
+pub fn letter_before(text: &str, mut at: usize) -> usize {
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The first place from `at` on that is not within a letter.
+pub fn letter_after(text: &str, mut at: usize) -> usize {
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    at
+}
+
 /// The start of a long text, and how much is missing.
 pub fn clip(text: &str, length: usize) -> String {
-    if text.len() <= length {
+    if !is_long(text, length) {
         return text.to_owned();
     }
-    let mut end = length;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
     // Do not end within an escape.
-    let end = text[..end].trim_end_matches('\\').len();
+    let end = text[..letter_before(text, length)].trim_end_matches('\\').len();
     format!("{}…(+{} characters)", &text[..end], text[end..].chars().count())
 }
 
 /// The start and the end of a long line, and how much is missing between them.
 pub fn clip_middle(text: &str, length: usize) -> String {
-    if text.len() <= length {
+    if !is_long(text, length) {
         return text.to_owned();
     }
-    let mut from = text.len() - length / 4;
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
+    let from = letter_after(text, text.len() - length / 4);
     format!("{}…{}", clip(&text[..from], length - length / 4), &text[from..])
 }
 

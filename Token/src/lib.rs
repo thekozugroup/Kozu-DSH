@@ -63,40 +63,41 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
     }
     let before = tokens::count(output);
     let plain = clean::clean(output);
-    let ordered = [" -t", "sort", "%T"].iter().any(|word| command.contains(word)) || command.is_empty();
+    let ordered = command::is_sorted(command);
     let local = command::is_local(command);
-    let spell = |room: Room, trouble: Room, complete: bool| {
+    let spell = |[room, trouble]: [Room; 2], complete: bool, long: bool| {
         let mut page = Page::new(&plain, room);
-        (page.trouble, page.ordered, page.complete, page.local) = (trouble, ordered, complete, local);
+        (page.trouble, page.ordered, page.complete, page.long, page.local) = (trouble, ordered, complete, long, local);
         run(&mut page, source, command);
         page
     };
-    let mut page = spell(Room::ALL, Room::ALL, budget.is_none());
+    let whole = [Room::ALL; 2];
+    let (mut page, mut room) = (spell(whole, budget.is_none(), false), whole);
     if let Some(budget) = budget {
         let cost = tokens::count(&page.text());
         // Whoever asks for the last eighty lines has already chosen.
-        if cost > budget * ENOUGH && !command::is_measured(command) {
-            let all = Room::new(budget, cost);
-            let probe = spell(all, all, false);
+        if cost > (budget * ENOUGH).min(MOST) && !command::is_measured(command) {
+            let probe = spell([Room::new(budget, cost); 2], false, false);
             let known = cost.saturating_sub(probe.open());
             let wrong = probe.wrong.min(known);
             // What went wrong gets its room first.
             let first = wrong.min((budget * 3 / 5).max(budget.saturating_sub(known - wrong)));
             // Reports are measured before lines that repeat are taken out.
-            let cut = spell(Room::new(budget - first, known - wrong), Room::new(first, probe.wrong), false);
+            let rooms = [Room::new(budget - first, known - wrong), Room::new(first, probe.wrong)];
+            let cut = spell(rooms, false, false);
             if tokens::count(&cut.text()) + CUT < cost {
-                page = cut;
+                (page, room) = (cut, rooms);
             }
         }
-        let open = page.open();
-        let done = tokens::count(&page.text()).saturating_sub(open);
-        if done + open > MOST {
+        if tokens::count(&page.text()) > MOST {
+            page = spell(room, false, true);
+            let done = tokens::count(&page.text()).saturating_sub(page.open());
             excerpt::shorten(&mut page, MOST.saturating_sub(done).max(MOST / 4));
         }
     }
     let mut text = noise::shorten_rulers(&page.text());
     if !page.left_out.is_empty() && tokens::count(&text) + WORTH > before {
-        page = spell(Room::ALL, Room::ALL, true);
+        page = spell(whole, true, false);
         text = noise::shorten_rulers(&page.text());
     }
     let after = tokens::count(&text);
@@ -106,6 +107,9 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
 /// What a program announces in the first line of a block comes first, what is
 /// only a likeness between lines comes last.
 fn run(page: &mut Page, source: Source, command: &str) {
+    if source == Source::Server {
+        return json::shorten(page);
+    }
     prefix::name_once(page);
     if source == Source::None {
         if !command::names_json(command) {
@@ -134,7 +138,10 @@ fn run(page: &mut Page, source: Source, command: &str) {
     paths::group(page);
     log::count_routine(page);
     noise::count_repeats(page);
-    noise::refer_back(page);
+    // What others refer to has to be there.
+    if !page.long {
+        noise::refer_back(page);
+    }
     noise::cut_lines(page);
     noise::count_alike(page);
 }

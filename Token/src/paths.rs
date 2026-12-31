@@ -1,5 +1,6 @@
 //! Lists of files: one line for each folder instead of one for each file.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::page::{Line, Page, Spelling, Step, counted, run};
@@ -11,10 +12,11 @@ pub fn group(page: &mut Page) {
     page.each(|lines| {
         let count = run(lines, |line| parse(line).is_some());
         let entries: Vec<Entry> = lines[..count].iter().filter_map(|line| parse(line.text)).collect();
-        if count < MIN || entries.iter().filter(|entry| entry.path.contains('/')).count() * 2 < count {
-            return folders(lines).unwrap_or(Step::Skip(count));
-        }
-        Step::Spell(count, room.fit(spell(&entries, ordered, usize::MAX), |items| spell(&entries, ordered, items)))
+        let is_list = count >= MIN && entries.iter().filter(|entry| entry.path.contains('/')).count() * 2 >= count;
+        let Some((count, folders)) = (if is_list { Some((count, folders(entries, ordered))) } else { listing(lines) }) else {
+            return Step::Skip(count);
+        };
+        Step::Spell(count, room.fit(spell(&folders, is_list, usize::MAX), |items| spell(&folders, is_list, items)))
     });
 }
 
@@ -25,9 +27,22 @@ struct Entry<'a> {
     after: &'a str,
 }
 
+impl Entry<'_> {
+    fn name(&self) -> &str {
+        split(self.path).1
+    }
+
+    fn words(&self, name: &str) -> String {
+        [self.before, name, self.after].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// A folder, with a slash at its end, and what is in it.
+type Folder<'a> = (Cow<'a, str>, Vec<Entry<'a>>);
+
 fn parse(line: &str) -> Option<Entry<'_>> {
     let text = line.trim();
-    if is_path(text) {
+    if is_path(text) || is_spaced_path(text) {
         return Some(Entry { before: "", path: text, after: "" });
     }
     // git diff --stat: `src/a.ts | 12 ++--`.
@@ -36,16 +51,47 @@ fn parse(line: &str) -> Option<Entry<'_>> {
         return (is_path(path) && after.starts_with(|first: char| first.is_ascii_digit() || first == 'B')).then_some(Entry { before: "", path, after });
     }
     // wc, du, git status: `12 src/a.ts`, `4.0K<tab>src`, `?? src/b.ts`.
-    let (before, path) = text.rsplit_once([' ', '\t'])?;
+    let (before, path) = text.split_once('\t').or_else(|| text.rsplit_once(' '))?;
     let before = before.trim_end();
-    (is_path(path) && before.len() <= 12 && !before.contains([' ', '\t', '/', '"', '\'', '(', ':'])).then_some(Entry { before, path, after: "" })
+    let fits = (is_path(path) || is_spaced_path(path)) && before.len() <= 12 && !before.contains([' ', '\t', '/', '"', '\'', '(', ':']);
+    fits.then_some(Entry { before, path, after: "" })
 }
 
+/// Letters that are part of code or messages rather than of a path.
+const OTHERS: &str = ":;{}<>|\"`*?\\";
+
+/// Some frameworks have folders in parentheses, as in `app/(shop)/page.tsx`,
+/// and some data has folders with an equals sign, as in `sales/day=12/a.csv`.
 fn is_path(text: &str) -> bool {
     text.contains(['/', '.'])
         && text.len() < 400
         && text.contains(|letter: char| letter.is_alphanumeric())
-        && !text.contains(|letter: char| letter.is_whitespace() || ":;,=(){}<>|\"'`*?\\".contains(letter))
+        && text.split('/').enumerate().all(|(index, part)| {
+            !part.contains(|letter: char| match letter {
+                '(' | ')' => !part.starts_with('('),
+                '=' => index == 0,
+                _ => letter.is_whitespace() || ",'".contains(letter) || OTHERS.contains(letter),
+            })
+        })
+}
+
+/// A path with spaces in it, as in `./Application Support/a.json`. It starts
+/// like a path, because a sentence can hold a slash as well.
+fn is_spaced_path(text: &str) -> bool {
+    let (folder, name) = split(text);
+    ["/", "./", "../", "~/"].iter().any(|start| text.starts_with(start))
+        && text.len() < 400
+        && !text.contains(|letter: char| letter == '\t' || OTHERS.contains(letter))
+        && !folder.contains("  ")
+        && (!name.contains(' ') || is_spaced_name(name))
+}
+
+/// `Annual report.pdf`: words before the only dot, and an ending after it.
+fn is_spaced_name(name: &str) -> bool {
+    let ending = |end: &str| {
+        (1..=8).contains(&end.len()) && end.starts_with(|first: char| first.is_ascii_alphabetic()) && end.chars().all(|letter| letter.is_ascii_alphanumeric())
+    };
+    !name.starts_with(' ') && !name.contains("  ") && name.split_once('.').is_some_and(|(words, end)| !words.is_empty() && ending(end))
 }
 
 /// A path as its folder and the name in it. A folder's own name keeps its slash.
@@ -54,53 +100,87 @@ pub fn split(path: &str) -> (&str, &str) {
     path.split_at(end.rfind('/').map_or(0, |at| at + 1))
 }
 
-/// Each folder with the names in it, up to so many names. The others are
-/// counted, by folder.
-fn spell(entries: &[Entry], ordered: bool, items: usize) -> Spelling {
-    let plain = entries.iter().all(|entry| entry.before.is_empty() && entry.after.is_empty());
-    let mut folders: Vec<(&str, Vec<(&str, &Entry)>)> = Vec::new();
+/// The entries of each folder. A list that is sorted by time or size has to
+/// keep its order, so there a folder can come more than once.
+fn folders(entries: Vec<Entry<'_>>, ordered: bool) -> Vec<Folder<'_>> {
+    let mut folders: Vec<Folder> = Vec::new();
     let mut places: HashMap<&str, usize> = HashMap::new();
     for entry in entries {
-        let (folder, name) = split(entry.path);
-        // A list sorted by time or size has to keep its order.
+        let (folder, _) = split(entry.path);
         let known = if ordered { folders.len().checked_sub(1).filter(|last| folders[*last].0 == folder) } else { places.get(folder).copied() };
         match known {
-            Some(index) => folders[index].1.push((name, entry)),
+            Some(index) => folders[index].1.push(entry),
             None => {
                 places.insert(folder, folders.len());
-                folders.push((folder, vec![(name, entry)]));
+                folders.push((folder.into(), vec![entry]));
             }
         }
     }
-    let mut out = vec![format!("[{}; each line is a folder and the names in it]", counted(entries.len(), "path"))];
+    folders
+}
+
+/// `ls -R`: the name of each folder, then a line for each name in it.
+fn listing<'a>(lines: &[Line<'a>]) -> Option<(usize, Vec<Folder<'a>>)> {
+    let is_name = |line: &str| {
+        !line.is_empty() && !line.ends_with(':') && (is_spaced_name(line) || !line.contains(|letter: char| letter.is_whitespace() || "\"'".contains(letter)))
+    };
+    let block = |lines: &[Line<'a>]| -> Option<(Folder<'a>, usize)> {
+        let folder = lines.first()?.text.strip_suffix(':')?;
+        let count = run(&lines[1..], is_name);
+        let ends = lines.get(count + 1).is_none_or(|line| line.text.is_empty());
+        if !ends || count == 0 || folder.is_empty() || folder.contains(|letter: char| letter.is_whitespace() || "\"'(){}".contains(letter)) {
+            return None;
+        }
+        let entries = lines[1..=count].iter().map(|line| Entry { before: "", path: line.text, after: "" });
+        Some(((format!("{}/", folder.trim_end_matches('/')).into(), entries.collect()), count + 1))
+    };
+    let mut folders = Vec::new();
+    let mut at = 0;
+    while let Some((folder, count)) = block(&lines[at..]) {
+        folders.push(folder);
+        at += count;
+        // One empty line parts the folders.
+        if block(&lines[(at + 1).min(lines.len())..]).is_none() {
+            break;
+        }
+        at += 1;
+    }
+    (at.saturating_sub(folders.len() * 2) >= MIN).then_some((at, folders))
+}
+
+/// Each folder with the names in it, up to so many names. The others are
+/// counted, by folder. What `ls -R` prints looks much the same and explains
+/// itself, a list of paths does not.
+fn spell(folders: &[Folder], is_list: bool, items: usize) -> Spelling {
+    let all: usize = folders.iter().map(|(_, entries)| entries.len()).sum();
+    let plain = folders.iter().flat_map(|(_, entries)| entries).all(|entry| entry.before.is_empty() && entry.after.is_empty());
+    let mut out = Vec::new();
     let (mut shown, mut hidden) = (0, 0);
     let mut others: Vec<(&str, usize)> = Vec::new();
-    let words = |name: &str, entry: &Entry| [entry.before, name, entry.after].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
-    let parting = if plain { " " } else { ", " };
-    for (folder, names) in &folders {
+    for (folder, entries) in folders {
         let label = if folder.is_empty() { "./" } else { folder };
+        // One name left out would cost as much as it spares.
         let room = items.saturating_sub(shown);
-        if names.len() > room.saturating_add(1) {
-            hidden += names.len();
+        let most = room.saturating_add(usize::from(room > 0));
+        if entries.len() > most {
+            hidden += entries.len();
             if room < 6 {
-                others.push((label, names.len()));
+                others.push((label, entries.len()));
                 continue;
             }
             hidden -= room;
         }
-        // One name left out would cost as much as it spares.
-        let first = if names.len() > room.saturating_add(1) { &names[..room] } else { &names[..] };
+        let (first, rest) = entries.split_at(if entries.len() > most { room } else { entries.len() });
         shown += first.len();
-        if let [(name, entry)] = first {
-            out.push(words(&format!("{folder}{name}"), entry));
+        if let [entry] = first {
+            out.push(entry.words(&format!("{folder}{}", entry.name())));
         } else {
-            let more = if first.len() < names.len() {
-                format!(" … and {} more ({})", names.len() - first.len(), kinds(&names[first.len()..]))
-            } else {
-                String::new()
-            };
-            let names: Vec<String> = first.iter().map(|(name, entry)| words(name, entry)).collect();
-            out.push(format!("{label}: {}{more}", names.join(parting)));
+            let more = if rest.is_empty() { String::new() } else { format!(" … and {} more ({})", rest.len(), kinds(rest)) };
+            let words = first.iter().map(|entry| match entry.name() {
+                name if name.contains(' ') => entry.words(&format!("\"{name}\"")),
+                name => entry.words(name),
+            });
+            out.push(format!("{label}: {}{more}", words.collect::<Vec<_>>().join(if plain { " " } else { ", " })));
         }
     }
     if !others.is_empty() {
@@ -110,9 +190,12 @@ fn spell(entries: &[Entry], ordered: bool, items: usize) -> Spelling {
             format!("{folder}: {}{}", counted(*names, "name"), if *count > 1 { format!(" in {count} folders") } else { String::new() })
         }));
     }
+    if is_list || hidden > 0 {
+        out.insert(0, format!("[{}; each line is a folder and the names in it]", counted(all, "path")));
+    }
     let mut spelling = Spelling::whole(&out);
     if hidden > 0 {
-        spelling.leave_out(format!("{hidden} of {} file names", entries.len()));
+        spelling.leave_out(format!("{hidden} of {all} file names"));
     }
     spelling
 }
@@ -150,9 +233,9 @@ pub fn gather<'a>(folders: &[(&'a str, usize)], most: usize) -> Vec<(&'a str, us
 }
 
 /// How many names end in what, such as "12 .ts, 3 .md".
-fn kinds(names: &[(&str, &Entry)]) -> String {
+fn kinds(entries: &[Entry]) -> String {
     let mut kinds: Vec<(&str, usize)> = Vec::new();
-    for (name, _) in names {
+    for name in entries.iter().map(Entry::name) {
         let kind = name.rfind('.').filter(|at| *at > 0).map_or("other", |at| &name[at..]);
         match kinds.iter_mut().find(|(known, _)| *known == kind) {
             Some((_, times)) => *times += 1,
@@ -163,39 +246,11 @@ fn kinds(names: &[(&str, &Entry)]) -> String {
     kinds.iter().take(4).map(|(kind, times)| format!("{times} {kind}")).collect::<Vec<_>>().join(", ")
 }
 
-/// `ls` of several folders: the name of each, then a line for each name in it.
-fn folders(lines: &[Line]) -> Option<Step> {
-    let block = |lines: &[Line]| -> Option<(String, usize)> {
-        let folder = lines.first()?.text.strip_suffix(':')?;
-        let count = run(&lines[1..], |line| {
-            !line.is_empty() && !line.ends_with(':') && !line.contains(|letter: char| letter.is_whitespace() || "\"'".contains(letter))
-        });
-        let ends = lines.get(count + 1).is_none_or(|line| line.text.is_empty());
-        if !ends || count == 0 || folder.is_empty() || folder.contains(|letter: char| letter.is_whitespace() || "\"'(){}".contains(letter)) {
-            return None;
-        }
-        let names: Vec<&str> = lines[1..=count].iter().map(|line| line.text).collect();
-        Some((format!("{folder}: {}", names.join(" ")), count + 1))
-    };
-    let mut out = Vec::new();
-    let mut at = 0;
-    while let Some((line, count)) = block(&lines[at..]) {
-        out.push(line);
-        at += count;
-        // One empty line parts the folders.
-        if block(&lines[(at + 1).min(lines.len())..]).is_none() {
-            break;
-        }
-        at += 1;
-    }
-    let names = at.saturating_sub(out.len() * 2);
-    (names >= MIN).then(|| Step::Spell(at, Spelling::whole(&out)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::page::{Room, try_pass};
+    use crate::tokens;
 
     #[test]
     fn names_a_folder_once() {
@@ -255,8 +310,44 @@ mod tests {
         let text = "lib:\napplication.js\nexpress.js\nrequest.js\nresponse.js\nutils.js\nview.js\n\ntest/support:\nenv.js\ntmpl.js\n";
         assert_eq!(
             try_pass(text, Room::ALL, group).0,
-            "lib: application.js express.js request.js response.js utils.js view.js\ntest/support: env.js tmpl.js\n"
+            "lib/: application.js express.js request.js response.js utils.js view.js\ntest/support/: env.js tmpl.js\n"
         );
+    }
+
+    #[test]
+    fn a_list_goes_on_after_unusual_names() {
+        let text = "./app/(shop)/[id]/page.tsx\n./app/(shop)/layout.tsx\n./data/day=12/a.csv\n./data/day=12/b.csv\n./My Files/Annual report.pdf\n./My Files/notes.txt\n./My Files/plan.txt\n./My Files/sums.txt\n./My Files/names.txt";
+        assert_eq!(
+            try_pass(text, Room::ALL, group).0,
+            "[9 paths; each line is a folder and the names in it]\n./app/(shop)/[id]/page.tsx\n./app/(shop)/layout.tsx\n./data/day=12/: a.csv b.csv\n./My Files/: \"Annual report.pdf\" notes.txt plan.txt sums.txt names.txt"
+        );
+        for line in [
+            "/api/items 200 5ms",
+            "/api/items 200 1.5s",
+            "./run.sh: not found",
+            "./run.sh failed to load a.yaml",
+            "f(a/b, c)",
+            "PATH=/usr/bin",
+            "a sentence/with words.txt",
+        ] {
+            assert!(!is_path(line) && !is_spaced_path(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_list_becomes_sums() {
+        // Each file is alone in its folder, as in a store of packages.
+        let paths: Vec<String> = (0..9000).map(|n| format!("./store/part{}/{n:05}/index.js", n / 500)).collect();
+        let room = Room::new(1000, 100_000);
+        let (text, left_out) = try_pass(&paths.join("\n"), room, group);
+        assert!(tokens::count(&text) < 1200, "{text}");
+        assert!(text.contains("./store/part9/: 500 names in 500 folders") && text.contains("(other folders): "), "{text}");
+        assert!(left_out[0].ends_with(" of 9000 file names"), "{left_out:?}");
+
+        let folders: Vec<String> = (0..300).map(|n| format!("./src/part{n}:\nindex.js\nindex.test.js\ntypes.d.ts\n")).collect();
+        let (text, left_out) = try_pass(&folders.join("\n"), Room::new(300, 6000), group);
+        assert!(tokens::count(&text) < 500 && text.starts_with("[900 paths;"), "{text}");
+        assert!(!left_out.is_empty());
     }
 
     #[test]

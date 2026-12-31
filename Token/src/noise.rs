@@ -18,6 +18,8 @@ const LENGTH: usize = 240;
 const BLOCK: usize = 3;
 /// Letters without a break that no person wrote.
 const BLOB: usize = 160;
+/// Characters that a sentence rarely has more of.
+const SENTENCE: usize = 400;
 
 /// What installers, compilers and downloads say while they work.
 const VERBS: [&str; 26] = [
@@ -255,8 +257,12 @@ pub fn cut_lines(page: &mut Page) {
     });
 }
 
-/// Whether half of a line or more is made of words.
+/// Whether a line is text for people: half of it or more is words, or it has
+/// sentences, with names of code between them.
 pub fn is_prose(line: &str) -> bool {
+    if [". ", "。", "，"].iter().map(|mark| line.matches(mark).count()).sum::<usize>() * SENTENCE >= line.len() {
+        return true;
+    }
     let is_word = |word: &&str| {
         let word = word.trim_matches(|letter: char| !letter.is_alphanumeric());
         (2..24).contains(&word.len()) && word.chars().all(|letter| letter.is_alphabetic() || matches!(letter, '-' | '\'' | '’'))
@@ -491,6 +497,21 @@ fn names_error(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_text_for_people_from_data() {
+        for text in [
+            "",
+            "The total is rounded twice",
+            "调用 `foo_bar_baz()` 之前，先运行 `npm install --legacy-peer-deps`",
+            "`a_b.c` ends `d_e.f`. Do not set `g_h.i` in `j/k.l`",
+        ] {
+            assert!(is_prose(text), "{text}");
+        }
+        for text in ["\"a\":1,\"b\":[2,3,4],\"c\":{\"d\":5}", "function(a,b){return a+b}var c=1,d=2;c.e=d.f", &format!("x. {}", "a1=b2;".repeat(90))] {
+            assert!(!is_prose(text), "{text}");
+        }
+    }
     use crate::page::{Room, try_pass};
 
     fn pass(text: &str, pass: fn(&mut Page)) -> String {

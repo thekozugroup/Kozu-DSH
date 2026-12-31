@@ -343,3 +343,19 @@ fn files_stay_exactly_as_they_are() {
         assert_eq!(read(command, output), **output, "{command}");
     }
 }
+
+#[test]
+fn pages_of_an_mcp_server_stay_and_data_gets_shorter() {
+    let steps = "```sh\nexport STAGE=next\nnpm ci\nnpm run build\nnpm run migrate -- --stage $STAGE\n```\n\n```json\n{\n  \"stage\": \"next\",\n  \"region\": \"eu\",\n  \"parts\": [1, 2, 3]\n}\n```\n";
+    let rows = lines(60, |n| format!("| Task {n} | Fix the login | Open |"));
+    let page = format!("# Release\n\n{}\n| Name | What | State |\n|---|---|---|\n{rows}", lines(6, |n| format!("## Stage {n}\n\n{steps}")));
+    assert_eq!(read("mcp__wiki__fetch", &page), page);
+
+    let records: Vec<String> =
+        (0..60).map(|n| format!("{{\"id\": {n}, \"title\": \"Task {n}\", \"state\": \"open\", \"by\": {{\"login\": \"ann\"}}}}")).collect();
+    let data = format!("Rows of the table:\n\n[{}]\n\nUse them with care.", records.join(", "));
+    let titles: Vec<String> = (0..60).map(|n| format!("Task {n}")).collect();
+    let text =
+        keeps("mcp__data__query", &data, titles.iter().map(String::as_str).chain(["Rows of the table:", "state=open", "by.login=ann", "Use them with care."]));
+    assert!(tokens::count(&text) * 2 < tokens::count(&data), "{text}");
+}

@@ -1,7 +1,7 @@
 //! `ls -l` and `git log`: columns that say the same in every line are named
 //! once, and commit ids are as long as git needs them.
 
-use crate::page::{Line, Page, Spelling, Step, counted, run};
+use crate::page::{Line, Page, Spelling, Step, counted, not_shown, run};
 
 const MIN: usize = 5;
 /// Characters of a commit id. git accepts any unique beginning of one.
@@ -118,10 +118,10 @@ pub fn shorten_history(page: &mut Page) {
                 out.push(head.clone());
                 // A single line left out would cost as much as it spares.
                 let shown = if message.len() <= most.saturating_add(1) { message.len() } else { most };
-                out.extend(message[..shown].iter().map(|line| (*line).to_owned()));
-                if shown < message.len() {
+                out.extend(message[..shown].iter().map(|line| line.text.to_owned()));
+                if let (Some(first), Some(last)) = (message.get(shown), message.last()) {
                     hidden += 1;
-                    out.push(format!("[{}]", counted(message.len() - shown, "more line")));
+                    out.push(not_shown(first.number, last.number));
                 }
             }
             let mut spelling = Spelling::whole(&out);
@@ -135,7 +135,7 @@ pub fn shorten_history(page: &mut Page) {
 }
 
 /// One commit: its head in a line, its message, and how many lines it takes.
-fn commit<'a>(lines: &[Line<'a>]) -> Option<((String, Vec<&'a str>), usize)> {
+fn commit<'a>(lines: &[Line<'a>]) -> Option<((String, Vec<Line<'a>>), usize)> {
     let first = lines.first()?.text;
     let id = first.strip_prefix("commit ")?.split(' ').next().filter(|id| id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
     let field = |name: &str| lines.iter().skip(1).take(4).find_map(|line| line.text.strip_prefix(name)).map(str::trim);
@@ -146,10 +146,10 @@ fn commit<'a>(lines: &[Line<'a>]) -> Option<((String, Vec<&'a str>), usize)> {
     while let Some(line) = lines.get(at) {
         let next = lines.get(at + 1).is_some_and(|next| next.text.starts_with("    "));
         match line.text.strip_prefix("    ") {
-            Some(text) => message.push(text),
+            Some(text) => message.push(Line { text, ..*line }),
             None if line.text.is_empty() && next => {
                 if !message.is_empty() {
-                    message.push("");
+                    message.push(*line);
                 }
             }
             None => break,
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "{short}\nfix: it\n\nOne more reason for this change.\n[29 more lines]\n{short}\nfix: it\n\nOne more reason for this change.\n[29 more lines]\n"
+                "{short}\nfix: it\n\nOne more reason for this change.\n[lines 9-37 not shown]\n{short}\nfix: it\n\nOne more reason for this change.\n[lines 47-75 not shown]\n"
             )
         );
         assert_eq!(left_out, ["the rest of 2 commit messages"]);

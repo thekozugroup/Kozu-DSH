@@ -4,7 +4,7 @@
 use crate::json::is_code;
 use crate::log::is_telling;
 use crate::noise::is_prose;
-use crate::page::{Spelling, clip, counted, lines};
+use crate::page::{Spelling, clip, counted, is_long, letter_after, letter_before, lines};
 use crate::tokens;
 
 /// A column with more values than this is not worth counting them.
@@ -13,6 +13,8 @@ const VALUES: usize = 24;
 const CHEAP: usize = 14;
 /// Characters of a cell where there is no room for all of it.
 const LENGTH: usize = 400;
+/// Tokens that show more of a record than such cells do.
+const SHARE: usize = 200;
 /// Cells that a reader can still tell apart by their place. Others get the name
 /// of their column.
 const PLACES: usize = 12;
@@ -62,6 +64,17 @@ enum Worth {
     Content,
 }
 
+/// Where a row is in the output.
+#[derive(Clone, Copy)]
+pub enum Place {
+    /// Each row is a line, from this one on.
+    Lines(usize),
+    /// It is an item of a list.
+    Items,
+    /// Its first cell is its name.
+    Keys,
+}
+
 pub struct Table {
     /// What the program printed, such as "JSON array". Empty where it is clear.
     pub kind: &'static str,
@@ -71,8 +84,7 @@ pub struct Table {
     pub rows: Vec<Vec<String>>,
     /// Columns that are already gone.
     pub gone: Vec<String>,
-    /// The line of the first row, where every row is one line of the output.
-    pub start: Option<usize>,
+    pub place: Place,
 }
 
 /// How to say what is in a column.
@@ -89,39 +101,41 @@ enum Column {
 
 impl Table {
     /// The table within so many tokens. Codes and links go first, then the ends
-    /// of long cells, then long data, then rows.
+    /// of long data, then all of it, then the ends of what people wrote, then
+    /// rows.
     pub fn spell(&self, room: usize) -> Spelling {
-        let fits = |spelling: &Spelling| tokens::count(&spelling.text) <= room;
-        let whole = self.view(Worth::Code, usize::MAX, usize::MAX);
-        if fits(&whole) {
-            return whole;
-        }
-        for (least, cell) in [(Worth::Data, usize::MAX), (Worth::Data, LENGTH)] {
-            let view = self.view(least, cell, usize::MAX);
-            if fits(&view) {
-                return view;
-            }
-        }
-        let mut view = self.view(Worth::Content, LENGTH, usize::MAX);
-        for rows in [1024, 768, 512, 384, 256, 192, 128, 96, 64, 48, 32, 24, 16, 12, 8] {
-            if fits(&view) {
+        const ALL: usize = usize::MAX;
+        let data = [(Worth::Code, ALL, ALL, ALL), (Worth::Data, ALL, ALL, ALL), (Worth::Data, LENGTH, ALL, ALL), (Worth::Content, 0, ALL, ALL)];
+        let cells = [LENGTH * 8, LENGTH * 4, LENGTH * 2, LENGTH].map(|cell| (Worth::Content, 0, cell, ALL));
+        let rows = [1024, 768, 512, 384, 256, 192, 128, 96, 64, 48, 32, 24, 16, 12, 8].map(|rows| (Worth::Content, 0, LENGTH, rows));
+        let mut view = Spelling::default();
+        for (least, data, cell, rows) in data.into_iter().chain(cells).chain(rows) {
+            view = self.view(least, [data, cell], rows);
+            if tokens::count(&view.text) <= room {
                 break;
             }
-            view = self.view(Worth::Content, LENGTH, rows);
         }
         view
     }
 
+    /// Whether the rows are few and are long documents themselves. As cells,
+    /// only the start of each could be shown.
+    pub fn is_deep(&self, room: usize) -> bool {
+        let is_document = |cell: &&String| cell.starts_with(['{', '[']) && cell.len() > LENGTH;
+        let size = |cells: &mut dyn Iterator<Item = &String>| cells.map(String::len).sum::<usize>();
+        self.rows.len() * SHARE <= room && size(&mut self.rows.iter().flatten().filter(is_document)) * 2 > size(&mut self.rows.iter().flatten())
+    }
+
     /// The table with the columns that are worth at least so much, so many
-    /// letters of each cell and so many rows.
-    fn view(&self, least: Worth, cell: usize, rows: usize) -> Spelling {
-        let columns: Vec<Column> = (0..self.columns.len())
+    /// letters of each cell with data and with content, and so many rows.
+    fn view(&self, least: Worth, cells: [usize; 2], rows: usize) -> Spelling {
+        let (columns, length): (Vec<Column>, Vec<usize>) = (0..self.columns.len())
             .map(|index| {
-                let column = self.column(index);
-                let hidden = matches!(column, Column::Own(..) | Column::Usual(_)) && self.worth(index) < least;
-                if hidden { Column::Hidden } else { column }
+                let (column, worth) = (self.column(index), self.worth(index));
+                let hidden = matches!(column, Column::Own(..) | Column::Usual(_)) && worth < least;
+                (if hidden { Column::Hidden } else { column }, cells[usize::from(worth == Worth::Content)])
             })
-            .collect();
+            .unzip();
         let total = self.rows.len();
         let mut spelling = Spelling::default();
         let places: Vec<usize> = (0..columns.len()).filter(|index| matches!(columns[*index], Column::Own(..))).take(PLACES).collect();
@@ -136,7 +150,7 @@ impl Table {
             }
             values
                 .iter()
-                .map(|(value, names)| format!("{}={}", names.join("="), if value.is_empty() { "(none)".to_owned() } else { clip(value, cell) }))
+                .map(|(value, names)| format!("{}={}", names.join("="), if value.is_empty() { "(none)".to_owned() } else { clip(value, cells[1]) }))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -189,9 +203,10 @@ impl Table {
             let row = &self.rows[row];
             let own = |index: usize| {
                 let text = &row[index];
-                if let Column::Own(start, end) = &columns[index] { clip(&text[start.len()..text.len() - end.len()], cell) } else { clip(text, cell) }
+                let text = if let Column::Own(start, end) = &columns[index] { &text[start.len()..text.len() - end.len()] } else { text };
+                clip(text, length[index])
             };
-            if row.iter().zip(&columns).any(|(text, column)| text.len() > cell && !matches!(column, Column::Same(_) | Column::Hidden)) {
+            if (0..row.len()).any(|index| is_long(&row[index], length[index]) && !matches!(columns[index], Column::Same(_) | Column::Hidden)) {
                 spelling.leave_out("the rest of long cells");
             }
             let mut line = places.iter().map(|index| own(*index)).collect::<Vec<_>>().join(",");
@@ -223,12 +238,14 @@ impl Table {
     /// The rows from one on, up to another, that are missing. A list is counted
     /// from 0, as jq does.
     fn gap(&self, from: usize, to: usize) -> String {
-        let place = match self.start {
-            Some(start) => format!(": {}", lines(start + from, start + to - 1)),
-            None if self.kind == "JSON array" => format!(": .[{from}:{to}]"),
-            None => String::new(),
+        let name = |row: usize| clip(&self.rows[row][0], 60);
+        let place = match self.place {
+            Place::Lines(start) => lines(start + from, start + to - 1),
+            Place::Items => format!(".[{from}:{to}]"),
+            Place::Keys if to - from == 1 => name(from),
+            Place::Keys => format!("{} to {}", name(from), name(to - 1)),
         };
-        format!("[{}{place}]", counted(to - from, "more row"))
+        format!("[{}: {place}]", counted(to - from, "more row"))
     }
 
     fn column(&self, column: usize) -> Column {
@@ -263,8 +280,8 @@ impl Table {
             end = first.bytes().rev().zip(cell.bytes().rev()).take(end).take_while(|(one, other)| one == other).count();
             shortest = shortest.min(cell.len());
         }
-        let start = until_clock(&first[..start], day);
-        let end = zone(&first[first.len() - end.min(shortest - start.len())..]);
+        let start = until_clock(&first[..letter_before(first, start)], day);
+        let end = zone(&first[letter_after(first, first.len() - end.min(shortest - start.len()))..]);
         let pays = |part: &str| {
             let cost = tokens::count(part);
             part.len() > 3 && !part.contains('\n') && self.rows.len() * cost > 2 * (cost + tokens::count(&self.columns[column]) + 12)
@@ -301,7 +318,8 @@ impl Table {
     /// and between them those that stand out.
     fn telling_rows(&self, count: usize) -> Vec<usize> {
         let total = self.rows.len();
-        if total <= count {
+        // A few rows cost no more than the note in their place.
+        if total <= count.saturating_add(count / 2) {
             return (0..total).collect();
         }
         let (last, odd) = (count / 6, count / 3);
@@ -429,7 +447,7 @@ mod tests {
             columns: ["id", "state", "kind", "note"].map(str::to_owned).to_vec(),
             rows: (0..total).map(|index| row(index).to_vec()).collect(),
             gone: Vec::new(),
-            start: None,
+            place: Place::Keys,
         }
     }
 
@@ -448,14 +466,14 @@ mod tests {
         let short = table.spell(400);
         assert!(tokens::count(&short.text) <= 400, "{}", short.text);
         assert!(short.text.contains("\nid: 0 to 399\nrows by state: ok 399, failed 1\n"), "{}", short.text);
-        assert!(short.text.contains(" more rows]\n217,line 217 state=failed\n[1"), "{}", short.text);
+        assert!(short.text.contains(" to 216]\n217,line 217 state=failed\n[1") && short.text.contains(" more rows: 218 to "), "{}", short.text);
         assert!(short.text.ends_with("\n399,line 399"), "{}", short.text);
         let shown = short.text.lines().filter(|line| line.starts_with(|first: char| first.is_ascii_digit())).count();
         assert_eq!(short.left_out, [format!("{} of 400 rows", 400 - shown)]);
         let gaps = |text: &str| text.lines().filter_map(|line| line.strip_prefix('[')?.split_once(" more rows")?.0.parse::<usize>().ok()).sum::<usize>();
         assert_eq!(gaps(&short.text), 400 - shown);
         // Rows that are lines can be read again by their numbers.
-        let short = Table { start: Some(3), ..table }.spell(400).text;
+        let short = Table { place: Place::Lines(3), ..table }.spell(400).text;
         let before = short.lines().position(|line| line.starts_with("217,")).expect("the one that failed") - 1;
         let gap = short.lines().nth(before).expect("a gap");
         assert!(gap.starts_with('[') && gap.ends_with("-219]") && gap.contains(" more rows: lines "), "{gap}");
@@ -488,6 +506,32 @@ mod tests {
     }
 
     #[test]
+    fn cuts_days_between_letters() {
+        // The bytes that all of them share end within a letter.
+        for [one, other] in [["主", "丁"], ["é一", "è一"], ["🙂", "🙃"]] {
+            let row = |n: usize| {
+                [n.to_string(), format!("2026-01-01{}", if n.is_multiple_of(2) { one } else { other }), format!("2026-01-0{n} {one}"), String::new()]
+            };
+            let short = table(9, row).spell(usize::MAX);
+            assert!(short.text.contains(one) && short.text.contains(other), "{}", short.text);
+        }
+    }
+
+    #[test]
+    fn free_room_goes_to_long_cells() {
+        let words = |n: usize| format!("Reason {n}. {}The end of {n}.", "It is rounded twice. ".repeat(80));
+        let comments = table(10, |n| [n.to_string(), format!("{{\"a\":\"{}\"}}", format!("x{n} ").repeat(200)), words(n), "tool".into()]);
+        let whole = tokens::count(&comments.spell(usize::MAX).text);
+        // Data goes before a word that somebody wrote.
+        let short = comments.spell(whole * 3 / 4).text;
+        assert!((0..10).all(|n| short.contains(&words(n))), "{short}");
+        let short = comments.spell(2500);
+        assert!((1500..=2500).contains(&tokens::count(&short.text)), "{}", tokens::count(&short.text));
+        assert!((0..10).all(|n| short.text.contains(&format!("Reason {n}. "))), "{}", short.text);
+        assert!(short.left_out.contains(&"the rest of long cells".to_owned()), "{:?}", short.left_out);
+    }
+
+    #[test]
     fn what_people_wrote_goes_last() {
         let words = "The total is rounded twice, once per line and once at the end of the order.";
         let columns = ["id", "node_id", "body", "user.id", "user.login", "user.url", "data"];
@@ -508,7 +552,7 @@ mod tests {
             columns: columns.map(str::to_owned).to_vec(),
             rows: (0..20).map(|index| row(index).to_vec()).collect(),
             gone: Vec::new(),
-            start: None,
+            place: Place::Items,
         };
         let whole = tokens::count(&table.spell(usize::MAX).text);
         let short = table.spell(whole * 9 / 10);
@@ -524,14 +568,19 @@ mod tests {
     fn many_columns_say_their_names() {
         let columns: Vec<String> = (0..16).map(|n| format!("c{n}")).collect();
         let row = |n: usize| (0..16).map(|column| if column == 15 && n.is_multiple_of(2) { String::new() } else { format!("v{n} {column}") }).collect();
-        let table = Table { kind: "", columns, rows: (0..5).map(row).collect(), gone: Vec::new(), start: None };
+        let table = Table { kind: "", columns, rows: (0..5).map(row).collect(), gone: Vec::new(), place: Place::Items };
         let short = table.spell(usize::MAX).text;
         assert!(short.starts_with("[5 rows; columns c0,c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11, then others as name=value]\nv0 0,v0 1,"), "{short}");
         assert!(short.contains(",v0 11 c12=\"v0 12\" c13=\"v0 13\" c14=\"v0 14\"\nv1 0,"), "{short}");
         // What is the same everywhere is said once, also that nothing is there.
         let row = |n: usize| [n.to_string(), "null".to_owned(), "null".to_owned(), String::new()].to_vec();
-        let table =
-            Table { kind: "", columns: ["a", "b", "c", "d"].map(str::to_owned).to_vec(), rows: (0..5).map(row).collect(), gone: Vec::new(), start: None };
+        let table = Table {
+            kind: "",
+            columns: ["a", "b", "c", "d"].map(str::to_owned).to_vec(),
+            rows: (0..5).map(row).collect(),
+            gone: Vec::new(),
+            place: Place::Items,
+        };
         assert_eq!(table.spell(usize::MAX).text, "[5 rows; columns a; the same in every row: b=c=null, d=(none)]\n0\n1\n2\n3\n4");
     }
 

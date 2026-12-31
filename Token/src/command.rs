@@ -8,6 +8,9 @@ pub enum Source {
     /// Among the output of other programs.
     Some,
     All,
+    /// Of a tool of an MCP server. It may be a page that the model edits next,
+    /// so only data gets another spelling.
+    Server,
 }
 
 /// Ends of names of files that programs write.
@@ -24,6 +27,9 @@ const RUNNERS: [&str; 14] = ["docker", "docker-compose", "podman", "kubectl", "s
 const LINES: usize = 400;
 
 pub fn source(command: &str) -> Source {
+    if command.starts_with("mcp__") {
+        return Source::Server;
+    }
     let (mut files, mut others) = (0, 0);
     for step in without_quoted_signs(command).split(['\n', ';', '&']) {
         let mut parts = step.split('|').map(|part| part.split_whitespace().collect::<Vec<_>>());
@@ -106,6 +112,18 @@ pub fn is_measured(command: &str) -> bool {
     lower.split(" limit ").skip(1).any(|rest| rest.split(|letter: char| !letter.is_ascii_digit()).next().and_then(number).is_some_and(|count| count <= LINES))
 }
 
+/// Whether the order of the lines says something, such as which file is newest.
+/// Without a command it may.
+pub fn is_sorted(command: &str) -> bool {
+    let sorts = |step: &str| {
+        let mut words = step.split_whitespace();
+        let program = words.next().unwrap_or("");
+        let flags = |word: &str| word.starts_with('-') && !word.starts_with("--") && word.contains(['t', 'S', 'X', 'v']);
+        program == "sort" || words.any(|word| word.starts_with("--sort") || (program == "ls" && flags(word)))
+    };
+    command.is_empty() || command.contains("%T") || without_quoted_signs(command).split(['|', ';', '&', '\n', '(']).any(sorts)
+}
+
 /// The command without the signs within quotes that would part it.
 fn without_quoted_signs(command: &str) -> String {
     let mut quote = None;
@@ -185,6 +203,16 @@ mod tests {
         }
         for command in ["npm test", "cat a.log | tail -5000", "npm test | tail -50; git diff", "git log --head", "psql -c 'select * from a limit 5000'"] {
             assert!(!is_measured(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn knows_who_sorts() {
+        for command in ["", "ls -t", "cd app && ls -lat | head", "du -a | sort -n", "find . -printf '%T@ %p\\n'", "rg -l x --sort modified", "echo $(ls -t)"] {
+            assert!(is_sorted(command), "{command}");
+        }
+        for command in ["find . -type f", "ls -la", "git ls-files -t", "rg --files", "grep -rn 'a|sort b' src"] {
+            assert!(!is_sorted(command), "{command}");
         }
     }
 

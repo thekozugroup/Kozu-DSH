@@ -2,7 +2,7 @@
 //! `docker ps` or `ps`, drawn with bars, as from `psql`, or parted by commas.
 
 use crate::page::{Line, Page, Step, run};
-use crate::table::Table;
+use crate::table::{Place, Table};
 use crate::tokens;
 
 /// Rows without the head.
@@ -12,9 +12,10 @@ const RECORDS: usize = 30;
 
 pub fn shorten(page: &mut Page) {
     let room = page.room;
+    let long = page.long || room.is_limited();
     page.each(|lines| {
         // Values parted by commas are as short as they can be.
-        let found = bars(lines).or_else(|| aligned(lines)).or_else(|| requests(lines)).or_else(|| if room.is_limited() { commas(lines) } else { None });
+        let found = bars(lines, long).or_else(|| aligned(lines)).or_else(|| requests(lines)).or_else(|| if room.is_limited() { commas(lines) } else { None });
         let Some((table, count)) = found else { return Step::Skip(1) };
         let whole = table.spell(usize::MAX);
         let limit = room.of(tokens::count(&whole.text));
@@ -22,10 +23,12 @@ pub fn shorten(page: &mut Page) {
     });
 }
 
-/// `a | b` with a line of dashes under the head. Markdown has bars at the ends too.
-fn bars(lines: &[Line]) -> Option<(Table, usize)> {
+/// `a | b` with a line of dashes under the head. Markdown has bars at the ends
+/// too. A document is cut by its lines, not table by table.
+fn bars(lines: &[Line], long: bool) -> Option<(Table, usize)> {
     let rule = lines.get(1)?.text;
     if !lines[0].text.contains('|')
+        || long && rule.starts_with('|')
         || rule.len() < 3
         || !rule.contains(['|', '+'])
         || !rule.contains("--")
@@ -154,7 +157,7 @@ fn named(kind: &'static str, start: usize, columns: Vec<String>, mut rows: Vec<V
             *cell = format!("\"{cell}\"");
         }
     }
-    Table { kind, columns, rows, gone: Vec::new(), start: Some(start) }
+    Table { kind, columns, rows, gone: Vec::new(), place: Place::Lines(start) }
 }
 
 #[cfg(test)]

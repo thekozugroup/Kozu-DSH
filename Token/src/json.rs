@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::page::{Line, Page, Spelling, Step, clip, counted, share};
-use crate::table::Table;
+use crate::table::{Place, Table};
 use crate::tokens;
 
 /// Deeper documents are left as they are.
@@ -21,11 +21,14 @@ const KEYS: usize = 40;
 /// Columns of a table before it holds different things.
 const COLUMNS: usize = 150;
 
-/// Every document in the output, whatever stands before and after it.
+/// Every document in the output, whatever stands before and after it. JSON in
+/// a block of code of a text is an example to copy, and stays.
 pub fn shorten(page: &mut Page) {
     let (source, room) = (page.source, page.room);
+    let mut is_code = false;
     page.each(|lines| {
-        if !lines[0].text.starts_with(['{', '[']) {
+        is_code ^= lines[0].text.trim_start().starts_with("```");
+        if is_code || !lines[0].text.starts_with(['{', '[']) {
             return Step::Skip(1);
         }
         let Some((value, count)) = document(source, lines) else { return Step::Skip(1) };
@@ -214,8 +217,8 @@ impl Writer {
         let short = compact(value);
         let cost = tokens::count(&short);
         let kind = std::mem::take(&mut self.kind);
-        if let Some(table) = table(value, cost > room) {
-            let table = Table { kind: kind.name, start: kind.start, ..table };
+        if let Some(table) = table(value, cost > room).filter(|table| cost <= room || !table.is_deep(room)) {
+            let table = Table { kind: kind.name, place: kind.start.map_or(table.place, Place::Lines), ..table };
             let spelling = table.spell(room);
             if tokens::count(&spelling.text) < cost {
                 self.out += &spelling.text;
@@ -391,7 +394,8 @@ fn table(value: &Value, limited: bool) -> Option<Table> {
         row
     });
     let rows = rows.collect();
-    Some(Table { kind: "", columns, rows, gone, start: None })
+    let place = if matches!(value, Value::List(_)) { Place::Items } else { Place::Keys };
+    Some(Table { kind: "", columns, rows, gone, place })
 }
 
 /// The names of keys that hold an object with much the same keys in every
@@ -500,5 +504,29 @@ mod tests {
     }
 
     #[test]
-    fn divides_the_room() {}
+    fn records_with_records_in_them_all_get_a_share() {
+        // As `npm ls --json --all` prints what is installed.
+        let part = |name: &str, more: &str| {
+            let number = name.rsplit('-').next().unwrap_or_default();
+            format!(r#""{name}":{{"version":"1.0.{number}","resolved":"https://registry.example.org/{name}/-/{name}-1.0.{number}.tgz"{more}}}"#)
+        };
+        let list = |parts: Vec<String>| format!(",\"dependencies\":{{{}}}", parts.join(","));
+        let tool = |tool: usize| {
+            let parts = (0..30).map(|n| part(&format!("part-{tool}-{n}"), &list((0..5).map(|k| part(&format!("deep-{tool}-{n}-{k}"), "")).collect())));
+            part(&format!("tool-{tool}"), &list(parts.collect()))
+        };
+        let text = format!(r#"{{"name":"shop"{}}}"#, list((0..5).map(tool).collect()));
+        let short = spelled(&text, 4000);
+        let cost = tokens::count(&short.text);
+        assert!((1000..=4000).contains(&cost), "{cost}");
+        for tool in 0..5 {
+            assert!((0..30).all(|n| short.text.contains(&format!("part-{tool}-{n},1.0.{n}"))), "{}", short.text);
+        }
+        assert!(short.text.contains("; not shown: resolved, dependencies]"), "{}", short.text);
+        // What is missing has a name.
+        let keys: Vec<String> = (0..900).map(|n| format!(r#""key-{n}":{{"size":{n},"name":"n{n}"}}"#)).collect();
+        let short = spelled(&format!(r#"{{"sizes":{{{}}}}}"#, keys.join(",")), 700).text;
+        let gap = short.lines().find(|line| line.contains(" more rows")).expect("a gap");
+        assert!(gap.contains(" more rows: key-") && gap.contains(" to key-") && gap.ends_with(']'), "{gap}");
+    }
 }
