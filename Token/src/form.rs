@@ -11,13 +11,17 @@ use crate::{json, log, search, tokens};
 
 /// Lines of one form. With fewer the form is no help.
 const LINES: usize = 8;
-/// What a form has to save, in tokens and in percent.
-const TOKENS: usize = 40;
+/// What all forms together have to save, in tokens and in percent, and how many
+/// tokens each of them.
+const TOKENS: usize = 100;
 const PERCENT: usize = 20;
+const EACH: usize = 40;
 /// Each form has a letter. With more of them a reader looks back too often.
 const FORMS: usize = 12;
 /// So many different words at one place make as many forms. More are values.
 const WORDS: usize = 8;
+/// Tokens of a value that is a text rather than a number or a name.
+const LONG: usize = 12;
 /// Words before the text of a line, such as its time, a host and a program.
 const HEAD: usize = 10;
 /// More lines than this are too long as rows of values, too.
@@ -27,6 +31,8 @@ const LENGTH: usize = 2000;
 /// Characters before a record in a line, and of a line that is an example.
 const BEFORE: usize = 56;
 const EXAMPLE: usize = 120;
+/// Characters of a value where the example is explained.
+const BRIEF: usize = 40;
 /// What parts the words of a line.
 const SIGNS: &[u8] = b" \t\"'()[]{}<>,;=|";
 
@@ -172,13 +178,18 @@ impl Form {
     /// One of its rows, and what each value of it is.
     fn example(&self) -> Option<(&str, String)> {
         let row = self.rows.iter().find(|row| row.len() <= EXAMPLE).or_else(|| self.rows.iter().min_by_key(|row| row.len()))?;
-        let mut names: Vec<String> = values(row).iter().enumerate().map(|(place, value)| format!("${}={value}", place + 1)).collect();
+        let mut names: Vec<String> = values(row).iter().enumerate().map(|(place, value)| format!("${}={}", place + 1, brief(value))).collect();
         if self.is_open {
             names.truncate(self.count - 1);
             names.push(format!("{}=the rest", rest(self.count)));
         }
         Some((row, names.join(", ")))
     }
+}
+
+/// How a long value starts. The row has all of it.
+fn brief(value: &str) -> String {
+    value.char_indices().nth(BRIEF).map_or_else(|| value.to_owned(), |(end, _)| format!("{}…", &value[..end]))
 }
 
 /// What stands in an open form for all that is left of a line.
@@ -241,16 +252,24 @@ impl<'a> Log<'a, '_> {
                 let holes: Vec<usize> = self.holes(form, places).iter().filter_map(|place| differ.binary_search(place).ok()).collect();
                 let mark = if form.len() == most { 1 } else { 3 };
                 let rows: usize = form.iter().map(|line| mark + holes.iter().map(|&hole| costs[line][hole]).sum::<usize>()).sum();
-                (rows + self.costs[&form[0]] + 8).min(form.iter().map(|line| self.costs[line]).sum())
+                let (before, after) = (form.iter().map(|line| self.costs[line]).sum(), rows + self.costs[&form[0]] + 8);
+                if is_worth(form.len(), before, after) { after } else { before }
             };
             forms.iter().map(one).sum()
         };
-        // Words that change are values, or they part the lines into several forms.
+        // Words that change are values, or they part the lines into several forms. So
+        // does a long text that comes again, such as where an error was raised.
         let count = |place: usize| own.iter().map(|&line| self.word(line, place)).collect::<HashSet<_>>().len();
+        let is_long = |hole: usize| own.iter().map(|line| costs[line][hole]).sum::<usize>() >= own.len() * LONG;
         let is_name = |place: usize| {
             own.iter().any(|&line| !is_value(self.word(line, place)) || is_day(self.word(line, place))) || place == 0 && self.parts[&own[0]].has_file
         };
-        let mut by: Vec<usize> = differ.iter().copied().filter(|&place| count(place) <= WORDS && is_name(place)).collect();
+        let most = |hole: usize, place: usize| match () {
+            () if is_long(hole) => FORMS,
+            () if is_name(place) => WORDS,
+            () => 0,
+        };
+        let mut by: Vec<usize> = (0..differ.len()).filter(|&hole| count(differ[hole]) <= most(hole, differ[hole])).map(|hole| differ[hole]).collect();
         by.sort_by_key(|&place| Reverse((count(place), place)));
         let mut best = price(&by);
         let mut at = 0;
@@ -335,10 +354,14 @@ impl<'a> Log<'a, '_> {
         let rows: Vec<String> = (0..own.len()).map(row).collect();
         let before: usize = own.iter().map(|line| self.costs[line]).sum();
         let after = rows.iter().map(|row| tokens::count(row) + 3).sum::<usize>() + tokens::count(&text) + 6;
-        let saved = before.checked_sub(after)?;
-        let is_good = own.len() >= LINES && !values.is_empty() && saved > TOKENS && saved * 100 > before * PERCENT;
-        is_good.then_some(Form { own, text, rows, count: values.len(), is_open, saved })
+        let is_good = !values.is_empty() && is_worth(own.len(), before, after);
+        is_good.then(|| Form { own, text, rows, count: values.len(), is_open, saved: before - after })
     }
+}
+
+/// Whether some lines get a form, from how many they are and what they cost.
+fn is_worth(lines: usize, before: usize, after: usize) -> bool {
+    lines >= LINES && after + EACH < before && after * 100 < before * (100 - PERCENT)
 }
 
 /// Lines with the same key, in the order of their first ones.

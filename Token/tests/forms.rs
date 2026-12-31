@@ -65,8 +65,7 @@ fn fill(form: &str, row: &str) -> String {
     let is_open = form.contains(&format!("${count}…"));
     let mut values = values(row);
     if is_open {
-        let rest = row.splitn(count, ' ').last().unwrap_or("").to_owned();
-        values.truncate(count - 1);
+        let rest = values.split_off(count - 1).join(" ");
         values.push(rest);
     }
     assert_eq!(values.len(), count, "{form:?} and {row:?}");
@@ -170,6 +169,13 @@ const OTHERS: [&str; 12] = [
     "$1 and $2",
 ];
 
+/// Where an error was raised, as records in JSON have it.
+fn trace(file: &str, line: usize) -> String {
+    format!(
+        "Error: no answer after 3000 ms\\n    at Pool.connect (/srv/node_modules/pg-pool/index.js:45:11)\\n    at async {file} (/srv/src/{file}.js:{line}:18)"
+    )
+}
+
 /// Lines as a program could have written them.
 fn log(numbers: &mut Numbers) -> Vec<String> {
     let kind = numbers.below(6);
@@ -196,11 +202,12 @@ fn log(numbers: &mut Numbers) -> Vec<String> {
             3 => format!("{}: [{day}{clock}] {name} {text}", step * 7),
             4 => format!("Mar 04 {clock} {name}[{}]: {text}", numbers.below(3)),
             _ => format!(
-                "{{\"time\":\"{day}{clock}\",\"level\":{},\"name\":\"{name}\",\"took\":{}.5,\"tags\":[\"a\",\"b {}\"],\"msg\":{}}}",
+                "{{\"time\":\"{day}{clock}\",\"level\":{},\"name\":\"{name}\",\"took\":{}.5,\"tags\":[\"a\",\"b {}\"],\"msg\":{}{}}}",
                 level.len() * 10,
                 numbers.below(99),
                 numbers.below(2),
-                if numbers.below(20) == 0 { "\"\"".to_owned() } else { format!("\"{}\"", text.replace('"', "\\\"").replace('\t', "\\t")) }
+                if numbers.below(20) == 0 { "\"\"".to_owned() } else { format!("\"{}\"", text.replace('"', "\\\"").replace('\t', "\\t")) },
+                if count.is_multiple_of(2) { format!(",\"stack\":\"{}\"", trace(name, numbers.below(3))) } else { String::new() }
             ),
         });
     }
@@ -249,6 +256,29 @@ fn lines_that_only_start_alike_keep_their_text() {
         ),
         "{short}"
     );
+    assert_eq!(rebuild(&short), lines);
+}
+
+#[test]
+fn a_long_text_that_comes_again_stands_in_the_forms() {
+    let line = |n: usize, stack: &str| format!("{{\"level\":50,\"time\":17726635{:05},\"reqId\":\"req-{n}x\",\"stack\":\"{stack}\"}}", n * 977);
+    let lines: Vec<String> = (0..24).map(|n| line(n, &if n % 3 == 1 { trace("orders", 22) } else { trace("checkout", 57) })).collect();
+    let short = write(&lines).expect("it gets shorter");
+    let start = "[24 lines, short: `1772663500000 req-0x` stands for line A below with $1=1772663500000, $2=req-0x; a row that begins with B stands for line B.]\n\
+                 A: {\"level\":50,\"time\":$1,\"reqId\":\"$2\",\"stack\":\"Error: no answer";
+    assert!(short.starts_with(start) && short.ends_with("\n1772663520517 req-21x\nB 1772663521494 req-22x\n1772663522471 req-23x"), "{short}");
+    assert_eq!(short.matches("at async").count(), 2, "{short}");
+    assert_eq!(rebuild(&short), lines);
+    // Where each is another one, it stands in its row. Of the example it is enough to see how it starts.
+    let text = |n: usize| format!("no answer from the store of customer {n} after {} attempts", n + 3);
+    let line = |n: usize| {
+        format!("{{\"level\":50,\"time\":17726635{:05},\"hostname\":\"web-server-12.example.org\",\"service\":\"checkout\",\"msg\":\"{}\"}}", n * 977, text(n))
+    };
+    let lines: Vec<String> = (0..24).map(line).collect();
+    let short = write(&lines).expect("it gets shorter");
+    let start = "[24 lines, short: `1772663500000 \"no answer from the store of customer 0 after 3 attempts\"` stands for line A below with \
+                 $1=1772663500000, $2=\"no answer from the store of customer 0 ….]\nA: {";
+    assert!(short.starts_with(start), "{short}");
     assert_eq!(rebuild(&short), lines);
 }
 
