@@ -483,7 +483,7 @@ test('a thread that is in use, or not archived on the disk, is not deleted', asy
 })
 
 test('a thread whose helper DSH still holds goes later, and one that comes back in the last moment stays', async (t) => {
-  const { dsh, cleanup } = setup(t, { ages: { 'a-1': 41, 'a-2': 40, 'a-open': null }, settings: { projectsAfter: 0 } })
+  const { dsh, cleanup } = setup(t, { ages: { 'a-1': 42, 'a-2': 41, 'a-3': 40, 'a-open': null }, settings: { projectsAfter: 0 } })
   dsh.thread('helper', work('a'), { origin: 'subagent', parentSessionId: 'a-1' })
   dsh.open.set('helper', {})
   const { waterfall } = dsh.ctx
@@ -492,7 +492,7 @@ test('a thread whose helper DSH still holds goes later, and one that comes back 
     return waterfall(name, params, next)
   }
   const last = await cleanup.use((await cleanup.preview()).ticket)
-  assert.deepEqual([last.threads, last.later, dsh.changes, dsh.archived], [[], 1, ['unarchive a-2'], ['a-1']])
+  assert.deepEqual([titles(last.threads), last.later, dsh.changes, dsh.archived], [['a-3'], 1, ['unarchive a-2', 'deleteThread a-3'], ['a-1']])
 })
 
 test('DSH has the last word on a thread, and the pages learn of one that is gone', async (t) => {

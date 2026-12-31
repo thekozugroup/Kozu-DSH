@@ -36,7 +36,7 @@ test('a second wish for a project that waits joins the first', async () => {
   core.answers.check = params => new Promise((resolve) => { open ??= () => { resolve(report('/a')) }; if (params.path !== '/a') resolve(report(params.path)) })
   const running = checks.check(['/a'], { quick: true })
   await settle()
-  const again = [checks.check(['/a'], { quick: true }), checks.check(['/a'], { ask: true })]
+  const again = [{ quick: true }, { ask: true }, { quick: true }].map(how => checks.check(['/a'], how))
   await settle()
   assert.equal(core.asked('check').length, 1, 'one look at a folder at a time')
   core.answers.check = params => report(params.path)
@@ -53,7 +53,7 @@ test('what a server said before is passed on, unless it has to be asked or did n
   assert.deepEqual(await sent(), [])
   assert.equal((await sent()).length, 1)
   assert.equal(await sent({ ask: true }), undefined)
-  core.answers.check = report('/a', { state: 'unknown', reasons: [{ kind: 'offline', count: 0, names: [] }], askedAt: Date.now(), checkedAt: Date.now() })
+  core.answers.check = report('/a', { state: 'unknown', reasons: [{ kind: 'changed', count: 1, names: ['a'] }, { kind: 'offline', count: 0, names: [] }], askedAt: Date.now(), checkedAt: Date.now() })
   await sent()
   t.mock.timers.tick(60_000)
   assert.equal((await sent()).length, 1, 'not again at once')
@@ -75,8 +75,8 @@ test('a server that did not answer is not asked for the next project, unless it 
   core.answers.check = ({ path }) => about(path, silent[path] ?? null)
   const quiet = async (paths) => { core.calls = []; await checks.check(paths); return Object.fromEntries(core.asked('check').map(({ path, quiet }) => [path, quiet])) }
   assert.deepEqual(await quiet(['/a', '/b', '/c', '/d', '/e']), { '/a': [], '/b': [], '/c': [], '/d': ['far.example', 'slow.example'], '/e': ['far.example', 'slow.example'] })
-  // One large project can be too much for a server that answers for all others.
-  core.answers.check = ({ path }) => path === '/b' ? about(path, 'github.com') : report(path)
+  // One large project can be too much for a server that answers for all others. Also one without a server of its own can have asked it.
+  core.answers.check = ({ path }) => path === '/b' ? about(path, 'github.com') : report(path, { server: null })
   assert.deepEqual(Object.values(await quiet(['/b', '/c', '/d', '/e'])), [[], [], [], []])
   assert.deepEqual(await quiet(['/a']), { '/a': [] }, 'and the next time it is asked again')
 })
@@ -153,14 +153,20 @@ test('reports last longer than DSH, but not longer than their project', async ()
   const { checks } = make()
   await checks.ready
   assert.deepEqual([checks.report('/old').state, checks.report('/half')], ['backedUp', undefined])
-  await checks.check(['/a'])
   checks.keep(new Set(['/a']))
   assert.equal(checks.report('/old'), undefined)
   await checks.close()
+  const next = make().checks
+  await next.check(['/a'])
+  await next.close()
   const { version, reports } = read(FILE)
   assert.deepEqual([version, reports.map(({ path }) => path)], [1, ['/a']])
-  await checks.check(['/b'])
-  assert.equal(checks.report('/b'), undefined, 'nothing starts any more')
+  await next.check(['/b'])
+  assert.equal(next.report('/b'), undefined, 'nothing starts any more')
+  const last = make().checks
+  last.found(report('/a', { state: 'empty' }))
+  await last.ready
+  assert.equal(last.report('/a').state, 'empty', 'what is new counts more than what is in the file')
 })
 
 test('reports of another Squeaky are made again', async () => {

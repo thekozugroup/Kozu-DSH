@@ -53,7 +53,10 @@ const modules = {
       }
       try { return await work() } finally { await rm(lock, { force: true }) }
     }`,
-  '@deepseek-ai/dsh-native-command': 'export const revealNativePath = async (path) => { squeakyTest.revealed.push(path) }',
+  '@deepseek-ai/dsh-native-command': `export const revealNativePath = async (path) => {
+    if (path.endsWith('hidden')) throw new Error('the file manager does not answer')
+    squeakyTest.revealed.push(path)
+  }`,
   '@deepseek-ai/schemastery': `const field = () => {
       const self = { default: (value) => { self.value = value; return self } }
       for (const name of ['volatile', 'min', 'max']) self[name] = () => self

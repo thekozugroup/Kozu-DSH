@@ -63,6 +63,32 @@ test('a crash fails what was waiting, and the engine comes back', async () => {
   assert.deepEqual([core.problem, said.length], [null, 1])
 })
 
+test('one that ended without a word is told apart from one that the system ended', async () => {
+  make()
+  await assert.rejects(core.request('quit'), { code: 'core_unavailable' })
+  assert.equal(core.problem, 'it ended with code 4')
+  await core.stop()
+  make()
+  process.kill(await core.request('pid'), 'SIGKILL')
+  await assert.rejects(core.request('slow'), { code: 'core_unavailable' })
+  assert.equal(core.problem, 'it ended with SIGKILL')
+})
+
+test('one that ran for a while starts again soon, and its end is told again', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
+  make()
+  const ends = []
+  for (const [ran, wait] of [[0, 1000], [30_000, 2000], [30_001, 1000], [0, 2000]]) {
+    t.mock.timers.tick(ran)
+    await assert.rejects(core.request('crash'), { code: 'core_unavailable' })
+    t.mock.timers.tick(wait - 1)
+    const early = core.problem
+    t.mock.timers.tick(1)
+    ends.push([early, core.problem, said.length])
+  }
+  assert.deepEqual(ends, [['it broke', null, 1], ['it broke', null, 1], ['it broke', null, 2], ['it broke', null, 2]])
+})
+
 test('a program that cannot start is a problem of Squeaky alone', async () => {
   make({ command: '/nowhere/dsh-squeaky' })
   await assert.rejects(core.request('echo'), { code: 'core_unavailable', message: /ENOENT/ })

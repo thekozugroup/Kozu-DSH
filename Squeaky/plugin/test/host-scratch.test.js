@@ -224,6 +224,17 @@ test('only new files of the file tools are noted', () => {
   assert.deepEqual([created('write', undefined), created('apply_patch', value({}))], [[], []])
 })
 
+test('every file is noted once, as it was in the end', async () => {
+  const { session, wrote, notes } = setup()
+  const thread = session('t1', { cwd: at('project') })
+  const noted = () => notes().t1.strays.map(({ path, bytes }) => [basename(path), bytes])
+  const [a, b] = [at('a.txt'), at('b.txt')]
+  for (const [path, text, all] of [[a, 'one', [['a.txt', 3]]], [b, 'two', [['a.txt', 3], ['b.txt', 3]]], [a, 'three', [['b.txt', 3], ['a.txt', 5]]]]) {
+    wrote(thread, write(path, text))
+    await until(() => { assert.deepEqual(noted(), all) })
+  }
+})
+
 test('a file reached through a link is noted where it is', async () => {
   const { session, start, wrote, notes } = setup()
   const thread = session('t1')

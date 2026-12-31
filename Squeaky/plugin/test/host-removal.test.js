@@ -153,10 +153,10 @@ test('a project with another folder keeps that one, and its threads there', asyn
   assert.deepEqual([existsSync(work('a')), folders(), dsh.archived, read(FILE())], [true, [work('a'), work('b')], [], []])
 })
 
-test('two at once: the second is told that the first is at it', async () => {
-  const { removal } = setup()
-  const [first, second] = await Promise.all([removal.remove([item('a')]), removal.remove([item('a')])])
-  assert.deepEqual([codes(first), codes(second)], [[], ['busy']])
+test('two at once: one of them is told that the other is at it', async () => {
+  const { engine, removal } = setup()
+  const both = await Promise.all([removal.remove([item('a')]), removal.remove([item('a')])])
+  assert.deepEqual([both.flatMap(codes), both.flatMap(titles), engine.asked('remove').length], [['busy'], ['a'], 1])
   await assert.rejects(removal.tidy('unknown', 'clear'), { code: 'missing' })
 })
 

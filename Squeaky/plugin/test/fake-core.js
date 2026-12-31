@@ -22,6 +22,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (method === 'odd') answer({ id, ok: 'maybe' })
   else if (method === 'garbage') { process.stdout.write('not json\n'); answer({ id, ok: true, value: 'after' }) }
   else if (method === 'crash') { process.stderr.write('it broke\n'); process.exit(3) }
+  else if (method === 'quit') process.exit(4)
 }).on('close', () => {
   note('end')
   if (process.env.LANG === 'stubborn') setInterval(() => {}, 1000)

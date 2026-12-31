@@ -23,11 +23,13 @@ test('a project and the folder of a thread have a short name that stays the same
 
 test('threads belong to the innermost folder they work in', async () => {
   const { folders } = setup((dsh) => {
+    dsh.project('book', '/work/site/docs/book')
     dsh.project('site', '/work/site')
     dsh.project('docs', '/work/site/docs')
     dsh.thread('t1', '/work/site', { usedAt: 5000 })
     dsh.thread('t2', '/work/site/docs')
     dsh.thread('t3', '/work/site/src', { usedAt: 9000 })
+    dsh.thread('t4', '/work/site/docs/book/one')
     dsh.thread('moved', '/work/site', { projections: { values: { title: 'Moved', workingDirectory: '/work/site/docs/new' } } })
     dsh.thread('blank', '/work/site', { blank: true })
     dsh.thread('helper', '/work/site', { origin: 'subagent', parentSessionId: 't1' })
@@ -35,9 +37,10 @@ test('threads belong to the innermost folder they work in', async () => {
     dsh.thread('other', '/elsewhere')
     dsh.thread('nowhere', undefined, { projections: undefined })
   })
-  const { '/work/site': site, '/work/site/docs': docs } = await folders()
+  const { '/work/site': site, '/work/site/docs': docs, '/work/site/docs/book': book } = await folders()
   assert.deepEqual([site.threads.map(({ id }) => id), site.usedAt], [['t1', 't3'], 9000])
   assert.deepEqual(docs.threads.map(({ id, title }) => [id, title]), [['t2', 't2'], ['moved', 'Moved']])
+  assert.deepEqual(book.threads.map(({ id }) => id), ['t4'])
 })
 
 test('a project is archived when all of its threads are, wherever they work', async () => {
@@ -49,6 +52,9 @@ test('a project is archived when all of its threads are, wherever they work', as
     dsh.thread('d', '/work/outside', { archived: true })
     dsh.thread('e', '/tmp/tree')
     dsh.workspaceRegistry.get('p-outside').sessionIds.push('e')
+    // DSH shows neither of these.
+    dsh.thread('blank', '/work/done', { blank: true })
+    dsh.thread('helper', '/work/done', { origin: 'subagent', parentSessionId: 'a' })
   })
   const known = await folders()
   assert.equal(typeof known['/work/done'].archivedAt, 'number')
@@ -71,10 +77,11 @@ test('a project on another computer is only counted', async () => {
   const { projects } = setup((dsh) => {
     mkdirSync(placeholder, { recursive: true })
     dsh.project('far', placeholder)
+    dsh.project('half', '/work/half', placeholder)
     dsh.project('near', '/work/near')
   })
   const { folders, elsewhere } = await projects.known()
-  assert.deepEqual([folders.map(({ title }) => title), elsewhere], [['near'], 1])
+  assert.deepEqual([folders.map(({ title }) => title), elsewhere], [['near'], 2])
 })
 
 const FILE = () => at('data', 'squeaky', 'archived.json')
@@ -96,6 +103,9 @@ test('the date of archiving is kept, and starts anew when a thread was back in b
   assert.deepEqual(await written(folders), { unseen: 100 * DAY })
   await dsh.workspaceRegistry.archiveSession('old')
   assert.deepEqual(await written(folders), { old: 101 * DAY, unseen: 100 * DAY })
+  t.mock.timers.tick(DAY)
+  dsh.thread('new', '/work/a', { usedAt: 102 * DAY })
+  assert.deepEqual(await written(folders), { old: 101 * DAY, unseen: 100 * DAY }, 'what happens in others does not matter')
 })
 
 test('a date is written down soon, also when nobody looks', async (t) => {
