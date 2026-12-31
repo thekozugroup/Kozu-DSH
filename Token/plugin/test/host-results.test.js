@@ -12,7 +12,7 @@ const ERROR = '2026-03-04T10:11:40.100Z ERROR [db] connection lost: timeout afte
 const LOG = `${serverLog(700, { 500: ERROR })}\n[exit code: 1]`
 /** Above the limit of DSH, which leaves out the middle with the error. */
 const LONG = `${serverLog(3000, { 1500: ERROR })}\n[exit code: 1]`
-const fileIn = shown => /\[(?:output truncated; full|left out: .+\. Complete original) output: (.+?)\]/.exec(shown)?.[1]
+const fileIn = shown => /\[(?:output truncated; full|left out: .+\. Complete original) output: (.+?)(?: \(with .+)?\]/.exec(shown)?.[1]
 const replaced = dsh => dsh.events().filter(({ type }) => type === 'compaction/prune').length
 /** A session in which the model calls one tool. */
 const once = async (name, output, { args = { command: 'npm start' }, ...options } = {}) => {
@@ -167,7 +167,8 @@ describe('the complete output', { skip: missing }, () => {
       ['one\n[exit code: 1]', `one\n${note}\n[exit code: 1]`],
       ['one\n[timed out after 5000ms]\n[exit code: 1]', `one\n${note}\n[timed out after 5000ms]\n[exit code: 1]`],
       ['[exit code: 1]\ntwo', `[exit code: 1]\ntwo\n${note}`],
-    ]) assert.equal(withNote(shown, '3 of 9 rows', '/a.txt'), noted)
+    ]) assert.equal(withNote({ text: shown, missing: '3 of 9 rows', printed: '' }, '/a.txt'), noted)
+    assert.equal(withNote({ text: 'one', missing: '3 of 9 rows', printed: 'with lines such as `a - b`' }, '/a.txt'), `one\n${note.replace(']', ' (with lines such as `a - b`)]')}`)
   })
 
   const stream = (name, content) => { const file = join(folder, `dsh-subprocess-${name}`); writeFileSync(file, content); return file }

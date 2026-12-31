@@ -194,15 +194,34 @@ fn one<'a>(lines: &'a [Line<'a>]) -> Option<Message<'a>> {
     let lines = &lines[..count];
     let number = place.split(':').nth(1)?;
     let source = |line: &'a str| line.trim_start().strip_prefix(number)?.trim_start().strip_prefix('|');
-    let code = lines.iter().find_map(|line| source(line.text)).unwrap_or("").trim();
-    let hint = lines
-        .iter()
-        .find_map(|line| line.text.trim_start().strip_prefix('|')?.trim_start_matches([' ', '|', '_', '/']).strip_prefix(['^', '-']))
-        .unwrap_or("")
-        .trim_start_matches(['^', '-'])
-        .trim();
+    let mut code = lines.iter().find_map(|line| source(line.text)).unwrap_or("").trim();
+    // Code of more than one line has a frame at its left.
+    if marks(lines).any(|row| row.trim_start_matches([' ', '|']).starts_with('_')) {
+        code = code.trim_start_matches(['/', '|']).trim_start();
+    }
+    let hint = hint(lines);
     let other = lines[2..].iter().find_map(|line| line.text.trim_start().strip_prefix("--> "));
     Some(Message { title, place, code, hint, other, lines })
+}
+
+/// What stands behind the `|` in lines without a line of code.
+fn marks<'a>(lines: &[Line<'a>]) -> impl Iterator<Item = &'a str> {
+    lines.iter().filter_map(|line| line.text.trim_start().strip_prefix('|'))
+}
+
+/// What the message says at its own place, which has the marks `^`. If there are other marks to the right of them, it
+/// hangs below.
+fn hint<'a>(lines: &[Line<'a>]) -> &'a str {
+    let mut rows = marks(lines);
+    let Some((row, column)) = rows.find_map(|row| Some((row, row.find('^')?))) else {
+        return "";
+    };
+    let after = row[column..].trim_start_matches(['^', ' ']);
+    if !after.starts_with('-') {
+        return after.trim_end();
+    }
+    let mut below = rows.map_while(|row| row.get(column..)).skip_while(|text| text.starts_with('|'));
+    below.next().filter(|text| !text.starts_with(' ')).unwrap_or("").trim_end()
 }
 
 /// With at most so many places that show their line of code.
@@ -233,9 +252,18 @@ fn spell(kinds: &[Vec<&Message>], items: usize) -> Spelling {
         // With many kinds of messages, the later ones only by their title.
         let mut block =
             if index < items / 4 + 1 { vec![full(first)] } else { vec![first.title.to_owned(), format!("  {} {} ({})", first.place, first.code, first.hint)] };
-        let odd = others.iter().take(each).any(|other| other.hint != first.hint);
-        block.push(format!("the same {}{}:", counted(others.len(), "more time"), if odd { ", in brackets where the note is another one" } else { "" }));
+        let own = others.iter().take(each).filter(|other| other.hint != first.hint).count();
+        let note = match (own, first.hint) {
+            (0, _) => String::new(),
+            (own, _) if own == others.len().min(each) => ", each with its own note in brackets".to_owned(),
+            (_, "") => ", with a note in brackets where there is one".to_owned(),
+            (_, hint) => format!(", also with \"{hint}\" unless another note stands in brackets"),
+        };
+        block.push(format!("the same {}{note}:", counted(others.len(), "more time")));
         block.extend(others.iter().take(each).map(|other| brief(other)));
+        if others.iter().skip(each).any(|other| other.hint != first.hint) {
+            block.push("and here, some with another note:".to_owned());
+        }
         // The rest only by place, with each file named once.
         let mut files: Vec<(&str, Vec<&str>)> = Vec::new();
         for other in others.iter().skip(each) {
@@ -254,7 +282,7 @@ fn spell(kinds: &[Vec<&Message>], items: usize) -> Spelling {
         }
         blocks.push(block.join("\n"));
     }
-    Spelling { text: blocks.join("\n\n"), left_out: vec![format!("the full text of {hidden} repeated compiler messages")] }
+    Spelling { text: blocks.join("\n\n"), left_out: vec![format!("the full text of {hidden} repeated compiler messages")], ..Spelling::default() }
 }
 
 #[cfg(test)]
@@ -274,10 +302,36 @@ mod tests {
         assert_eq!(
             try_pass(&text, Room::ALL, gather).0,
             format!(
-                "{}the same 2 more times, in brackets where the note is another one:\n  src/fnv.rs:10:31 const A: u64 = 22; (help: consider: `0x_22`)\n  src/fnv.rs:12:31 const A: u64 = 33; (help: consider: `0x_33`)\n\n{other}\ndone",
+                "{}the same 2 more times, each with its own note in brackets:\n  src/fnv.rs:10:31 const A: u64 = 22; (help: consider: `0x_22`)\n  src/fnv.rs:12:31 const A: u64 = 33; (help: consider: `0x_33`)\n\n{other}\ndone",
                 one(9, "11")
             )
         );
+    }
+
+    #[test]
+    fn a_repeated_message_keeps_what_it_says_at_its_place() {
+        let one = |line: usize, marked: &str| format!("error[E0308]: mismatched types\n --> src/a.rs:{line}:9\n  |\n{marked}\n");
+        let text = [
+            one(3, "3 |         a == b\n  |         ^^^^^^ expected `usize`, found `bool`"),
+            one(4, "4 |         c == d\n  |         ^^^^^^ expected `usize`, found `bool`"),
+            // Another mark at the left, whose text hangs below.
+            one(5, "5 |         x && is(y)\n  |         -    ^^^^^ expected `bool`, found `usize`\n  |         |\n  |         expected because this is `bool`"),
+            // Another mark at the right.
+            one(6, "6 |         f(1, z)\n  |         ^    - unexpected argument\n  |         |\n  |         expected `u8`"),
+            // Code of two lines.
+            one(7, "7 | /         p\n8 | |             && q\n  | |________________^ expected `usize`, found `bool`"),
+            one(9, "9 |         r\n  |         ^"),
+        ];
+        let short = try_pass(&text.join("\n"), Room::ALL, gather).0;
+        let expected = "the same 5 more times, also with \"expected `usize`, found `bool`\" unless another note stands in brackets:\n  \
+                        src/a.rs:4:9 c == d\n  src/a.rs:5:9 x && is(y) (expected `bool`, found `usize`)\n  src/a.rs:6:9 f(1, z) (expected `u8`)\n  \
+                        src/a.rs:7:9 p\n  src/a.rs:9:9 r (no note)\n";
+        assert_eq!(short, format!("{}{expected}", text[0]));
+        // Where only places are listed, nobody may take them for the same.
+        let many: Vec<String> =
+            (10..99).map(|line| one(line, &format!("{line} |         a{line}\n   |         ^^^ expected `u{}`", line / 50 * 8 + 8))).collect();
+        let short = try_pass(&many.join("\n"), Room::new(300, 4000), gather).0;
+        assert!(short.contains("\nthe same 88 more times:\n") && short.contains("\nand here, some with another note:\n  src/a.rs:"), "{short}");
     }
 
     #[test]

@@ -19,7 +19,8 @@ pub fn shorten(page: &mut Page) {
         let Some((table, count)) = found else { return Step::Skip(1) };
         let whole = table.spell(usize::MAX);
         let limit = room.of(tokens::count(&whole.text));
-        Step::Spell(count, if limit == usize::MAX { whole } else { table.spell(limit) })
+        let short = if limit == usize::MAX { whole } else { table.spell(limit) };
+        Step::Spell(count, short.printed_as(lines[count - 1].text))
     });
 }
 

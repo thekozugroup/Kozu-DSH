@@ -130,7 +130,7 @@ export function shortenResults(ctx, { engine, isOn, read }) {
       owner: { sessionId: agent.session.header.id }, source: { kind: 'tool', toolName: name, callId, label: 'complete' },
       suggestedName: `${name}.txt`, content: text.full,
     })).locator
-    const content = withNote(short.text, short.missing, path)
+    const content = withNote(short, path)
     const tokens = await engine.count(content)
     return tokens === undefined || short.before - tokens < GAIN ? undefined : { full: found.full, text: content, tokens, before: short.before }
   }

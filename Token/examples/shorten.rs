@@ -14,7 +14,7 @@ fn main() -> std::io::Result<()> {
         None => print!("{output}"),
         Some(short) => {
             print!("{}", short.text);
-            eprintln!("{} -> {} tokens; left out: {}", short.before, short.after, short.left_out.join("; "));
+            eprintln!("{} -> {} tokens; left out: {}; {}", short.before, short.after, short.left_out.join("; "), short.printed);
         }
     }
     Ok(())

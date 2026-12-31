@@ -111,6 +111,7 @@ pub fn count_steps(page: &mut Page) {
             Spelling {
                 text: format!("[{}: {}; the last one:]\n{}", page::lines(lines[0].number, last.number), counts.join(", "), last.text),
                 left_out: vec!["steps of installing or compiling".to_owned()],
+                ..Spelling::default()
             },
         )
     });
@@ -253,7 +254,7 @@ pub fn cut_lines(page: &mut Page) {
         if shown.len() == line.text.len() {
             return Step::Skip(1);
         }
-        Step::Spell(1, Spelling { text: shown, left_out: vec!["the middle of long lines of data or code".to_owned()] })
+        Step::Spell(1, Spelling { text: shown, left_out: vec!["the middle of long lines of data or code".to_owned()], ..Spelling::default() })
     });
 }
 
@@ -414,7 +415,7 @@ pub fn refer_back(page: &mut Page) {
             (0, count) => format!("[the first {count} lines of block {name} again]"),
             (from, count) => format!("[lines {}-{} of block {name} again]", from + 1, from + count),
         };
-        Step::Spell(*count, Spelling { text, left_out: Vec::new() })
+        Step::Spell(*count, Spelling { text, ..Spelling::default() })
     });
     let notes = blocks.iter().zip(&names).map(|(block, name)| (block.number, format!("[block {name}, the next {} lines:]", block.count)));
     page.note_above(&notes.collect());

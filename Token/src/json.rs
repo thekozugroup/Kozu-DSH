@@ -42,8 +42,25 @@ pub fn shorten(page: &mut Page) {
         };
         let whole = spell(&value, usize::MAX, kind);
         let limit = room.of(tokens::count(&whole.text));
-        Step::Spell(count, if limit == usize::MAX { whole } else { spell(&value, limit, kind) })
+        let short = if limit == usize::MAX { whole } else { spell(&value, limit, kind) };
+        // A document has one line, or one for each value.
+        let own = &lines[..count];
+        Step::Spell(
+            count,
+            if count == 1 {
+                in_one_line(short, own[0].text)
+            } else {
+                short.printed_as(own.iter().find(|line| line.text.contains("\":")).unwrap_or(&own[0]).text)
+            },
+        )
     });
+}
+
+fn in_one_line(mut spelling: Spelling, line: &str) -> Spelling {
+    if !spelling.left_out.is_empty() {
+        spelling.printed = format!("with the JSON in one line of {} characters", line.chars().count());
+    }
+    spelling
 }
 
 /// The document the lines start with, and how many lines it takes. Lines that
@@ -201,7 +218,7 @@ fn spell(value: &Value, room: usize, kind: Kind) -> Spelling {
         // Names, signs and notes take room as well. Then aim lower.
         let cost = tokens::count(&writer.out);
         if cost <= room || aim < room / 16 || aim < 32 {
-            return Spelling { text: writer.out, left_out: writer.left_out };
+            return Spelling { text: writer.out, left_out: writer.left_out, ..Spelling::default() };
         }
         aim = (aim * room / cost).min(aim * 9 / 10);
     }

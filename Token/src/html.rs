@@ -43,7 +43,7 @@ pub fn shorten(page: &mut Page) {
         let text = &source[lines[0].start..last.start + last.text.len()];
         let end = text.rfind("</html>").map_or(text.len(), |at| at + "</html>".len());
         let count = lines.partition_point(|line| line.start < lines[0].start + end);
-        let mut spelling = Spelling { text: format!("[web page without scripts, styles, metadata and looks]\n{}", read(&text[..end])), left_out: Vec::new() };
+        let mut spelling = Spelling { text: format!("[web page without scripts, styles, metadata and looks]\n{}", read(&text[..end])), ..Spelling::default() };
         spelling.leave_out("scripts, styles, metadata and looks of the page");
         Step::Spell(count, spelling)
     });

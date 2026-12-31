@@ -1,9 +1,11 @@
 //! Test reports: tests that passed are counted instead of listed. Everything
 //! else stays: failures with their reasons, totals, and what tests print.
 
-use crate::page::{Line, Page, Spelling, Step};
+use crate::page::{Line, Page, Spelling, Step, clip};
 
 const MIN: usize = 5;
+/// Characters of the name of a test.
+const LENGTH: usize = 160;
 
 enum Kind {
     Passed,
@@ -62,6 +64,39 @@ fn kind(line: &str, report: bool) -> Kind {
     } else {
         Kind::Other
     }
+}
+
+/// How long a test took, in seconds, where its line ends with that: `(12 ms)`, `[0.5s]` or `0.01 sec`. Then its name, and
+/// the time as written.
+fn timed(line: &str) -> Option<(f64, &str, &str)> {
+    let text = line.trim().trim_end_matches('.');
+    let inner = text.trim_end_matches([')', ']']);
+    let number = inner.trim_end_matches(|letter: char| letter.is_ascii_alphabetic() || letter == ' ');
+    let factor = match inner[number.len()..].trim() {
+        "ms" => 0.001,
+        "s" | "sec" | "seconds" => 1.0,
+        "m" | "min" => 60.0,
+        _ => return None,
+    };
+    let before = number.trim_end_matches(|letter: char| letter.is_ascii_digit() || letter == '.');
+    let seconds: f64 = number[before.len()..].parse().ok()?;
+    let name = before.trim_end_matches(['(', '[', ' ']).trim_end_matches("# time=").trim_end_matches("Passed").trim_end_matches([' ', '.']);
+    let signs = ["✓ ", "✔ ", "√ ", "✅ ", "--- PASS: ", "PASS ", "[       OK ] ", "Test Case ", "Passed "];
+    let name = signs.iter().find_map(|sign| name.strip_prefix(sign)).unwrap_or(name).trim_end_matches(" passed").trim();
+    // A name can end with a time as well. Only a bracket or the word of the runner says that it is one.
+    let sure = inner.len() < text.len() || line.contains(" Passed ");
+    (sure && !name.is_empty()).then_some((seconds * factor, name, &inner[before.len()..]))
+}
+
+/// The slowest tests that passed, where the runner says how long they took: up to three that stand out.
+fn slowest(lines: &[Line], report: bool) -> String {
+    let mut times: Vec<(f64, &str, &str)> =
+        lines.iter().filter(|line| matches!(kind(line.text, report), Kind::Passed)).filter_map(|line| timed(line.text)).collect();
+    times.sort_by(|one, other| other.0.total_cmp(&one.0));
+    let least = times.first().map_or(0.0, |(most, ..)| (most / 2.0).max(0.1));
+    let named: Vec<String> =
+        times.iter().take(3).take_while(|(seconds, ..)| *seconds >= least).map(|(_, name, time)| format!("{} ({time})", clip(name, LENGTH))).collect();
+    if named.is_empty() { String::new() } else { format!("[slowest of the passed: {}]", named.join(", ")) }
 }
 
 /// Whether a line sums up a test run.
@@ -131,7 +166,8 @@ fn spell(lines: &[Line], after: &[Line], report: bool, passed: usize) -> Spellin
     if hidden > 0 {
         out.push(format!("[{hidden} passed]"));
     }
-    Spelling { text: out.join("\n"), left_out: vec![format!("the names of {passed} passed tests")] }
+    out.extend(Some(slowest(lines, report)).filter(|slowest| !slowest.is_empty()));
+    Spelling { text: out.join("\n"), left_out: vec![format!("the names of {passed} passed tests")], ..Spelling::default() }
 }
 
 #[cfg(test)]
@@ -150,6 +186,26 @@ mod tests {
             count_text(text),
             "[2 passed]\n  Parser\n    numbers\n      1) reads exponents\n[4 passed]\n\n\n  6 passing (12ms)\n  1 failing\n\n  1) Parser\n       numbers\n         reads exponents:\n     Error: expected 100"
         );
+    }
+
+    #[test]
+    fn the_slowest_tests_are_named() {
+        let mut text: Vec<String> = (0..9).map(|n| format!("--- PASS: TestPart{n} (0.0{n}s)")).collect();
+        text.insert(4, "--- PASS: TestAll/large_file (1.08s)".to_owned());
+        text.push("PASS".to_owned());
+        assert_eq!(count_text(&text.join("\n")), "[10 passed]\n[slowest of the passed: TestAll/large_file (1.08s)]\nPASS");
+        // Mocha gives a time only where it is long. A name can end with one as well.
+        let names = ["waits 5 s", "waits (146ms)", "reads", "writes (104ms)", "stops (80ms)", "ends in 300 ms"];
+        let text: Vec<String> = names.iter().map(|name| format!("    ✔ {name}")).chain(["\n  6 passing (1s)".to_owned()]).collect();
+        assert_eq!(count_text(&text.join("\n")), "[6 passed]\n[slowest of the passed: waits (146ms), writes (104ms)]\n\n  6 passing (1s)");
+        for (line, name, time) in [
+            ("[       OK ] Cart.Total (12 ms)", "Cart.Total", "12 ms"),
+            ("  Passed Shop.Tests.Cart.Total [1 s]", "Shop.Tests.Cart.Total", "1 s"),
+            ("Test Case '-[ShopTests.Cart total]' passed (0.512 seconds).", "'-[ShopTests.Cart total]'", "0.512 seconds"),
+            ("  3/12 Test  #3: total ............   Passed    0.51 sec", "3/12 Test  #3: total", "0.51 sec"),
+        ] {
+            assert_eq!(timed(line).map(|(_, name, time)| (name, time)), Some((name, time)));
+        }
     }
 
     #[test]

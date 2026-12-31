@@ -41,8 +41,9 @@ struct Failure {
     reason: String,
     /// The line of the test: a file, then a number.
     test: (String, String),
-    /// Where the error came up, if that is somewhere else.
+    /// Where the error came up, if that is somewhere else, and the code there.
     raised: String,
+    code: String,
     /// Where its report starts in the whole output.
     line: usize,
 }
@@ -269,7 +270,8 @@ fn list(reports: &[Report], full: &[bool]) -> Spelling {
     let mut out = vec![format!("[{what} by reason; in brackets the line of the test, then L and the line of the full output where its report starts]")];
     for ((reason, raised), failures) in &reasons {
         let shown = reports.iter().zip(full).any(|(report, full)| *full && report.reason() == Some((reason, raised)));
-        let raised = if raised.is_empty() { String::new() } else { format!(" (raised at {raised})") };
+        let code = Some(failures[0].code.as_str()).filter(|code| !code.is_empty()).map_or(String::new(), |code| format!(" by `{code}`"));
+        let raised = if raised.is_empty() { String::new() } else { format!(" (raised at {raised}{code})") };
         out.push(format!("{}: {reason}{raised}", counted(failures.len(), if shown { "more time" } else { "time" })));
         // Each file with its tests.
         let mut files: Vec<(&str, Vec<String>)> = Vec::new();
@@ -394,6 +396,7 @@ impl Failure {
             reason: clip(&reason, LENGTH),
             test: (file.to_owned(), line.to_owned()),
             raised: elsewhere.map_or(String::new(), |(file, line)| format!("{file}:{line}")),
+            code: raising(head, &lines).map_or(String::new(), |code| clip(code, LENGTH / 2)),
             line: report[0].number,
         })
     }
@@ -428,6 +431,27 @@ fn reason(head: Head, lines: &[&str]) -> Option<String> {
         _ => message(lines).iter().map(|line| words(line)).collect(),
     };
     Some(found.join("; "))
+}
+
+/// The code that raised the last error of a Python test.
+fn raising<'a>(head: Head, lines: &[&'a str]) -> Option<&'a str> {
+    let marks = |line: &str| line.bytes().all(|byte| matches!(byte, b' ' | b'^' | b'~'));
+    match head {
+        Head::Pytest => {
+            let last = lines.iter().rposition(|line| line.starts_with("E  "))?;
+            let error = lines[..last].iter().rposition(|line| !line.starts_with("E  "))?;
+            // Below `>`, a statement can go on. In short traces there is no `>`.
+            let place = lines[..=error].iter().rposition(|line| line.starts_with(|first: char| !matches!(first, ' ' | '>'))).unwrap_or(0);
+            let marked = lines[place..=error].iter().rfind(|line| line.starts_with('>'));
+            let code = marked.or_else(|| lines[place..=error].iter().skip(1).rfind(|line| line.starts_with("    ") && !marks(line)))?;
+            Some(code.trim_start_matches('>').trim())
+        }
+        Head::Unittest => {
+            let place = lines.iter().rposition(|line| line.trim_start().starts_with("File \""))?;
+            lines.get(place + 1).filter(|line| line.starts_with("    ") && !marks(line)).map(|line| line.trim())
+        }
+        _ => None,
+    }
 }
 
 /// The error at the start of a report of JavaScript or Ruby.
@@ -535,8 +559,18 @@ mod tests {
             },
             "===== 20 failed in 1.2s =====",
         );
-        assert!(list.contains(" times: KeyError: 'x' (raised at src/a.py:7)\n  tests/test_a.py: TestA.test_"), "{list}");
+        assert!(list.contains(" times: KeyError: 'x' (raised at src/a.py:7 by `raise KeyError('x')`)\n  tests/test_a.py: TestA.test_"), "{list}");
         assert!(list.ends_with("; TestA.test_19 (19, L#); TestA.test_20 (20, L#)\n===== 20 failed in 1.2s ====="), "{list}");
+        // Short traces have the code below its place, and marks below the code.
+        let list = short(
+            |n| {
+                format!(
+                    "______ test_{n} ______\ntests/test_a.py:{n}: in test_{n}\n    assert load(\n    ^^^^^\nsrc/a.py:7: in load\n    return self.items[name]\n           ~~~~~~~~~~^^^^^^\nE   KeyError: 'x'\n{code}"
+                )
+            },
+            "===== 20 failed in 1.2s =====",
+        );
+        assert!(list.contains(" times: KeyError: 'x' (raised at src/a.py:7 by `return self.items[name]`)\n  tests/test_a.py: test_"), "{list}");
         let list = short(
             |n| {
                 format!(
@@ -545,7 +579,12 @@ mod tests {
             },
             "Ran 20 tests in 0.1s",
         );
-        assert!(list.contains(" times: KeyError: 'name' (raised at /srv/shop/cart.py:6)\n  /srv/tests/test_b.py: tests.test_b.TestB.test_"), "{list}");
+        assert!(
+            list.contains(
+                " times: KeyError: 'name' (raised at /srv/shop/cart.py:6 by `return item[\"name\"]`)\n  /srv/tests/test_b.py: tests.test_b.TestB.test_"
+            ),
+            "{list}"
+        );
     }
 
     #[test]

@@ -7,6 +7,9 @@ use std::ops::Range;
 
 use crate::tokens;
 
+/// Characters of a line that shows how the whole output looks.
+const SAMPLE: usize = 120;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Line<'a> {
     pub text: &'a str,
@@ -50,16 +53,26 @@ pub struct Spelling {
     pub text: String,
     /// What is missing from it, in words the model reads.
     pub left_out: Vec<String>,
+    /// How the lines looked, where they look different here. Whoever searches the whole output for something has to know.
+    pub printed: String,
 }
 
 impl Spelling {
     /// One that holds everything.
     pub fn whole(lines: &[String]) -> Self {
-        Self { text: lines.join("\n"), left_out: Vec::new() }
+        Self { text: lines.join("\n"), ..Self::default() }
     }
 
     pub fn leave_out(&mut self, what: impl Into<String>) {
         add_missing(&mut self.left_out, what.into());
+    }
+
+    /// Remembers one of the lines it stands for, if something is missing from it.
+    pub fn printed_as(mut self, line: &str) -> Self {
+        if !self.left_out.is_empty() {
+            self.printed = format!("with lines such as `{}`", clip(line.trim(), SAMPLE));
+        }
+        self
     }
 
     fn tokens(&self) -> usize {
@@ -151,6 +164,8 @@ pub struct Page<'a> {
     /// Whether it comes from a server on this machine, such as the project's own.
     pub local: bool,
     pub left_out: Vec<String>,
+    /// How the lines looked, of the first block that looks different and is not complete.
+    pub printed: String,
 }
 
 impl<'a> Page<'a> {
@@ -162,7 +177,19 @@ impl<'a> Page<'a> {
             line
         });
         let parts = vec![Part::Open(lines.collect())];
-        Self { source: text, parts, room, trouble: room, wrong: 0, ordered: false, complete: false, long: false, local: false, left_out: Vec::new() }
+        Self {
+            source: text,
+            parts,
+            room,
+            trouble: room,
+            wrong: 0,
+            ordered: false,
+            complete: false,
+            long: false,
+            local: false,
+            left_out: Vec::new(),
+            printed: String::new(),
+        }
     }
 
     /// Runs `step` over all lines that have no final spelling yet. It sees the
@@ -205,6 +232,9 @@ impl<'a> Page<'a> {
                     if let Some(spelling) = spelling {
                         self.parts.push(Part::Done(spelling.text));
                         spelling.left_out.into_iter().for_each(|what| self.leave_out(what));
+                        if self.printed.is_empty() {
+                            self.printed = spelling.printed;
+                        }
                     }
                     from = end;
                 }

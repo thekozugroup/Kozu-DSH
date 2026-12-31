@@ -36,6 +36,8 @@ pub struct Short {
     pub text: String,
     /// What is missing from it. Empty: it says everything the output says.
     pub left_out: Vec<String>,
+    /// How the lines of the output look, where those of the text look different and something is missing.
+    pub printed: String,
     /// Estimated tokens before and after.
     pub before: usize,
     pub after: usize,
@@ -64,7 +66,7 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
     if source == Source::Numbered {
         let text = file::renumber(output)?;
         let after = tokens::count(&text);
-        return (after < before).then_some(Short { text, left_out: Vec::new(), before, after });
+        return (after < before).then_some(Short { text, left_out: Vec::new(), printed: String::new(), before, after });
     }
     let plain = clean::clean(output);
     let ordered = command::is_sorted(command);
@@ -108,7 +110,7 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
         }
     }
     let after = tokens::count(&text);
-    (after < before).then_some(Short { text, left_out: page.left_out, before, after })
+    (after < before).then_some(Short { text, left_out: page.left_out, printed: page.printed, before, after })
 }
 
 /// What a program announces in the first line of a block comes first, what is

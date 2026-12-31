@@ -68,11 +68,11 @@ export function comesFrom(shown, full) {
 /** The lines in which DSH says how a command ended. They stay last, because its terminal card looks for them there. */
 const ENDING = /(?:(?:^|\n)\[(?:exit code: |killed by signal: |timed out after |stopped: |sandbox: |still running after |status: |Command finished with exit code )[^\n]*\])+$/
 
-/** Says below a text what is missing from it, and where all of it is. @param {string} text @param {string} missing @param {string} path */
-export function withNote(text, missing, path) {
+/** Says below a text what is missing from it, and where all of it is. @param {{ text: string, missing: string, printed: string }} short @param {string} path */
+export function withNote({ text, missing, printed }, path) {
   const end = ENDING.exec(text)?.index ?? text.length
   const body = text.slice(0, end)
-  return `${body}${body === '' || body.endsWith('\n') ? '' : '\n'}[left out: ${missing}. Complete original output: ${path}]${text.slice(end)}`
+  return `${body}${body === '' || body.endsWith('\n') ? '' : '\n'}[left out: ${missing}. Complete original output: ${path}${printed === '' ? '' : ` (${printed})`}]${text.slice(end)}`
 }
 
 /** A stream of a shell: DSH shows the end of a long one and keeps all of it in a file. @typedef {{ text: string, truncated: boolean, spillPath?: string }} Stream */

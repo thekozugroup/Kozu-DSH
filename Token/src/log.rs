@@ -1,6 +1,6 @@
 //! Logs: what went wrong stays word for word, routine lines are counted.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::noise::is_prose;
 use crate::page::{Line, Page, Spelling, Step, clip, counted, not_shown};
@@ -306,7 +306,13 @@ impl<'a, 'b> Log<'a, 'b> {
             ranks.flat_map(|rank| groups.iter().filter(|group| group.telling).filter_map(move |group| ranked(group, rank))).collect()
         };
         let mut order = trouble(0..4);
+        // What happened right after something rare went wrong, and then right before it.
+        let rare = groups.iter().filter(|group| group.telling && group.entries.len() < ROUTINE).flat_map(|group| &group.entries);
+        let rare: HashSet<usize> = rare.copied().filter(|entry| order.contains(entry)).collect();
+        let near: Vec<usize> =
+            [1, usize::MAX].iter().flat_map(|step| order.iter().filter(|entry| rare.contains(entry)).map(|entry| entry.wrapping_add(*step))).collect();
         order.extend(groups.iter().filter(|group| !group.telling).map(|group| group.entries[0]));
+        order.extend(near);
         order.extend(groups.iter().flat_map(|group| group.values.iter().filter_map(Values::ends).flatten().map(|place| group.entries[place])));
         order.extend(groups.iter().filter(|group| !group.telling && group.entries.len() < ROUTINE).flat_map(|group| &group.entries));
         order.extend(trouble(4..telling.into_iter().max().unwrap_or(0)));
@@ -428,11 +434,11 @@ mod tests {
         assert_eq!(
             short,
             format!(
-                "2026-01-01T00:00:00Z INFO handled GET /items/0 status=200 ms=10\n[lines 2-6 not shown]\n2026-01-01T00:00:06Z INFO handled GET /items/6 status=200 ms=16\n[lines 8-17 not shown]\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n[lines 21-32 not shown]\n2026-01-01T00:00:30Z INFO handled GET /items/30 status=503 ms=12\n[lines 34-52 not shown]\n{}\n[the lines not shown are all of these kinds; * is what changes, L the line of a value:]\n58 times INFO handled GET /items/* status=200 ms=*; ms 10 (L1) to 16 (L7); 2026-01-01T00:00:00Z to 2026-01-01T00:00:59Z",
+                "2026-01-01T00:00:00Z INFO handled GET /items/0 status=200 ms=10\n[lines 2-16 not shown]\n2026-01-01T00:00:16Z INFO handled GET /items/16 status=200 ms=12\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n2026-01-01T00:00:18Z INFO handled GET /items/18 status=200 ms=14\n[lines 22-32 not shown]\n2026-01-01T00:00:30Z INFO handled GET /items/30 status=503 ms=12\n2026-01-01T00:00:31Z INFO handled GET /items/31 status=200 ms=13\n[lines 35-52 not shown]\n{}\n[the lines not shown are all of these kinds; * is what changes, L the line of a value:]\n58 times INFO handled GET /items/* status=200 ms=*; ms 10 (L1) to 16 (L7); 2026-01-01T00:00:00Z to 2026-01-01T00:00:59Z",
                 tail.join("\n")
             )
         );
-        assert_eq!(left_out, ["46 of 62 log lines"]);
+        assert_eq!(left_out, ["44 of 62 log lines"]);
     }
 
     #[test]

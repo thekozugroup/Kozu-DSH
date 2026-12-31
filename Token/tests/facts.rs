@@ -43,6 +43,29 @@ fn failed_test(name: &str, line: usize, place: &str, error: &str) -> String {
     )
 }
 
+/// How the lines of an output look, for whoever searches it for what is missing.
+#[test]
+fn what_is_missing_can_be_searched_for() {
+    let printed = |command: &str, output: &str| {
+        let short = shorten(output, command, Some(BUDGET)).unwrap_or_else(|| panic!("{command} stays as it is"));
+        assert!(!short.left_out.is_empty(), "{command}: nothing is missing");
+        short.printed
+    };
+    let request =
+        |n: usize| format!("10.0.{}.{} - - [01/01/2026:00:{:02}:{:02} +0000] \"GET /?page={n} HTTP/1.1\" 200 {}", n % 3, n % 250, n / 60, n % 60, n * 7);
+    assert_eq!(printed("cat access.log", &lines(900, request)), format!("with lines such as `{}`", request(899)));
+    let user =
+        |n: usize| format!("  \"user{n}\": {{\n    \"mail\": \"user{n}@example.org\",\n    \"plan\": \"plan {}\",\n    \"seats\": {}\n  }}", n % 7, n * 3);
+    let users = (0..900).map(user).collect::<Vec<_>>().join(",\n");
+    assert_eq!(printed("curl https://example.org/users", &format!("{{\n{users}\n}}")), "with lines such as `\"user0\": {`");
+    let line =
+        format!("[{}]", (0..900).map(|n| format!("{{\"id\":{n},\"name\":\"part {n} of the shop\",\"price\":{}}}", n * 13)).collect::<Vec<_>>().join(","));
+    assert_eq!(printed("curl https://example.org/parts", &line), format!("with the JSON in one line of {} characters", line.len()));
+    // Where the text has the same lines, there is nothing to say.
+    let log = lines(900, |n| format!("2026-01-01T00:{:02}:{:02}Z INFO handled GET /items/{n} status=200 ms={}", n / 60, n % 60, 10 + n % 7));
+    assert_eq!(printed("docker logs web", &log), "");
+}
+
 #[test]
 fn rows_and_names_that_were_asked_for() {
     let rows = lines(9, |n| format!("{}|customer{n}|paid|2026-01-0{} 08:00:00", 100 + n, n + 1));
