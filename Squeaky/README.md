@@ -34,7 +34,7 @@ A server is only asked about commits it was not asked about before, when the use
 ## When something is removed
 
 - A project only goes if it is backed up, and that is checked again right before. If something would go that the user has not seen, it stays.
-- It moves to the Trash as a whole, after its caches are deleted. Undo and **Put back** return it with its threads.
+- It moves to the Trash as a whole, without its caches. These are set aside first, and deleted once the project is in the Trash. If it cannot go, they come back. Undo and **Put back** return the project with its threads.
 - A project stays while a program or a thread works in it. So does a home folder, a whole disk, a part of a larger repository, and a folder that holds another project.
 - Caches are deleted for good. So something has to show that a tool made them and can make them again: a `node_modules` needs a `package.json` beside it, a `.venv` its `pyvenv.cfg`. Git has to ignore them. If anything in one looks like a person's own, it is no cache. `src/caches.rs` has the rules.
 - Threads are deleted by DSH itself, also for good.

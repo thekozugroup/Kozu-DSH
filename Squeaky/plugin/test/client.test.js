@@ -435,10 +435,10 @@ test('what did not work is said, with the reason', async () => {
 test('it is told what went away', async () => {
   const caches = async (more) => { answers['caches.clear'] = outcome(more); await clearCaches(squeaky, mac, ['a']); return [notice().text, notice().good] }
   assert.deepEqual(await caches({ done: [removed('A')], freed: 5000 }), ['5 KB of caches cleared in “A”', true])
-  assert.deepEqual(await caches({ done: [removed('A'), removed('B')], freed: 5000, failed: [failed('C', 'busy', 'node')] }), ['5 KB of caches cleared in 2 projects. Those of “C” stay. It is in use by node. Quit that first.', false])
+  assert.deepEqual(await caches({ done: [removed('A'), removed('B')], freed: 5000, failed: [failed('C', 'busy', 'node')] }), ['5 KB of caches cleared in 2 projects. Caches of “C” stay. It is in use by node. Quit that first.', false])
   assert.deepEqual(await caches({ done: [removed('A')], kept: [{ path: 'target', code: 'busy', message: 'cargo' }] }), ['target: It is in use by cargo. Quit that first.', false])
   assert.deepEqual(await caches({ done: [removed('A')] }), ['There was nothing to clear', true])
-  assert.deepEqual(await caches({ failed: [failed('A', 'busy_unknown'), failed('B', 'busy_unknown')] }), ['Those of 2 projects stay. It cannot be told whether a program uses it. Try again later.', false])
+  assert.deepEqual(await caches({ failed: [failed('A', 'busy_unknown'), failed('B', 'busy_unknown')] }), ['Caches of 2 projects stay. It cannot be told whether a program uses it. Try again later.', false])
 
   const files = async (value) => { answers.discard = async () => ({ ok: true, value: { bytes: 1, ...value } }); await discard(squeaky, mac, { id: 'a', title: 'A' }, ['tmp_a.py']); return [notice().text, notice().good] }
   assert.deepEqual(await files({ gone: ['tmp_a.py', 'tmp_b.py'], kept: [] }), ['2 files of “A” are in the Trash', true])
