@@ -134,18 +134,21 @@ export class Removal {
       return []
     })
     for (const { folder } of chosen) this.busy.set(folder.path, 'removing')
-    for (const { folder, seen } of chosen) {
+    for (const { folder: { id, title, path }, seen } of chosen) {
       try {
+        // The ones before it can have taken minutes.
+        const folder = await this.projects.folder(id)
+        if (folder === undefined) throw squeakyError('missing', 'This project is not in the list any more')
         const { entry, freed, kept } = await this.#removeOne(folder, seen)
         outcome.done.push({ id: entry.id, title: entry.title })
         outcome.bytes += entry.bytes
         outcome.freed += freed
         outcome.kept.push(...kept)
       } catch (error) {
-        this.checks.note(folder.path, error)
-        outcome.failed.push({ id: folder.id, title: folder.title, ...reason(error) })
+        this.checks.note(path, error)
+        outcome.failed.push({ id, title, ...reason(error) })
       } finally {
-        this.busy.delete(folder.path)
+        this.busy.delete(path)
       }
     }
     return outcome
@@ -159,6 +162,8 @@ export class Removal {
     if (await exists(folder.path) === false) throw squeakyError('missing', 'The folder does not exist any more')
     await this.#idle(folder)
     await this.#unscheduled(folder)
+    // Without the engine its threads would be archived for nothing.
+    await this.core.request('about')
     /** @type {Entry} */
     const entry = {
       id: randomUUID(), done: false, by: process.pid, title: folder.title, path: folder.path, at: Date.now(),

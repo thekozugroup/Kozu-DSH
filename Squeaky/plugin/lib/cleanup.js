@@ -140,7 +140,8 @@ export class Cleanup {
       if (!this.#released) await this.#release()
       if (next !== null && now >= next) await this.#pass(() => this.#regular(next))
     } catch (error) {
-      if (/** @type {any} */ (error).code !== 'other_dsh') throw error
+      // Somebody else is at it, and it looks again soon.
+      if (!['other_dsh', 'busy'].includes(/** @type {any} */ (error).code)) throw error
     }
   }
 

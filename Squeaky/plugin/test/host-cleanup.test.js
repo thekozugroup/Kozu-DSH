@@ -331,6 +331,25 @@ test('with two DSH on one computer, only one cleans up', async (t) => {
   assert.deepEqual([dsh.changes, dsh.warnings], [[], []])
 })
 
+test('a cleanup that somebody starts by hand in the same moment comes first', async (t) => {
+  const { dsh, due, cleanup, later } = setup(t, { settings: { cleanup: 'daily' }, ages: { 'a-1': 40, 'a-open': null } })
+  write(FILE(), { ...due, held: ['unknown'] })
+  const { ticket } = await cleanup.preview()
+  const { get } = cleanup.stored
+  let byHand
+  let count = 0
+  cleanup.stored.get = async () => {
+    const state = await get.call(cleanup.stored)
+    // The regular one has seen that nothing is going on, and looks for threads that were put off.
+    if (++count === 2) byHand = cleanup.use(ticket)
+    return state
+  }
+  cleanup.start()
+  await later(MINUTE)
+  assert.deepEqual(titles((await byHand).threads), ['a-1'])
+  assert.deepEqual([dsh.changes, dsh.warnings], [['deleteThread a-1'], []])
+})
+
 test('a thread that DSH holds goes after the next start, if it is still old enough', async (t) => {
   const { dsh, cleanup, make, later } = setup(t, { ages: { 'a-1': 40, 'a-2': 40, 'b-1': 40, 'a-open': null }, settings: { projectsAfter: 0 } })
   dsh.open.set('a-1', {})

@@ -369,6 +369,34 @@ test('a thread that was started meanwhile goes and comes with its project', asyn
   assert.deepEqual([dsh.workspaceRegistry.get('p-a').sessionIds.toSorted(), dsh.archived], [['a1', 'a2', 'a3'], []])
 })
 
+test('what somebody changes while the first of several projects goes counts for the others', async () => {
+  const { dsh, engine, removal } = setup()
+  mkdirSync(work('c'))
+  dsh.project('c', work('c'))
+  const { workspaceRegistry: registry } = dsh
+  const { remove } = engine.answers
+  engine.answers.remove = async (params) => {
+    if (params.path === work('a')) {
+      await registry.environments.setResources('e-b', [{ kind: 'dir', path: work('b') }, { kind: 'dir', path: work('b2') }])
+      dsh.thread('b3', work('b2'))
+      dsh.thread('b4', work('b'))
+      await registry.delete('p-c')
+    }
+    return remove(params)
+  }
+  const outcome = await removal.remove([item('a'), item('b'), item('c')])
+  assert.deepEqual([titles(outcome), outcome.failed.map(({ title, code }) => [title, code])], [['a', 'b'], [['c', 'missing']]])
+  assert.deepEqual([dsh.titles, dsh.archived], [['b'], ['a1', 'a2', 'b1', 'b4']], 'it has another folder now, and a thread that works there')
+  assert.deepEqual([registry.environments.require('e-b').resources, removal.busy.size], [[{ kind: 'dir', path: work('b2') }], 0])
+})
+
+test('without the engine no thread is archived', async () => {
+  const { dsh, engine, removal } = setup()
+  engine.answers.about = () => { throw refusal('core_unavailable') }
+  assert.deepEqual(codes(await removal.remove([item('a'), item('b')])), ['core_unavailable', 'core_unavailable'])
+  assert.deepEqual([dsh.changes, engine.asked('remove'), existsSync(FILE())], [[], [], false])
+})
+
 test('a project that DSH could not forget is forgotten at the next start', async () => {
   const { dsh, removal, make } = setup((dsh) => {
     dsh.project('both', work('b'), work('a'))
