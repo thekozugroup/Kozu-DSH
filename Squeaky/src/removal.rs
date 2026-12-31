@@ -1,0 +1,158 @@
+//! Removes what the user chose: a project that is on its server, the caches of
+//! a project, or scripts that nobody needs any more. Each time everything is
+//! looked at once more, right before.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::delete::take_away;
+use crate::git::Git;
+use crate::project::{Ask, Item, Options, Report, State, check, now};
+use crate::{Failure, Result, busy, guard, trash};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Removed {
+    /// Where the folder is in the Trash.
+    pub trash: String,
+    /// What the disk got back at once, from caches.
+    pub freed: u64,
+    /// What it gets back once the Trash is emptied.
+    pub trashed: u64,
+    pub at: i64,
+    /// What was found right before.
+    pub report: Report,
+}
+
+/// Move a project to the Trash. `seen` stands for the list of files that the
+/// user agreed to lose, as [`Report::seen`] had it.
+pub fn remove(git: &Git, folder: &Path, seen: &str, options: &Options, aside: &Path) -> Result<Removed> {
+    let allowed = || {
+        guard::allow(folder, options.around)?;
+        idle(folder)
+    };
+    allowed()?;
+    let report = check(git, folder, options)?;
+    ready(&report, seen)?;
+    let mut freed = 0;
+    for cache in &report.caches {
+        // What does not go now goes to the Trash with the rest.
+        if clear_one(folder, cache, aside).is_ok() {
+            freed += cache.bytes;
+        }
+    }
+    // That took a while, and somebody may have gone on working meanwhile.
+    allowed()?;
+    let again =
+        check(git, folder, &Options { ask: report.proof.clone().map_or(Ask::Always, Ask::Unless), ..*options })?;
+    ready(&again, seen)?;
+    let place = trash::discard(folder)?;
+    Ok(Removed { trash: place.to_string_lossy().into_owned(), freed, trashed: again.bytes, at: now(), report })
+}
+
+fn ready(report: &Report, seen: &str) -> Result<()> {
+    if let Some(why) = report.stays {
+        return Err(why.failure());
+    }
+    if report.state != State::BackedUp {
+        return Err(Failure::new("not_backed_up", "Not everything in this project is on its server"));
+    }
+    if report.seen != seen {
+        return Err(Failure::new("changed", "The files in this project have changed meanwhile"));
+    }
+    Ok(())
+}
+
+fn idle(folder: &Path) -> Result<()> {
+    let programs = busy::programs_in(folder)?;
+    if programs.is_empty() { Ok(()) } else { Err(Failure::new("busy", programs.join(", "))) }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cleared {
+    pub bytes: u64,
+    pub gone: Vec<String>,
+    pub kept: Vec<Kept>,
+}
+
+/// Something that could not be removed, and why.
+#[derive(Clone, Debug, Serialize)]
+pub struct Kept {
+    pub path: String,
+    #[serde(flatten)]
+    pub failure: Failure,
+}
+
+/// Delete caches of a project: all of them, or the ones that were named. They
+/// come back when a tool of the project needs them.
+pub fn clear(git: &Git, folder: &Path, named: Option<&[String]>, options: &Options, aside: &Path) -> Result<Cleared> {
+    idle(folder)?;
+    let report = check(git, folder, &Options { ask: Ask::Never, ..*options })?;
+    let mut cleared = Cleared::default();
+    for cache in report.caches.iter().filter(|cache| named.is_none_or(|named| named.contains(&cache.path))) {
+        match clear_one(folder, cache, aside) {
+            Ok(()) => {
+                cleared.bytes += cache.bytes;
+                cleared.gone.push(cache.path.clone());
+            }
+            Err(failure) => cleared.kept.push(Kept { path: cache.path.clone(), failure }),
+        }
+    }
+    Ok(cleared)
+}
+
+fn clear_one(folder: &Path, cache: &Item, aside: &Path) -> Result<()> {
+    let place = folder.join(&cache.path);
+    if Path::new(&cache.path).is_absolute() && busy::is_running("Xcode") {
+        return Err(Failure::new("busy", "Xcode"));
+    }
+    take_away(&place, aside).map_err(|error| Failure::new("internal", format!("{} stayed: {error}", cache.path)))
+}
+
+/// Move throwaway files of a project to the Trash. Only those that Git still
+/// does not know, and that still look like it.
+pub fn discard(git: &Git, folder: &Path, named: &[String], options: &Options) -> Result<Cleared> {
+    let report = check(git, folder, &Options { ask: Ask::Never, ..*options })?;
+    let mut cleared = Cleared::default();
+    for name in named {
+        let moved = match report.scratch.iter().find(|item| item.path == *name) {
+            None => Err(Failure::new("changed", "This file has changed meanwhile")),
+            Some(item) => trash::discard(&folder.join(name)).map(|_| item.bytes),
+        };
+        match moved {
+            Ok(bytes) => {
+                cleared.bytes += bytes;
+                cleared.gone.push(name.clone());
+            }
+            Err(failure) => cleared.kept.push(Kept { path: name.clone(), failure }),
+        }
+    }
+    Ok(cleared)
+}
+
+/// Bring a folder back from the Trash.
+pub fn restore(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(Failure::new("exists", "There is something else in its place now"));
+    }
+    if std::fs::symlink_metadata(from).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Err(Failure::new("missing", "It is not in the Trash any more"));
+    }
+    let failed = |error: std::io::Error| Failure::new("no_trash", error.to_string());
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
+    std::fs::rename(from, to).map_err(failed)?;
+    if let Some(note) = note_of(from) {
+        let _ = std::fs::remove_file(note);
+    }
+    Ok(())
+}
+
+/// The note that belongs to something in the Trash of Linux.
+fn note_of(from: &Path) -> Option<PathBuf> {
+    let files = from.parent().filter(|files| files.file_name().is_some_and(|name| name == "files"))?;
+    Some(files.parent()?.join("info").join(format!("{}.trashinfo", from.file_name()?.to_string_lossy())))
+}

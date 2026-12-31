@@ -1,0 +1,629 @@
+#![allow(clippy::unwrap_used)]
+//! What counts as backed up. Each project here hides something in another way.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use common::{Lab, paths, reasons, write};
+use serde_json::{Value, json};
+
+#[track_caller]
+fn backed_up(report: &Value) {
+    assert_eq!((&report["state"], reasons(report)), (&json!("backedUp"), Vec::new()), "{report:#}");
+}
+
+#[track_caller]
+fn only_here(report: &Value, why: &[(&str, u64)]) {
+    let why: Vec<_> = why.iter().map(|(kind, count)| ((*kind).to_owned(), *count)).collect();
+    assert_eq!((&report["state"], reasons(report)), (&json!("notBackedUp"), why), "{report:#}");
+}
+
+#[track_caller]
+fn unknown(report: &Value, why: &[&str]) {
+    let kinds: Vec<_> = reasons(report).into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(
+        (&report["state"], kinds),
+        (&json!("unknown"), why.iter().map(|kind| (*kind).to_owned()).collect()),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_project_on_its_server_is_backed_up() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let report = lab.check(&project);
+    backed_up(&report);
+    let id = lab.git(&project, &["rev-parse", "HEAD"]);
+    assert_eq!(report["branch"], "main");
+    assert_eq!((&report["commit"]["id"], &report["commit"]["subject"]), (&json!(id), &json!("First")));
+    assert_eq!((&report["push"]["id"], report["push"]["at"].as_i64().unwrap() > 1_600_000_000_000), (&json!(id), true));
+    let server = json!({ "host": "git.example", "project": "alex/solar", "branch": "main", "id": id, "match": "same", "ahead": 0, "behind": 0 });
+    assert_eq!(report["server"], server);
+    assert_eq!(
+        (&report["asked"], &report["stays"], &report["partOf"], &report["checkoutOf"]),
+        (&json!(true), &Value::Null, &Value::Null, &Value::Null)
+    );
+}
+
+#[test]
+fn looking_changes_nothing() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "README.md", "Changed\n");
+    // Whoever watches files for Git here must not be started.
+    write(&lab.root, "watcher", "#!/bin/sh\ntouch \"$HOME/started\"\n");
+    fs::set_permissions(lab.root.join("watcher"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    lab.git(&project, &["config", "core.fsmonitor", lab.root.join("watcher").to_str().unwrap()]);
+    let elsewhere = lab.elsewhere("solar");
+    lab.save(&elsewhere, "new.txt");
+    lab.git(&elsewhere, &["push", "--quiet"]);
+    let before = contents(&project);
+    only_here(&lab.check(&project), &[("changed", 1)]);
+    assert_eq!(contents(&project), before);
+    assert!(!lab.home.join("started").exists());
+    assert_eq!(fs::read_dir(lab.root.join("work/servers")).map_or(0, Iterator::count), 0);
+}
+
+fn contents(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut all = Vec::new();
+    for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+        if entry.path().is_dir() {
+            all.extend(contents(&entry.path()));
+        } else {
+            all.push((entry.path().display().to_string(), fs::read(entry.path()).unwrap()));
+        }
+    }
+    all.sort();
+    all
+}
+
+#[test]
+fn files_that_are_only_here_are_noticed() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "README.md", "Changed\n");
+    for number in 0..30 {
+        write(&project, &format!("new/{number}.txt"), "x");
+    }
+    let report = lab.check(&project);
+    only_here(&report, &[("changed", 1), ("untracked", 30)]);
+    assert_eq!(report["reasons"][0]["names"], json!(["README.md"]));
+    assert_eq!(report["reasons"][1]["names"].as_array().unwrap().len(), 12);
+}
+
+#[test]
+fn settings_of_a_project_cannot_hide_files() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["config", "status.showUntrackedFiles", "no"]);
+    write(&project, "novel.txt", "Once upon a time");
+    only_here(&lab.check(&project), &[("untracked", 1)]);
+}
+
+#[test]
+fn changes_that_git_was_told_to_overlook_are_noticed() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let lab = Lab::new();
+        let project = lab.project("solar");
+        lab.git(&project, &["update-index", flag, "README.md"]);
+        backed_up(&lab.check(&project));
+        write(&project, "README.md", "Changed\n");
+        only_here(&lab.check(&project), &[("hidden", 1)]);
+    }
+}
+
+#[test]
+fn commits_without_a_branch_are_noticed() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["checkout", "--quiet", "--detach"]);
+    backed_up(&lab.check(&project));
+    lab.save(&project, "detached.txt");
+    let report = lab.check(&project);
+    only_here(&report, &[("commits", 1)]);
+    assert_eq!(report["branch"], Value::Null);
+}
+
+#[test]
+fn commits_that_only_a_tag_has_are_noticed() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["checkout", "--quiet", "--detach"]);
+    lab.save(&project, "tagged.txt");
+    lab.git(&project, &["tag", "--annotate", "v1", "--message", "v1"]);
+    lab.git(&project, &["checkout", "--quiet", "main"]);
+    let report = lab.check(&project);
+    only_here(&report, &[("commits", 1)]);
+    assert_eq!(report["reasons"][0]["names"], json!(["v1"]));
+}
+
+#[test]
+fn a_tag_of_a_saved_commit_is_only_a_name() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["tag", "v1"]);
+    let report = lab.check(&project);
+    backed_up(&report);
+    assert_eq!(report["tags"], json!(["v1"]));
+    lab.git(&project, &["push", "--quiet", "--tags"]);
+    assert_eq!(lab.check(&project)["tags"], json!([]));
+}
+
+#[test]
+fn a_tag_on_the_server_saves_the_commits_of_a_deleted_branch() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["checkout", "--quiet", "-b", "release"]);
+    lab.save(&project, "release.txt");
+    lab.git(&project, &["tag", "--annotate", "v1", "--message", "v1"]);
+    lab.git(&project, &["push", "--quiet", "origin", "release", "v1"]);
+    lab.git(&project, &["checkout", "--quiet", "main"]);
+    lab.git(&project, &["branch", "--quiet", "-D", "release"]);
+    lab.git(&project, &["push", "--quiet", "origin", ":release"]);
+    lab.git(&project, &["fetch", "--quiet", "--prune"]);
+    backed_up(&lab.check(&project));
+}
+
+#[test]
+fn stashed_changes_are_noticed() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    for text in ["one", "two"] {
+        write(&project, "README.md", text);
+        lab.git(&project, &["stash", "--quiet"]);
+    }
+    only_here(&lab.check(&project), &[("stash", 2)]);
+}
+
+#[test]
+fn an_unfinished_merge_is_noticed() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["checkout", "--quiet", "-b", "side"]);
+    lab.save(&project, "README.md");
+    lab.git(&project, &["checkout", "--quiet", "main"]);
+    write(&project, "README.md", "main");
+    lab.commit(&project, "main");
+    assert!(!lab.try_git(&project, &["merge", "side"]).status.success());
+    only_here(&lab.check(&project), &[("unfinished", 1), ("commits", 2), ("changed", 1)]);
+}
+
+#[test]
+fn unpushed_commits_are_counted_once_with_their_branches() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.save(&project, "one.txt");
+    lab.git(&project, &["branch", "copy"]);
+    lab.save(&project, "two.txt");
+    let report = lab.check(&project);
+    only_here(&report, &[("commits", 2)]);
+    assert_eq!(report["reasons"][0]["names"], json!(["copy", "main"]));
+    assert_eq!((&report["server"]["match"], &report["server"]["ahead"]), (&json!("ahead"), &json!(1 + 1)));
+}
+
+#[test]
+fn a_server_that_went_on_still_has_everything() {
+    for filter in ["true", "false"] {
+        let lab = Lab::new();
+        let project = lab.project("solar");
+        lab.git(&lab.on_server("solar"), &["config", "uploadpack.allowFilter", filter]);
+        let other = lab.elsewhere("solar");
+        lab.save(&other, "from-there.txt");
+        lab.git(&other, &["push", "--quiet"]);
+        let report = lab.check(&project);
+        backed_up(&report);
+        assert_eq!(
+            (&report["server"]["match"], &report["server"]["behind"]),
+            (&json!("behind"), &json!(1)),
+            "{report:#}"
+        );
+    }
+}
+
+#[test]
+fn a_branch_that_was_deleted_on_the_server_is_only_here() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["checkout", "--quiet", "-b", "feature"]);
+    lab.save(&project, "feature.txt");
+    lab.git(&project, &["push", "--quiet", "--set-upstream", "origin", "feature"]);
+    backed_up(&lab.check(&project));
+    lab.git(&lab.on_server("solar"), &["update-ref", "-d", "refs/heads/feature"]);
+    let report = lab.check(&project);
+    only_here(&report, &[("commits", 1)]);
+    assert_eq!(report["server"]["match"], "missing");
+    // The server keeps the commits of a pull request.
+    let id = lab.git(&project, &["rev-parse", "HEAD"]);
+    lab.git(&lab.on_server("solar"), &["update-ref", "refs/pull/7/head", &id]);
+    backed_up(&lab.check(&project));
+}
+
+#[test]
+fn commits_that_somebody_replaced_on_the_server_are_only_here() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.save(&project, "mine.txt");
+    lab.git(&project, &["push", "--quiet"]);
+    let other = lab.elsewhere("solar");
+    lab.git(&other, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    lab.save(&other, "theirs.txt");
+    lab.git(&other, &["push", "--quiet", "--force"]);
+    let report = lab.check(&project);
+    only_here(&report, &[("commits", 1)]);
+    assert_eq!(
+        (&report["server"]["match"], &report["server"]["ahead"], &report["server"]["behind"]),
+        (&json!("diverged"), &json!(1), &json!(1))
+    );
+}
+
+#[test]
+fn an_old_version_of_a_commit_does_not_count() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.save(&project, "draft.txt");
+    lab.git(&project, &["commit", "--quiet", "--amend", "--message", "Better"]);
+    lab.git(&project, &["push", "--quiet"]);
+    backed_up(&lab.check(&project));
+}
+
+#[test]
+fn notes_and_what_other_tools_keep_do_not_count() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let id = lab.git(&project, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "keep"]);
+    lab.git(&project, &["update-ref", &format!("refs/jj/keep/{id}"), &id]);
+    lab.git(&project, &["update-ref", "refs/prefetch/remotes/origin/main", &id]);
+    lab.git(&project, &["notes", "add", "--message", "note", "HEAD"]);
+    backed_up(&lab.check(&project));
+}
+
+#[test]
+fn without_an_answer_from_the_server_nothing_is_claimed() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.offline(true);
+    let report = lab.check(&project);
+    unknown(&report, &["offline"]);
+    assert_eq!(
+        (&report["reasons"][0]["names"], &report["server"]["match"]),
+        (&json!(["git.example"]), &json!("unknown"))
+    );
+    assert_eq!((&report["asked"], &report["proof"]), (&json!(false), &Value::Null));
+    // What was never sent is only here, whatever the server says.
+    lab.save(&project, "new.txt");
+    only_here(&lab.check(&project), &[("commits", 1), ("offline", 1)]);
+    lab.git(&project, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    lab.offline(false);
+    fs::remove_dir_all(lab.on_server("solar")).unwrap();
+    unknown(&lab.check(&project), &["offline"]);
+}
+
+#[test]
+fn a_proof_saves_asking_until_something_changes() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let report = lab.check(&project);
+    let proof = report["proof"].as_str().unwrap().to_owned();
+    lab.offline(true);
+    let again = lab.call("check", json!({ "path": project, "proof": proof })).unwrap();
+    backed_up(&again);
+    assert_eq!((&again["asked"], &again["proof"]), (&json!(false), &json!(proof)));
+    lab.save(&project, "new.txt");
+    only_here(
+        &lab.call("check", json!({ "path": project, "proof": proof })).unwrap(),
+        &[("commits", 1), ("offline", 1)],
+    );
+}
+
+#[test]
+fn a_project_without_a_server_is_only_here() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["remote", "remove", "origin"]);
+    only_here(&lab.check(&project), &[("noServer", 1)]);
+    // A copy on the same computer is no backup.
+    lab.git(&project, &["remote", "add", "origin", lab.on_server("solar").to_str().unwrap()]);
+    lab.git(&project, &["fetch", "--quiet"]);
+    only_here(&lab.check(&project), &[("localServer", 1)]);
+}
+
+#[test]
+fn a_project_without_a_commit() {
+    let lab = Lab::new();
+    let project = lab.home.join("dev/draft");
+    fs::create_dir_all(&project).unwrap();
+    lab.git(&project, &["init", "--quiet"]);
+    assert_eq!(lab.check(&project)["state"], "empty");
+    write(&project, "draft.txt", "x");
+    only_here(&lab.check(&project), &[("noCommits", 1), ("untracked", 1)]);
+}
+
+#[test]
+fn a_folder_without_git_is_only_here() {
+    let lab = Lab::new();
+    let folder = lab.home.join("dev/scans");
+    fs::create_dir_all(&folder).unwrap();
+    write(&folder, ".DS_Store", "x");
+    assert_eq!(lab.check(&folder)["state"], "empty");
+    write(&folder, "scan.jpg", &"x".repeat(50_000));
+    let report = lab.check(&folder);
+    assert_eq!((&report["state"], report["bytes"].as_u64().unwrap() > 50_000), (&json!("noGit"), true));
+    assert_eq!(lab.check(&lab.home.join("dev/gone"))["state"], "missing");
+}
+
+#[test]
+fn a_history_in_the_home_folder_says_nothing_about_a_project_in_it() {
+    let lab = Lab::new();
+    lab.git(&lab.home, &["init", "--quiet"]);
+    let folder = lab.home.join("dev/scans");
+    write(&folder, "scan.jpg", "x");
+    assert_eq!(lab.check(&folder)["state"], "noGit");
+}
+
+#[test]
+fn a_damaged_history_is_not_taken_for_none() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    fs::write(project.join(".git/HEAD"), "").unwrap();
+    unknown(&lab.check(&project), &["unanswered"]);
+    let project = lab.project("wind");
+    fs::write(project.join(".git/refs/heads/broken"), "1234567890123456789012345678901234567890\n").unwrap();
+    unknown(&lab.check(&project), &["unanswered"]);
+}
+
+#[test]
+fn work_in_a_submodule_is_noticed() {
+    let lab = Lab::new();
+    let library = lab.project("library");
+    drop(library);
+    let project = lab.project("solar");
+    lab.git(&project, &["submodule", "--quiet", "add", &Lab::address("library"), "lib"]);
+    lab.commit(&project, "Library");
+    lab.git(&project, &["push", "--quiet"]);
+    backed_up(&lab.check(&project));
+
+    for (section, value) in
+        [("submodule.lib.ignore", "all"), ("diff.ignoreSubmodules", "all"), ("core.quotePath", "true")]
+    {
+        lab.git(&project, &["config", section, value]);
+        write(&project, "lib/README.md", "Changed\n");
+        only_here(&lab.check(&project), &[("inside", 1)]);
+        lab.git(&project.join("lib"), &["checkout", "--quiet", "README.md"]);
+    }
+
+    lab.save(&project.join("lib"), "never-pushed.txt");
+    lab.commit(&project, "Newer library");
+    lab.git(&project, &["push", "--quiet"]);
+    let report = lab.check(&project);
+    only_here(&report, &[("inside", 1)]);
+    assert_eq!(report["reasons"][0]["names"], json!(["lib"]));
+}
+
+#[test]
+fn a_submodule_that_is_not_checked_out_may_have_work() {
+    let lab = Lab::new();
+    lab.project("library");
+    let project = lab.project("solar");
+    lab.git(&project, &["submodule", "--quiet", "add", &Lab::address("library"), "lib"]);
+    lab.commit(&project, "Library");
+    lab.git(&project, &["push", "--quiet"]);
+    lab.git(&project, &["submodule", "--quiet", "deinit", "--force", "lib"]);
+    unknown(&lab.check(&project), &["insideUnknown"]);
+}
+
+#[test]
+fn another_repository_inside_is_looked_at_wherever_it_is() {
+    for place in ["inner", "node_modules/mine"] {
+        let lab = Lab::new();
+        let project = lab.project("solar");
+        let inner = project.join(place);
+        fs::create_dir_all(&inner).unwrap();
+        lab.git(&inner, &["init", "--quiet"]);
+        lab.save(&inner, "work.txt");
+        let report = lab.check(&project);
+        only_here(&report, &[("inside", 1)]);
+        assert_eq!(report["reasons"][0]["names"], json!([place]));
+        // Such a folder is not for tools to make again.
+        assert_eq!(report["caches"], json!([]));
+    }
+}
+
+#[test]
+fn a_checkout_elsewhere_needs_this_folder() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let other = lab.home.join("dev/solar-idea");
+    lab.git(&project, &["worktree", "add", "--quiet", "--detach", other.to_str().unwrap()]);
+    let report = lab.check(&project);
+    only_here(&report, &[("checkouts", 1)]);
+    let report = lab.check(&other);
+    backed_up(&report);
+    assert_eq!((&report["checkoutOf"], &report["stays"]), (&json!(project), &json!("checkout")));
+
+    lab.save(&other, "idea.txt");
+    only_here(&lab.check(&other), &[("commits", 1)]);
+    only_here(&lab.check(&project), &[("checkouts", 1), ("commits", 1)]);
+}
+
+#[test]
+fn checkouts_next_to_a_bare_history_are_projects_of_their_own() {
+    let lab = Lab::new();
+    lab.project("solar");
+    let top = lab.home.join("dev/layout");
+    fs::create_dir_all(&top).unwrap();
+    lab.git(&top, &["clone", "--quiet", "--bare", &Lab::address("solar"), ".bare"]);
+    fs::write(top.join(".git"), "gitdir: ./.bare\n").unwrap();
+    lab.git(&top, &["worktree", "add", "--quiet", "main"]);
+    let report = lab.check(&top.join("main"));
+    backed_up(&report);
+    assert_eq!(report["stays"], "checkout");
+}
+
+#[test]
+fn a_part_of_a_project_is_checked_as_the_whole_and_stays() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "apps/web/index.html", "x");
+    lab.commit(&project, "Web");
+    lab.git(&project, &["push", "--quiet"]);
+    let report = lab.check(&project.join("apps/web"));
+    backed_up(&report);
+    assert_eq!((&report["partOf"], &report["stays"]), (&json!(project), &json!("part")));
+    write(&project, "README.md", "Changed\n");
+    only_here(&lab.check(&project.join("apps/web")), &[("changed", 1)]);
+}
+
+#[test]
+fn private_files_do_not_count_as_missing_and_are_named() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, ".env", "KEY=1");
+    write(&project, "certs/server.pem", "x");
+    write(&project, "target/thesis.docx", "x");
+    write(&project, "data/big.db", &"x".repeat(9000));
+    write(&project, "npm.log", "x");
+    write(&project, "node_modules/left-pad/index.js", &"x".repeat(20_000));
+    let report = lab.check(&project);
+    backed_up(&report);
+    assert_eq!(paths(&report["private"]), [".env", "certs/server.pem"]);
+    assert_eq!((&report["private"][0]["why"], &report["private"][0]["ignored"]), (&json!("environment"), &json!(true)));
+    assert_eq!((&report["private"][1]["why"], &report["private"][1]["ignored"]), (&json!("key"), &json!(false)));
+    // `target` is a build folder only next to a Cargo.toml.
+    assert_eq!(paths(&report["onlyHere"]), ["data", "target"]);
+    assert!(report["onlyHere"][0]["bytes"].as_u64().unwrap() >= 9000 && report["onlyHereCount"] == 2);
+    assert_eq!(paths(&report["caches"]), ["node_modules"]);
+    assert!(report["caches"][0]["bytes"].as_u64().unwrap() >= 20_000);
+}
+
+#[test]
+fn the_user_can_name_more_private_files() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "clients.csv", "x");
+    only_here(&lab.check(&project), &[("untracked", 1)]);
+    let report = lab.call("check", json!({ "path": project, "own": ["*.csv"] })).unwrap();
+    backed_up(&report);
+    assert_eq!(report["private"][0]["why"], "own");
+}
+
+#[test]
+fn a_changed_file_in_git_counts_whatever_its_name() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "live.pem", "x");
+    lab.commit(&project, "Oops");
+    lab.git(&project, &["push", "--quiet"]);
+    let report = lab.check(&project);
+    backed_up(&report);
+    assert_eq!(report["exposed"], json!(["live.pem"]));
+    write(&project, "live.pem", "y");
+    only_here(&lab.check(&project), &[("changed", 1)]);
+}
+
+#[test]
+fn a_cache_with_something_from_git_in_it_is_not_offered() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "node_modules/patched/index.js", "x");
+    lab.git(&project, &["add", "--force", "node_modules/patched/index.js"]);
+    lab.commit(&project, "Patched");
+    lab.git(&project, &["push", "--quiet"]);
+    write(&project, "web/package.json", "{}");
+    write(&project, "web/node_modules/x/index.js", "x");
+    lab.commit(&project, "Web");
+    lab.git(&project, &["push", "--quiet"]);
+    let report = lab.check(&project);
+    backed_up(&report);
+    assert_eq!(paths(&report["caches"]), ["web/node_modules"]);
+}
+
+#[test]
+fn an_environment_that_ignores_itself_is_a_cache() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "pyproject.toml", "");
+    lab.commit(&project, "Python");
+    lab.git(&project, &["push", "--quiet"]);
+    write(&project, ".venv/pyvenv.cfg", "");
+    write(&project, ".venv/.gitignore", "*\n");
+    write(&project, ".venv/lib/x.py", "x");
+    let report = lab.check(&project);
+    backed_up(&report);
+    assert_eq!((paths(&report["caches"]), paths(&report["onlyHere"])), (vec![".venv"], Vec::new()));
+}
+
+#[test]
+fn what_xcode_builds_elsewhere_belongs_to_the_project() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let built = lab.home.join("Library/Developer/Xcode/DerivedData");
+    let plist = |path: &Path| {
+        format!("<plist><dict><key>WorkspacePath</key>\n<string>{}</string></dict></plist>", path.display())
+    };
+    write(&built, "Solar-abc/info.plist", &plist(&project.join("Solar.xcodeproj")));
+    write(&built, "Solar-abc/Build/x.o", &"x".repeat(30_000));
+    write(&built, "Other-abc/info.plist", &plist(&lab.home.join("dev/solar-old/Other.xcodeproj")));
+    let report = lab.check(&project);
+    assert_eq!(paths(&report["caches"]), [built.join("Solar-abc").to_str().unwrap()]);
+}
+
+#[test]
+fn odd_names_are_read_right() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let names = ["-dash", "a \"quote\"", "new\nline", "tab\there", "über sicht"];
+    for name in names {
+        write(&project, name, "x");
+    }
+    let report = lab.check(&project);
+    only_here(&report, &[("untracked", 5)]);
+    assert_eq!(report["reasons"][0]["names"], json!(names));
+}
+
+#[test]
+fn the_surroundings_cannot_point_git_elsewhere() {
+    let empty = tempfile::tempdir().unwrap();
+    let elsewhere = empty.path().to_str().unwrap();
+    let lab = Lab::with(&[
+        ("GIT_DIR", elsewhere),
+        ("GIT_WORK_TREE", elsewhere),
+        ("GIT_INDEX_FILE", "/nowhere/index"),
+        ("GIT_CEILING_DIRECTORIES", "/"),
+    ]);
+    backed_up(&lab.check(&lab.project("solar")));
+}
+
+#[test]
+fn a_history_of_another_tool_is_not_judged() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, ".jj/repo", "x");
+    lab.git(&project, &["config", "core.excludesFile", lab.root.join("ignore").to_str().unwrap()]);
+    fs::write(lab.root.join("ignore"), ".jj\n").unwrap();
+    unknown(&lab.check(&project), &["otherHistory"]);
+}
+
+#[test]
+fn a_password_in_an_address_is_never_told() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["remote", "set-url", "origin", "https://alex:hunter2@127.0.0.1:9/alex/solar.git"]);
+    let report = lab.check(&project);
+    unknown(&report, &["offline"]);
+    assert_eq!(report["server"]["host"], "127.0.0.1");
+    assert!(!report.to_string().contains("hunter2"), "{report:#}");
+}
+
+#[test]
+fn throwaway_scripts_are_told_apart() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "tmp_check.py", "x");
+    write(&project, "report.md", "x");
+    let report = lab.check(&project);
+    only_here(&report, &[("untracked", 2)]);
+    assert_eq!(paths(&report["scratch"]), ["tmp_check.py"]);
+}

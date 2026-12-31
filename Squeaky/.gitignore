@@ -1,0 +1,7 @@
+/target
+/dist
+/plugin/bin
+/plugin/lib/client.js
+/plugin/LICENSE
+node_modules
+.DS_Store

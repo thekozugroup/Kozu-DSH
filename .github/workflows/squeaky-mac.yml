@@ -1,0 +1,22 @@
+# Runs Squeaky's engine on real Macs while it is being built. Not part of `main`.
+name: Squeaky on a Mac
+on:
+  push:
+    branches: [claude/tender-galileo-wh46ml]
+permissions:
+  contents: read
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: Squeaky
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers; git --version; which -a git; rustc --version; ls -l /usr/bin/trash || true
+      - run: cargo test --locked -- --test-threads=4

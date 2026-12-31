@@ -1,0 +1,193 @@
+//! Runs another program with a limit on its time and on what it may say.
+
+use std::io::{self, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process_group};
+
+/// How much of what it says about a problem is kept.
+const COMPLAINT: usize = 8 * 1024;
+/// How long a program that has said everything gets to end.
+const FAREWELL: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limit {
+    pub time: Duration,
+    pub bytes: usize,
+}
+
+impl Limit {
+    pub const fn new(seconds: u64, bytes: usize) -> Self {
+        Self { time: Duration::from_secs(seconds), bytes }
+    }
+}
+
+#[derive(Debug)]
+pub struct Output {
+    /// Missing when it was stopped.
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    /// It said more than it may, and the rest is missing.
+    pub cut: bool,
+    /// It took longer than it may.
+    pub late: bool,
+}
+
+impl Output {
+    pub fn success(&self) -> bool {
+        self.code == Some(0) && !self.cut && !self.late
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).trim_end_matches(['\n', '\r']).to_owned()
+    }
+}
+
+/// Run a program to its end. It gets a process group of its own, so that
+/// stopping it also stops what it started, such as `ssh`.
+pub fn run(command: &mut Command, input: Option<Vec<u8>>, limit: Limit) -> io::Result<Output> {
+    let deadline = Instant::now() + limit.time;
+    command
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = one_at_a_time(|| command.spawn())?;
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        // A program that ends early closes this pipe, which is not a failure.
+        thread::spawn(move || pipe.write_all(&input));
+    }
+    let said = child.stdout.take().map(|pipe| answer(pipe, limit.bytes));
+    let complaint = child.stderr.take().map(complaint);
+
+    let waited = said.map(|said| said.recv_timeout(limit.time));
+    let late = matches!(waited, Some(Err(RecvTimeoutError::Timeout)));
+    let (stdout, cut) = waited.and_then(Result::ok).unwrap_or_default();
+    let code = if late || cut { None } else { ended(&mut child, deadline.max(Instant::now() + FAREWELL)) };
+    if code.is_none() {
+        stop(&mut child);
+    }
+    // Not to its end: a shared `ssh` connection stays, and keeps this pipe open.
+    if code != Some(0) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let stderr = complaint
+        .map(|text| String::from_utf8_lossy(&text.lock().unwrap_or_else(PoisonError::into_inner)).trim().to_owned())
+        .unwrap_or_default();
+    Ok(Output { code, stdout, stderr, cut, late })
+}
+
+/// macOS cannot make a pipe that is private from the first moment on: a program
+/// that starts in this moment gets it too, and whoever reads from the pipe then
+/// waits for an end that does not come.
+fn one_at_a_time<T>(start: impl FnOnce() -> T) -> T {
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _one = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    start()
+}
+
+fn answer(pipe: impl Read + Send + 'static, most: usize) -> Receiver<(Vec<u8>, bool)> {
+    let (done, answer) = channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = pipe.take(most as u64 + 1).read_to_end(&mut bytes);
+        let cut = read.is_err() || bytes.len() > most;
+        bytes.truncate(most);
+        let _ = done.send((bytes, cut));
+    });
+    answer
+}
+
+fn complaint(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Vec<u8>>> {
+    let text = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&text);
+    thread::spawn(move || {
+        let mut chunk = [0; 1024];
+        while let Ok(length @ 1..) = pipe.read(&mut chunk) {
+            let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+            let room = COMPLAINT.saturating_sub(kept.len());
+            kept.extend_from_slice(&chunk[..length.min(room)]);
+        }
+    });
+    text
+}
+
+fn ended(child: &mut Child, deadline: Instant) -> Option<i32> {
+    let mut pause = Duration::from_micros(200);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code(),
+            Ok(None) if Instant::now() < deadline => thread::sleep(pause),
+            _ => return None,
+        }
+        pause = (pause * 2).min(Duration::from_millis(20));
+    }
+}
+
+fn stop(child: &mut Child) {
+    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    if let Some(group) = group {
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str, limit: Limit) -> Output {
+        run(Command::new("/bin/sh").args(["-c", script]), None, limit).unwrap()
+    }
+
+    #[test]
+    fn it_answers_and_complains() {
+        let output = shell("echo yes; echo no >&2; exit 3", Limit::new(5, 100));
+        assert_eq!((output.text().as_str(), output.stderr.as_str(), output.code), ("yes", "no", Some(3)));
+        assert!(!output.success());
+    }
+
+    #[test]
+    fn it_reads_its_input() {
+        let output = run(&mut Command::new("cat"), Some(b"a\0b".to_vec()), Limit::new(5, 100)).unwrap();
+        assert!(output.success());
+        assert_eq!(output.stdout, b"a\0b");
+    }
+
+    #[test]
+    fn a_slow_program_is_stopped_with_everything_it_started() {
+        let folder = tempfile::tempdir().unwrap();
+        let mark = folder.path().join("mark");
+        let started = Instant::now();
+        let limit = Limit { time: Duration::from_millis(150), bytes: 100 };
+        let output = shell(&format!("(sleep 1; touch {}) & sleep 30", mark.display()), limit);
+        assert!(output.late && !output.success());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(1200));
+        assert!(!mark.exists(), "the program it started is still running");
+    }
+
+    #[test]
+    fn a_talkative_program_is_cut_off() {
+        let output = shell("while :; do echo again; done", Limit::new(20, 1000));
+        assert!(output.cut && !output.success());
+        assert_eq!(output.stdout.len(), 1000);
+    }
+
+    #[test]
+    fn a_program_left_behind_does_not_hold_up_the_answer() {
+        let started = Instant::now();
+        // As a shared `ssh` connection does: it keeps the pipe for problems open.
+        let output = shell("(sleep 3 >/dev/null) & echo done", Limit::new(20, 100));
+        assert_eq!(output.text(), "done");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+}
