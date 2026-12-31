@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { cleanUp, clearCaches, clearTemporary, type Gone } from './actions.ts'
 import { partsOf, type Part } from './facts.ts'
-import { ago, day, moment, size, sum, type Say } from './format.ts'
+import { ago, day, moment, short, size, sum, type Say } from './format.ts'
 import type { Key } from './locales.ts'
 import { Act, Caution, Few, Going, Group, Question, Row, SelectRow, SwitchRow, useAnswer, useNow, type Shared } from './parts.tsx'
 import { waitsFor, wrong } from './says.ts'
@@ -44,7 +44,7 @@ export function Cleanup({ view, gone, ...shared }: Shared & { view: View, gone: 
         </div>
       </Group>
       <Now {...shared} view={view} gone={gone} />
-      {cleanup.last !== null && <Last say={say} last={cleanup.last} now={now} />}
+      {cleanup.last !== null && <Last say={say} last={cleanup.last} now={now} home={view.home} />}
     </>
   )
 }
@@ -98,7 +98,7 @@ function Waiting({ say, waiting }: { say: Say } & Pick<Tidied, 'waiting'>) {
   )
 }
 
-function Last({ say, last, now }: { say: Say, last: NonNullable<CleanupState['last']>, now: number }) {
+function Last({ say, last, now, home }: { say: Say, last: NonNullable<CleanupState['last']>, now: number, home: string }) {
   const items = partsOf(say, 'did', last)
   return (
     <Group title={say('last')} hint={ago(last.at, now)}>
@@ -109,7 +109,7 @@ function Last({ say, last, now }: { say: Say, last: NonNullable<CleanupState['la
           <div className="ksq-part">
             <p>{say.count('did.failed', last.failed.length)}</p>
             <Few say={say} className="ksq-names" items={last.failed.map((item, index) => ({ ...item, index }))}>
-              {({ title, index, ...failure }) => <li key={index} data-long=""><span>{title}</span><span>{wrong(say, failure)}</span></li>}
+              {({ title, index, ...failure }) => <li key={index} data-long=""><span>{short(title, home)}</span><span>{wrong(say, failure)}</span></li>}
             </Few>
           </div>
         )}

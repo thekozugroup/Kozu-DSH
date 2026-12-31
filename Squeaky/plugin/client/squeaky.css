@@ -45,7 +45,9 @@
 .ksq-item { --ksq-button: 28px; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--ksq-button) var(--ksq-button); align-items: start; column-gap: 4px; padding: 12px 0 14px; }
 .ksq-item + .ksq-item::before { content: ''; position: absolute; inset-block-start: 0; inset-inline: 24px 0; border-block-start: .5px solid var(--dsw-alias-border-l2); }
 .ksq-item[aria-busy] > .ksq-item-main { opacity: .6; }
-.ksq-item-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding-inline-end: 12px; }
+/* Only the name leaves room for the buttons. */
+.ksq-item-main { grid-area: 1 / 1 / auto / -1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ksq-item-main > :is(label, .ksq-name) { margin-inline-end: calc(2 * var(--ksq-button) + 16px); }
 .ksq-item-main > label, .ksq-name { min-width: 0; font-size: 14px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; }
 .ksq-item-main > label, .ksq-name { display: flex; align-items: flex-start; gap: 8px; }
 .ksq-item-main > label { align-self: flex-start; }
@@ -56,7 +58,9 @@
 .ksq-item[data-group='backedUp'] .ksq-name > svg { color: var(--dsw-alias-state-success-primary); }
 .ksq-item[data-stays] .ksq-name > svg { color: var(--dsw-alias-label-secondary); }
 .ksq-item[data-plain] { grid-template-columns: minmax(0, 1fr) auto var(--ksq-button); }
-.ksq-item[data-plain] > .ksq-item-main > :not(label, .ksq-name) { margin-inline-start: 0; }
+.ksq-item[data-plain] > .ksq-item-main > :not(.ksq-name) { margin-inline-start: 0; }
+/* Its buttons have words. */
+.ksq-item[data-plain] > .ksq-item-main > .ksq-name { margin-inline-end: min(210px, 60%); }
 .ksq-item[data-plain]::before { inset-inline-start: 0; }
 .ksq-where { display: flex; align-items: baseline; gap: 0 12px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
 .ksq-where > :first-child { min-width: 0; }
@@ -68,8 +72,8 @@
 /* DSH's own padding for a small button would win over a single class. */
 button.ksq-icon { width: var(--ksq-button); padding: 0; color: var(--dsw-alias-label-secondary); }
 button:is(.ksq-icon, .ksq-back) { margin-top: -4px; }
-button.ksq-arrow, button.ksq-back { grid-column: 2; }
-button.ksq-more { grid-column: 3; }
+button:is(.ksq-arrow, .ksq-back) { grid-area: 1 / 2; }
+.ksq-item > :has(> .ksq-more) { grid-area: 1 / 3; }
 button.ksq-icon svg { transition: rotate var(--ds-transition-duration, .2s) var(--ds-ease-in-out, ease-in-out); }
 button.ksq-arrow[aria-expanded='true'] svg { rotate: 180deg; }
 button.ksq-more[aria-expanded='true'] { background: var(--dsw-alias-interactive-bg-hover); }

@@ -11,7 +11,7 @@ const lab = await Lab.open({ scrubMode: true })
 const said = []
 try {
   await lab.sample('solar-tracker', { files: { 'package.json': '{}\n' } })
-  await lab.write('solar-tracker', { '.env': 'KEY=1\n', 'node_modules/vite/chunk.js': 48_000_000 })
+  await lab.write('solar-tracker', { '.env': 'KEY=1\n', 'node_modules/vite/package.json': '{}\n', 'node_modules/vite/chunk.js': 48_000_000 })
   await lab.sample('weather-station')
   await lab.write('weather-station', { '.env': 'KEY=1\n', 'server.pem': 'KEY\n' })
   await lab.sample('recipe-box', { files: { 'package.json': '{}\n' } })

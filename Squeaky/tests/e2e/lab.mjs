@@ -3,10 +3,10 @@
  * model. Everything lives in one temporary folder and only listens on 127.0.0.1.
  * On a Mac, what the tests remove goes to your own Trash, and is taken out again.
  *
- *   SQUEAKY_PACKAGE       the file pack.sh made, or the address DSH installs a published one from, or
- *   SQUEAKY_CORE_PROGRAM  the built `dsh-squeaky`, to use with the files of this folder
- *   DSH_COMMAND           the `dsh` command [default: the one in the installed app]
- *   LAB_KEEP=1            keep the folder, for a look at the logs
+ *   SQUEAKY_PACKAGE   the file pack.sh made, or the address DSH installs a published one from, or
+ *   DSH_SQUEAKY_CORE  the built `dsh-squeaky`, to use with the files of this folder
+ *   DSH_COMMAND       the `dsh` command [default: the one in the installed app]
+ *   LAB_KEEP=1        keep the folder, for a look at the logs
  */
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -25,7 +25,7 @@ import { serveGit } from './git-server.mjs'
 
 const run = promisify(execFile)
 const PACKED = process.env.SQUEAKY_PACKAGE
-const PROGRAM = process.env.SQUEAKY_CORE_PROGRAM
+const PROGRAM = process.env.DSH_SQUEAKY_CORE
 const DSH = process.env.DSH_COMMAND ?? '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const PLUGIN = fileURLToPath(new URL('../../plugin', import.meta.url))
 const MODEL = fileURLToPath(new URL('../../../Remote/tests/e2e/model.mjs', import.meta.url))
@@ -135,7 +135,7 @@ export class Lab {
 
   /** The plugin from this folder, with the built program in it. */
   async #plugin(to) {
-    if (PROGRAM === undefined) throw new Error('set SQUEAKY_PACKAGE or SQUEAKY_CORE_PROGRAM')
+    if (PROGRAM === undefined) throw new Error('set SQUEAKY_PACKAGE or DSH_SQUEAKY_CORE')
     if (!existsSync(join(PLUGIN, 'lib', 'client.js'))) throw new Error('run `npm run build` in plugin first')
     await cp(PLUGIN, to, { recursive: true, filter: path => !['bin', 'node_modules', 'test'].some(name => path === join(PLUGIN, name)) })
     await mkdir(join(to, 'bin'))
@@ -144,9 +144,12 @@ export class Lab {
     return to
   }
 
-  async start() {
+  /** @param {number} [ahead] - so many milliseconds the clock of DSH is ahead. */
+  async start(ahead = 0) {
     const said = (await this.web.log().catch(() => '')).length
-    await this.web.start(DSH, ['web', '--no-open', '--host', '127.0.0.1', '--port', String(this.port)], { cwd: this.folder, env: this.env })
+    const clock = `const now = Date.now; Date.now = () => now() + ${ahead}; globalThis.Date = class extends Date { constructor(...at) { super(...at.length === 0 ? [Date.now()] : at) } }`
+    const env = ahead === 0 ? this.env : { ...this.env, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(clock)}` }
+    await this.web.start(DSH, ['web', '--no-open', '--host', '127.0.0.1', '--port', String(this.port)], { cwd: this.folder, env })
     this.address = await until('DSH to start', async () => /http:\/\/127\.0\.0\.1:\d+\/\?token=\S+/.exec((await this.web.log()).slice(said))?.[0], 60_000)
     await this.login()
   }

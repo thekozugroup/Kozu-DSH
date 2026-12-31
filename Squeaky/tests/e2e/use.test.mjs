@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { Lab, until } from './lab.mjs'
@@ -17,7 +17,7 @@ const made = {}
 before(async () => {
   lab = await Lab.open({ scrubMode: true, scripts: true })
   await lab.sample('solar-tracker', { files: { 'package.json': '{}\n' } })
-  await lab.write('solar-tracker', { '.env': 'KEY=1\n', 'node_modules/sun/index.js': 200_000 })
+  await lab.write('solar-tracker', { '.env': 'KEY=1\n', 'node_modules/sun/package.json': '{}\n', 'node_modules/sun/index.js': 200_000 })
   await lab.sample('recipe-box', { files: { 'package.json': '{}\n' } })
   await lab.write('recipe-box', { 'README.md': '# Recipes\n', 'src/soup.js': '1\n', 'tmp_squeaky_lab.py': 'print(1)\n', '.next/BUILD_ID': '1', '.next/cache/page': 100_000 })
   await lab.sample('landing-page', { pushed: false })
@@ -110,14 +110,14 @@ const remove = async (title) => {
 
 test('a project goes to the Trash with its threads, and comes back', async () => {
   const before = await lab.sidebar()
-  const { done: [id], bytes } = await remove('solar-tracker')
+  const { done: [{ id }], bytes } = await remove('solar-tracker')
   assert.ok(bytes > 200_000, 'with its caches')
   const gone = await lab.sidebar()
   assert.deepEqual([gone.projects.includes('solar-tracker'), gone.archived], [false, [made['solar-tracker'].id]])
   const [entry] = (await lab.view()).removed
   assert.deepEqual([entry.id, entry.title, entry.place, entry.byHand, entry.server.project], [id, 'solar-tracker', 'trash', false, 'alex/solar-tracker'])
 
-  assert.deepEqual(await lab.ask('restore', { ids: [id] }), { done: [id], failed: [], bytes: 0 })
+  assert.deepEqual(await lab.ask('restore', { ids: [id] }), { done: [{ id, title: 'solar-tracker' }], failed: [], bytes: 0, freed: 0, kept: [] })
   assert.equal(await readFile(at('solar-tracker', '.env'), 'utf8'), 'KEY=1\n')
   assert.ok(!existsSync(at('solar-tracker', 'node_modules')))
   const back = await lab.sidebar()
@@ -128,7 +128,7 @@ test('a project goes to the Trash with its threads, and comes back', async () =>
 })
 
 test('when only Finder may empty the Trash, the threads wait for the folder', { skip: !MAC && process.getuid() === 0 && 'nothing is refused to root' }, async () => {
-  const { done: [id] } = await remove('solar-tracker')
+  const { done: [{ id }] } = await remove('solar-tracker')
   const { trash } = (await lab.kept('removed.json')).find(entry => entry.id === id)
   const lock = on => MAC ? execFileSync('chflags', [on ? 'uchg' : 'nouchg', trash]) : chmod(dirname(trash), on ? 0o500 : 0o700)
   await lock(true)
@@ -166,38 +166,36 @@ test('a cleanup shows what goes, and that is what goes', async () => {
   await rm(at('solar-tracker', 'server.pem'))
   await lab.archive(made['solar-tracker'])
   await lab.archive(made['recipe-box'])
-  await lab.archive(made.scans)
-  await lab.ask('view')
-  // They are archived since 40 days, but for one.
-  await until('the dates', async () => Object.keys(await lab.kept('archived.json')).length === 3)
+  await until('their dates', async () => Object.keys((await lab.kept('archived.json')).threads).length === 2)
   await lab.stop()
-  const dates = await lab.kept('archived.json')
-  for (const name of ['solar-tracker', 'recipe-box']) dates[made[name].id] = Date.now() - 40 * DAY
-  await writeFile(join(lab.env.DSH_HOME, 'data', 'squeaky', 'archived.json'), JSON.stringify(dates))
   const log = join(lab.env.TMPDIR, 'dsh-native-command-old')
   await mkdir(log, { recursive: true })
-  await lab.start()
+  // Forty days later one more is archived.
+  await lab.start(40 * DAY)
+  await lab.archive(made.scans)
 
   const { ticket, ...shown } = await lab.ask('cleanup.preview')
-  assert.deepEqual([shown.threads, shown.projects.map(({ title }) => title), shown.caches, shown.waiting], [
-    2, ['solar-tracker'], [], [{ title: 'recipe-box', path: at('recipe-box'), why: 'notBackedUp' }],
+  assert.deepEqual([shown.threads.map(({ title }) => title).sort(), shown.projects.map(({ title }) => title), shown.caches, shown.waiting], [
+    ['Work on recipe-box'], ['solar-tracker'], [], [{ title: 'recipe-box', path: at('recipe-box'), why: 'notBackedUp' }],
   ])
   const done = await lab.ask('cleanup.use', { ticket })
-  assert.deepEqual([done.threads, done.projects.map(({ title }) => title), done.later, done.failed], [2, ['solar-tracker'], 0, 0])
+  assert.deepEqual([done.threads, done.projects.map(({ title }) => title), done.later, done.failed], [shown.threads, ['solar-tracker'], 0, []])
   await assert.rejects(lab.ask('cleanup.use', { ticket }), refuses('expired'))
   assert.ok(!existsSync(at('solar-tracker')) && existsSync(at('recipe-box')) && existsSync(at('scans')))
   const { projects, archived } = await lab.sidebar()
-  assert.deepEqual([projects.sort(), archived], [['landing-page', 'recipe-box', 'scans'], [made.scans.id]])
+  // The project in the Trash can come back with its thread.
+  assert.deepEqual([projects.sort(), archived.sort()], [['landing-page', 'recipe-box', 'scans'], [made['solar-tracker'].id, made.scans.id].sort()])
   const { items } = await lab.dsh.call('session/list', { _request: {} })
-  assert.deepEqual(items.map(({ sessionId }) => sessionId).sort(), [made['landing-page'].id, made.scans.id].sort())
+  assert.deepEqual(items.map(({ sessionId }) => sessionId).sort(), ['landing-page', 'scans', 'solar-tracker'].map(name => made[name].id).sort())
   assert.deepEqual((await lab.view()).cleanup, { running: false, next: null, last: done })
 })
 
 test('a project of the last cleanup can come back', async () => {
   const [{ id }] = (await lab.view()).removed
-  assert.deepEqual((await lab.ask('restore', { ids: [id] })).done, [id])
+  assert.deepEqual((await lab.ask('restore', { ids: [id] })).done, [{ id, title: 'solar-tracker' }])
   assert.ok(existsSync(at('solar-tracker', 'README.md')))
-  assert.ok((await lab.sidebar()).projects.includes('solar-tracker'))
+  const { projects, archived } = await lab.sidebar()
+  assert.deepEqual([projects.includes('solar-tracker'), archived.sort()], [true, [made['solar-tracker'].id, made.scans.id].sort()], 'somebody had archived its thread before')
 })
 
 test('DeepSeek Harness said nothing about Squeaky', async () => {
