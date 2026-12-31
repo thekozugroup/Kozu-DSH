@@ -119,7 +119,4 @@ function dayOf(date) {
 }
 
 /** @param {Date} date @param {number} count */
-function daysBefore(date, count) {
-  // At noon, so that a change of the clocks does not skip a day.
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() - count, 12)
-}
+const daysBefore = (date, count) => new Date(date.getFullYear(), date.getMonth(), date.getDate() - count)

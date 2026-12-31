@@ -58,9 +58,14 @@ fn what_is_missing_can_be_searched_for() {
         |n: usize| format!("  \"user{n}\": {{\n    \"mail\": \"user{n}@example.org\",\n    \"plan\": \"plan {}\",\n    \"seats\": {}\n  }}", n % 7, n * 3);
     let users = (0..900).map(user).collect::<Vec<_>>().join(",\n");
     assert_eq!(printed("curl https://example.org/users", &format!("{{\n{users}\n}}")), "with lines such as `\"user0\": {`");
-    let line =
-        format!("[{}]", (0..900).map(|n| format!("{{\"id\":{n},\"name\":\"part {n} of the shop\",\"price\":{}}}", n * 13)).collect::<Vec<_>>().join(","));
+    let parts = |sign| (0..900).map(|n| format!("{{\"id\":{n},\"name\":\"part {n} of the shop\",\"price\":{}}}", n * 13)).collect::<Vec<_>>().join(sign);
+    let line = format!("[{}]", parts(","));
     assert_eq!(printed("curl https://example.org/parts", &line), format!("with the JSON in one line of {} characters", line.len()));
+    for output in [parts("\n"), format!("[\n{}\n]", parts(",\n"))] {
+        assert!(printed("node parts.js", &output).starts_with("with lines such as `{\"id\":0,\"name\":\"part 0 of the shop\",\"price\":0}"));
+    }
+    let words = lines(3000, |n| format!("  \"the word with the number {n}\",")).trim_end_matches(",\n").to_owned();
+    assert_eq!(printed("node words.js", &format!("[\n{words}\n]")), "with lines such as `\"the word with the number 0\",`");
     // Where the text has the same lines, there is nothing to say.
     let log = lines(900, |n| format!("2026-01-01T00:{:02}:{:02}Z INFO handled GET /items/{n} status=200 ms={}", n / 60, n % 60, 10 + n % 7));
     assert_eq!(printed("docker logs web", &log), "");

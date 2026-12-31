@@ -37,7 +37,7 @@ export function addRules(ctx, config) {
         if (isOn.get() === (remove !== undefined)) continue
         remove?.()
         if (remove !== undefined) active.delete(name)
-        else active.set(name, scope.systemPrompt.section({ name, order: ORDER, interpolate: false, text, retirement: `The instructions that begin with "${start}" no longer apply.` }))
+        else active.set(name, scope.systemPrompt.section({ name, order: ORDER, text, retirement: `The instructions that begin with "${start}" no longer apply.` }))
       }
     }
     update()

@@ -27,16 +27,14 @@ pub extern "C" fn answer() -> *const u8 {
 /// Spells an output shorter. The input is the command, so many bytes long, and
 /// then the output. A budget of 0 means that nothing may be left out. Returns
 /// the length of the answer, 0 where there is none. Its first line has the
-/// tokens before and after, what is left out, and after a tab how the lines of
-/// the output look, if those of the text look different.
+/// tokens of the output, what is left out, and after a tab how the lines of the
+/// output look, if those of the text look different.
 #[unsafe(no_mangle)]
 pub extern "C" fn shorten(command: usize, budget: usize) -> usize {
     let input = std::mem::take(&mut *open(&INPUT));
     let (command, output) = input.split_at(command.min(input.len()));
     let short = crate::shorten(&String::from_utf8_lossy(output), &String::from_utf8_lossy(command), (budget > 0).then_some(budget));
-    set_answer(
-        short.map_or(String::new(), |short| format!("{} {} {}\t{}\n{}", short.before, short.after, short.left_out.join("; "), short.printed, short.text)),
-    )
+    set_answer(short.map_or(String::new(), |short| format!("{} {}\t{}\n{}", short.before, short.left_out.join("; "), short.printed, short.text)))
 }
 
 /// The estimated tokens of the input.

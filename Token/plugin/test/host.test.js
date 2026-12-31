@@ -1,5 +1,6 @@
 // The engine's thread, the counts, the page's channel and the rules, in a real DeepSeek Harness (see dsh.js).
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
@@ -23,8 +24,7 @@ describe('the engine', () => {
     assert.equal(engine.state, 'ready')
     assert.equal(short.before, count)
     assert.match(short.missing, /^\d+ of 700 log lines$/)
-    assert.ok(short.after < count / 5)
-    assert.equal(await engine.count(short.text), short.after)
+    assert.ok(await engine.count(short.text) < count / 5)
     assert.equal(whole.missing, '')
     assert.equal(whole.before, count, 'of what the model would read otherwise')
     assert.equal(none, undefined)
@@ -51,9 +51,30 @@ describe('the engine', () => {
     assert.deepEqual(await engine.shorten({ ...job, shorten: wide }), first)
   })
 
+  test('gives the memory of a very long text back', async (t) => {
+    // Answers how many instances of the engine there have been.
+    const counting = script('counting', `const { parentPort } = require('node:worker_threads')
+      const { Instance } = WebAssembly, post = parentPort.postMessage.bind(parentPort)
+      let made = 0
+      WebAssembly.Instance = class extends Instance { constructor(...given) { super(...given); made++ } }
+      parentPort.postMessage = () => post(made)
+      import(${JSON.stringify(new URL('../lib/worker.js', import.meta.url).href)})`)
+    const engine = new Engine({ log: assert.fail, script: counting, limit: 20_000 })
+    t.after(() => engine.close())
+    assert.deepEqual([await engine.count('a'), await engine.count('x y '.repeat(10_000_000)), await engine.count('b'), await engine.count('c')], [1, 1, 2, 2])
+  })
+
+  /** Each word does something else to the thread. */
+  const thread = script('thread', `const { parentPort } = require('node:worker_threads')
+    parentPort.on('message', ({ count }) => {
+      if (count.startsWith('late')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_200)
+      if (count === 'loop') for (;;);
+      if (count.endsWith('crash')) throw new Error('crash')
+      if (count === 'end') process.exit(1)
+      if (count.startsWith('/')) setInterval(() => { require('node:fs').appendFileSync(count, '.') }, 5)
+      else parentPort.postMessage(count.length)
+    })`)
   test('a job that never ends, and one that ends the thread, do not hold up the others', async (t) => {
-    const thread = script('thread', `const { parentPort } = require('node:worker_threads')
-      parentPort.on('message', ({ count }) => { if (count === 'loop') for (;;); if (count === 'crash') throw new Error('crash'); if (count === 'end') process.exit(1); parentPort.postMessage(count.length) })`)
     const engine = new Engine({ log: assert.fail, script: thread, limit: 1_000 })
     t.after(() => engine.close())
     const start = Date.now()
@@ -62,6 +83,36 @@ describe('the engine', () => {
     assert.deepEqual(await Promise.all(['ab', 'loop', 'abc', 'crash', 'a', 'end', 'abcd'].map(text => engine.count(text))), [2, undefined, 3, undefined, 1, undefined, 4])
     clearInterval(clock)
     assert.ok(Date.now() - start < 5000 && ticks > 5, 'DSH goes on meanwhile')
+    const patient = new Engine({ log: assert.fail, script: thread, limit: 60_000 })
+    t.after(() => patient.close())
+    assert.deepEqual([await patient.count('crash'), await patient.count('ab')], [undefined, 2], 'an error is noticed at once')
+  })
+
+  test('what comes too late from a thread is not taken for the answer to the next job', async (t) => {
+    const waiting = ['late', 'late crash'].map((late) => {
+      const engine = new Engine({ log: assert.fail, script: thread, limit: 1_000 })
+      t.after(() => engine.close())
+      return { engine, late }
+    })
+    await Promise.all(waiting.map(({ engine }) => engine.started))
+    const answers = Promise.all(waiting.flatMap(({ engine, late }) => [engine.count(late), engine.count('ab')]))
+    // This thread is busy until both the end of the time and the answer wait for it. Timers come first.
+    await new Promise((resolve) => { setImmediate(() => { resolve(Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500)) }) })
+    assert.deepEqual(await answers, [undefined, 2, undefined, 2])
+  })
+
+  test('a thread that took too long stops, and so does that of a closed engine', async () => {
+    const engine = new Engine({ log: assert.fail, script: thread, limit: 500 })
+    const works = async (file) => { const before = statSync(file).size; await sleep(200); return statSync(file).size > before }
+    const [one, two] = ['one', 'two'].map(name => join(folder, `beats-${name}`))
+    assert.equal(await engine.count(one), undefined)
+    await sleep(50)
+    assert.equal(await works(one), false)
+    const last = engine.count(two)
+    await sleep(200)
+    assert.equal(await works(two), true)
+    await engine.close()
+    assert.deepEqual([await last, await works(two)], [undefined, false])
   })
 
   test('without its file or its thread it says so once, and answers nothing', async () => {
@@ -106,8 +157,9 @@ describe('the counts', { skip: missing }, () => {
     await one.flush()
     at('2026-03-07', clock)
     const two = counts('days', clock)
-    // A look-up in an output of an earlier day.
+    // A look-up in an output of an earlier day, and a result without any text.
     two.add('commands', [-20, 20])
+    two.add('web', [0, 0])
     const nothing = date => ({ date, left: 0, read: 0 })
     assert.deepEqual(await two.report(), {
       since: '2026-03-04', days: [day, nothing('2026-03-05'), nothing('2026-03-06'), { date: '2026-03-07', left: -20, read: 20 }],
@@ -116,7 +168,32 @@ describe('the counts', { skip: missing }, () => {
     await two.flush()
     const file = join(folder, 'days/savings.json')
     assert.equal(statSync(file).mode & 0o777, 0o600)
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { since: '2026-03-04', days: { '2026-03-04': { commands: [110, 55], files: [0, 40] }, '2026-03-07': { commands: [-20, 20] } } })
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { since: '2026-03-04', days: { '2026-03-04': { commands: [110, 55], files: [0, 40] }, '2026-03-07': { commands: [-20, 20], web: [0, 0] } } })
+  })
+
+  test('several at once are written together, five seconds later', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const one = counts('together', at('2026-03-04'))
+    const flush = t.mock.method(one, 'flush')
+    const writes = (time) => { t.mock.timers.tick(time); return flush.mock.callCount() }
+    for (const kind of ['web', 'mcp', 'web']) one.add(kind, [1, 2])
+    assert.deepEqual([writes(4_999), writes(1), writes(60_000)], [0, 1, 1])
+    one.add('web', [1, 2])
+    assert.equal(writes(5_000), 2)
+    one.add('web', [1, 2])
+    // The plugin ends, and nothing is left to do.
+    await one.flush()
+    assert.equal(writes(60_000), 3)
+  })
+
+  test('the page gets all of them also while they are written', async () => {
+    const one = counts('during', at('2026-03-04'))
+    for (let round = 1; round <= 10; round++) {
+      one.add('web', [1, 2])
+      void one.flush()
+      await null
+      assert.deepEqual((await one.report()).tools, [{ id: 'web', left: round, read: 2 * round }])
+    }
   })
 
   test('thirty days, also over a change of the clocks', async () => {
@@ -162,6 +239,7 @@ describe('the counts', { skip: missing }, () => {
     one.add('mcp', [1, 1])
     const writing = one.flush()
     // The next day begins while it writes.
+    await null
     at('2026-03-05', clock)
     one.add('mcp', [2, 2])
     await writing
@@ -224,7 +302,7 @@ describe('in a session', { skip: missing }, () => {
       const [read, original] = await tokens(dsh.read(1, 'c1'), alone.read(1, 'c1'))
       const { tools: [{ id, ...sum }, ...others] } = await dsh.savings()
       assert.deepEqual([id, sum.read, others], ['commands', read, []])
-      assert.equal(sum.left > original / 2, saves)
+      assert.ok(saves ? sum.left > original / 2 : Math.abs(sum.left) < original / 5, sum.left)
       assert.ok(Math.abs(sum.left + read - original) < original * (saves ? 0.02 : 0.2), `${sum.left} and ${read} of ${original}`)
     }
   })
@@ -241,6 +319,16 @@ describe('in a session', { skip: missing }, () => {
     assert.deepEqual(found.find(({ id }) => id === 'commands'), { id: 'commands', left: -looked, read: looked })
   })
 
+  test('counts what the model reads where another plugin changes the short text', async () => {
+    const dsh = await session([calls(['c1', 'read']), calls(['c2', 'bash']), says('done')], {
+      tools: { bash: LOG, read: () => { dsh.add('late', 'x'); return '' } },
+      later: ctx => ctx.on('tools/post-execute', async ({ callId }, _result, next) => { const decision = await next(); return callId === 'c2' ? { kind: 'accept', content: [{ type: 'text', text: `Seen: ${plain(decision.content)}` }] } : decision }, { prepend: true }),
+    })
+    await dsh.send('go')
+    const [read] = await tokens(dsh.read(2, 'c2'))
+    assert.deepEqual((await dsh.savings()).tools, [{ id: 'commands', left: 0, read }])
+  })
+
   test('what the model looks up again is a cost of the result it belongs to', async () => {
     const dsh = await session([calls(['c1', 'bash', { command: 'npm start' }]), ({ messages }) => {
       const file = /Complete original output: (.+?)\]/.exec(plain(messages.at(-1).content))[1]
@@ -253,6 +341,10 @@ describe('in a session', { skip: missing }, () => {
     const all = read.reduce((sum, count) => sum + count)
     assert.deepEqual(tools, [{ id: 'commands', left: original - all, read: all }], 'together they are what DSH would have sent')
     assert.ok(tools[0].left < 0, 'the model read more than the original')
+    // DSH names a saved file after its tool.
+    const other = await session([calls(['c1', 'mcp__shop__logs']), ({ messages }) => calls(['c2', 'read', { path: /Complete original output: (.+?)\]/.exec(plain(messages.at(-1).content))[1] }]), says('done')], { tools: { mcp__shop__logs: serverLog(3000), read: 'x' } })
+    await other.send('go')
+    assert.deepEqual((await other.savings()).tools.map(({ id }) => id), ['mcp'])
   })
 
   test('counts with the switch off as well, also what stands in a refused call', async () => {
@@ -273,6 +365,28 @@ describe('in a session', { skip: missing }, () => {
     assert.deepEqual(await dsh.savings(), { engine: 'failed', since: (await dsh.savings()).since, days: [], tools: [] })
   })
 
+  test('the thread goes with the plugin', async (t) => {
+    const close = t.mock.method(Engine.prototype, 'close')
+    const dsh = await start([])
+    assert.equal(close.mock.callCount(), 0)
+    await dsh.fiber.dispose()
+    assert.equal(close.mock.callCount(), 1)
+  })
+
+  test('the engine runs beside the options of the app, and neither it nor a count that waits keeps the app from ending', () => {
+    const at = name => JSON.stringify(new URL(name, import.meta.url).href)
+    const code = `
+      const { folder } = await import(${at('./dsh.js')})
+      const [{ Engine }, { Savings }] = [await import(${at('../lib/engine.js')}), await import(${at('../lib/savings.js')})]
+      if (await new Engine({ log: console.error }).count('a') === undefined) process.exit(4)
+      new Savings({ file: folder + '/savings.json', log: console.error }).add('web', [1, 1])
+      const done = performance.now()
+      process.on('exit', () => { process.exitCode = performance.now() - done < 2_000 ? 0 : 3 })`
+    const first = 'import { isMainThread } from "node:worker_threads"; if (!isMainThread) throw new Error("only for the main thread")'
+    const { status, stderr } = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(first)}`, '--input-type=module', '--eval', code], { timeout: 30_000, encoding: 'utf8' })
+    assert.equal(status, 0, stderr)
+  })
+
   test('a result that no model has read is not counted yet', async () => {
     const dsh = await session([calls(['c1', 'bash', { command: 'npm start' }]), says('done')], { tools: { bash: LOG }, later: ctx => ctx.on('session/event', (_session, { type }) => { if (type === 'step/end' && dsh.requests.length === 1) queueMicrotask(() => dsh.agent.cancel({ kind: 'user' })) }) })
     await dsh.send('go')
@@ -291,7 +405,7 @@ describe('in a session', { skip: missing }, () => {
 
   test('answers only the owner, and only what there is', async () => {
     const dsh = await session([says('hi')])
-    assert.deepEqual((await dsh.ask('savings', 'guest')).error.code, 'refused')
+    assert.deepEqual(await dsh.ask('savings', 'guest'), { ok: false, error: { code: 'refused', message: 'Only the owner of this DeepSeek Harness can see this.', details: {} } })
     assert.deepEqual(await dsh.ask('delete'), { ok: false, error: { code: 'internal', message: 'There is no method delete.', details: {} } })
   })
 })

@@ -36,9 +36,9 @@ function shorten({ shorten: output, command, budget, shown }) {
   const length = engine.shorten(give(command, output), budget)
   if (length === 0) return undefined
   const answer = decoder.decode(new Uint8Array(engine.memory.buffer, engine.answer(), length))
-  // The first line has the tokens before and after, what is missing, and how the lines of the output look.
-  const [{ length: end }, before, after, missing, printed] = /** @type {RegExpExecArray} */ (/^(\d+) (\d+) ([^\t]*)\t([^\n]*)\n/.exec(answer))
-  return { text: answer.slice(end), missing, printed, before: shown === output ? Number(before) : count(shown), after: Number(after) }
+  // The first line has the tokens of the output, what is missing from the text, and how the lines of the output look.
+  const [{ length: end }, tokens, missing, printed] = /** @type {RegExpExecArray} */ (/^(\d+) ([^\t]*)\t([^\n]*)\n/.exec(answer))
+  return { text: answer.slice(end), missing, printed, before: shown === output ? Number(tokens) : count(shown) }
 }
 
 parentPort?.on('message', (/** @type {any} */ job) => {

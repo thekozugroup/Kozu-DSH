@@ -50,7 +50,8 @@ pub fn shorten(page: &mut Page) {
             if count == 1 {
                 in_one_line(short, own[0].text)
             } else {
-                short.printed_as(own.iter().find(|line| line.text.contains("\":")).unwrap_or(&own[0]).text)
+                // The first line often is only a bracket.
+                short.printed_as(own.iter().find(|line| line.text.contains("\":")).unwrap_or(&own[1]).text)
             },
         )
     });

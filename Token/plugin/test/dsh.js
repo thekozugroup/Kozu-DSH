@@ -58,7 +58,7 @@ after(async () => { for (const ctx of running) await ctx.fiber.dispose() })
  * One DSH with one session.
  * @param script - the answers of the model, in order.
  * @param options.tools - name -> what the tool returns: a text, or a function of its arguments that returns a text, blocks, or `{ value, text }`.
- * @param options.before, options.after - more plugins, before DSH's own rule for long results and after this plugin.
+ * @param options.before, options.later - more plugins, which load before and after this one. DSH's own rule for long results is always there first.
  * @param options.abilities - what the service of the model can do. By default that of deepseek-flash.
  * @param options.programs - whether the model has one tool that runs its programs, and these call the others (PTC mode).
  */
@@ -79,8 +79,8 @@ export async function start(script, {
   }
   if (store === true) await ctx.plugin(await load('spill-local'), { root: join(folder, 'spill'), cleanupPeriodDays: 0 })
   else if (store) await ctx.plugin(store)
-  if (before) await ctx.plugin({ name: 'before', apply: before })
   await ctx.plugin(await load('spill-policy'), { maxInlineTokens: 12_500 })
+  if (before) await ctx.plugin({ name: 'before', apply: before })
   const settings = Object.fromEntries(Object.entries({ shortenResults: true, shortAnswers: false, lessCode: false, ...config }).map(([key, value]) => [key, setting(value)]))
   let fiber
   if (plugin) {
@@ -90,14 +90,14 @@ export async function start(script, {
   if (later) await ctx.plugin({ name: 'later', apply: later })
   await ctx.plugin(await load('agent-loop'), {})
 
-  const add = (name, answer) => ctx.tools.register(defineTool({
+  const add = (name, answer, more = {}) => ctx.tools.register({ ...defineTool({
     name, description: name, parameters: { command: { type: 'string' }, path: { type: 'string' } },
     output: { schema: { type: 'json' }, render: (_args, value) => value.blocks ?? text(value.text) },
     async execute(args, run) {
       const result = typeof answer === 'function' ? await answer(args, run) : answer
       return typeof result === 'string' ? { text: result } : Array.isArray(result) ? { blocks: result } : { ...result.value, text: result.text }
     },
-  }))
+  }), ...more })
   for (const [name, answer] of Object.entries(tools)) add(name, answer)
 
   const requests = []
@@ -116,6 +116,8 @@ export async function start(script, {
   const say = (value) => { agent.followup(createUserMessage({ content: text(value), source: { kind: 'user' } })) }
   return {
     ctx, agent, requests, events, settings, fiber, add, say,
+    /** What the plugin wrote into the log of DSH. */
+    warnings: () => ctx.logger.buffer.map(({ args }) => String(args[0])).filter(line => line.startsWith('token: ')),
     /** Changes settings as DSH does it: only listeners of the plugin's own context hear of it. */
     change: (values) => {
       for (const [name, value] of Object.entries(values)) settings[name].value = value

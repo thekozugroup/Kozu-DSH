@@ -14,10 +14,8 @@ import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session'
 import { sessionDir } from '@deepseek-ai/dsh-spill-local'
 import { comesFrom, commandOf, cutStreams, isCut, isKnown, kindOf, savedAt, savedBy, shownStream, textOf, withNote } from './text.js'
 
-/** Below this many characters there is nothing to gain. */
-const SMALL = 1_600
-/** What a replacement has to save, in tokens. */
-const GAIN = 100
+/** What a replacement has to save, in tokens. Most results are short, so small savings add up. */
+const GAIN = 20
 /** About how many tokens are left of a long output of a command. */
 const BUDGET = 4_000
 /** The same for other tools, and only where DSH itself leaves something out. It would show about as much. */
@@ -131,15 +129,16 @@ export function shortenResults(ctx, { engine, isOn, read }) {
     const text = may ? await withStreams(exec, result, found) : { ...found, complete: true }
     const budget = !may || !text.complete ? 0 : kindOf(name) === 'commands' ? BUDGET : text.full === shown ? 0 : DSH_BUDGET
     const short = await engine.shorten({ shorten: text.full, command: commandOf(name, args, result.value), budget, shown })
-    if (short === undefined || short.before - short.after < GAIN) return undefined
-    if (short.missing === '') return { full: found.full, text: short.text, tokens: short.after, before: short.before }
-    const path = text.file ?? (await ctx.get('spillStore').saveText({
-      owner: { sessionId: agent.session.header.id }, source: { kind: 'tool', toolName: name, callId, label: 'complete' },
-      suggestedName: `${name}.txt`, content: text.full,
-    })).locator
-    const content = withNote(short, path)
-    const tokens = await engine.count(content)
-    return tokens === undefined || short.before - tokens < GAIN ? undefined : { full: found.full, text: content, tokens, before: short.before }
+    if (short === undefined) return undefined
+    if (short.missing !== '') {
+      const path = text.file ?? (await ctx.get('spillStore').saveText({
+        owner: { sessionId: agent.session.header.id }, source: { kind: 'tool', toolName: name, callId, label: 'complete' },
+        suggestedName: `${name}.txt`, content: text.full,
+      })).locator
+      short.text = withNote(short, path)
+    }
+    const tokens = await engine.count(short.text)
+    return tokens === undefined || short.before - tokens < GAIN ? undefined : { full: found.full, text: short.text, tokens, before: short.before }
   }
 
   /** The value, or `undefined` when the time is over or the user stops. Never rejects. @template T @param {Promise<T>} promise @param {AbortSignal} signal @param {number} until @returns {Promise<T | undefined>} */
@@ -158,16 +157,16 @@ export function shortenResults(ctx, { engine, isOn, read }) {
 
   /**
    * What the short texts in the output of a program save. With the originals in it, DSH would have cut some outputs.
-   * @param {Call[]} calls @param {string} printed @param {string} shown @param {AbortSignal} signal @returns {Promise<Shorter | undefined>}
+   * @param {Iterable<Call>} calls @param {string} shown @param {AbortSignal} signal @returns {Promise<Shorter | undefined>}
    */
-  const savedIn = async (calls, printed, shown, signal) => {
-    const shorter = calls.flatMap(({ used }) => used !== undefined && printed.includes(used.text) ? used : [])
+  const savedIn = async (calls, shown, signal) => {
+    const shorter = [...calls].flatMap(({ used }) => used !== undefined && shown.includes(used.text) ? used : [])
     const tokens = shorter.length === 0 ? undefined : await within(engine.count(shown), signal, Date.now() + WAIT)
     if (tokens === undefined) return undefined
     const sum = (/** @type {(one: Shorter) => number} */ of) => shorter.reduce((all, one) => all + of(one), 0)
-    const length = printed.length + sum(({ full, text }) => full.length - text.length)
+    const length = shown.length + sum(({ full, text }) => full.length - text.length)
     const before = (tokens + sum(({ before, tokens }) => before - tokens)) * Math.min(1, SHOWN / length)
-    return { full: shown, text: shown, tokens, before: Math.max(tokens, Math.round(before)) }
+    return { full: shown, text: shown, tokens, before: Math.round(before) }
   }
 
   ctx.on('tools/post-execute', async (/** @type {any} */ exec, /** @type {any} */ result, /** @type {() => Promise<any>} */ next) => {
@@ -188,12 +187,10 @@ export function shortenResults(ctx, { engine, isOn, read }) {
       } else {
         finished.set(callId, call)
         // Only a program has calls of its own.
-        const calls = [...inner.get(callId)?.values() ?? []]
-        call.isLookup ||= calls.some(({ isLookup }) => isLookup)
-        call.used = await savedIn(calls, textOf(result.content), shown, signal)
+        call.used = await savedIn(inner.get(callId)?.values() ?? [], shown, signal)
       }
       if (!isOn() || !isKnown(name) || result.isError || decision.kind !== 'accept' || Object.hasOwn(decision, 'value')
-        || shown.length < SMALL || !blocks.every((/** @type {any} */ block) => block.type === 'text')) return decision
+        || !blocks.every((/** @type {any} */ block) => block.type === 'text')) return decision
       const shorter = shorten(exec, result, shown).catch((error) => { warn(error); return undefined })
       if (parent !== undefined || toolsChanged(agent)) {
         // Shortened before it is logged, so nothing has to be replaced. Then the chat shows the short text as well,
@@ -220,14 +217,15 @@ export function shortenResults(ctx, { engine, isOn, read }) {
   ctx.on('session/event', (/** @type {any} */ session, /** @type {any} */ event) => {
     if (event.type === 'step/start') {
       // The request goes out now, and the model reads what is there.
-      for (const call of newIn(session).unread) read({ ...call, original: call.original ?? textOf(call.event.data.message.content) })
+      for (const call of newIn(session).unread) read({ ...call, original: textOf(call.event.data.message.content) })
       sessions.delete(session)
     } else if (event.type === 'tool/result' && isAppendSurfaceEvent(event)) {
       const { finished, unread } = newIn(session)
-      const id = event.data.message.toolCallId
-      unread.push({ kind: 'other', isLookup: false, ...finished.get(id), event })
-      // Ids may come again.
-      finished.delete(id)
+      const { toolCallId, content } = event.data.message
+      const call = finished.get(toolCallId)
+      // Another plugin may have changed the short text.
+      const used = call?.used?.text === textOf(content) ? call.used : undefined
+      unread.push({ kind: 'other', isLookup: false, ...call, used, event })
     }
   })
 
@@ -245,7 +243,7 @@ export function shortenResults(ctx, { engine, isOn, read }) {
           const { seq, data } = call.event
           const { message } = data
           // Something else may have replaced or changed the result meanwhile.
-          if (used === undefined || message.isError || !session.surface.nodes.includes(seq) || !comesFrom(textOf(message.content), used.full)) continue
+          if (used === undefined || !session.surface.nodes.includes(seq) || !comesFrom(textOf(message.content), used.full)) continue
           replaced.push(() => { call.used = used })
           // These two belong together: DSH subtracts the tokens of the first from its estimate, and adds the second.
           events.push(
