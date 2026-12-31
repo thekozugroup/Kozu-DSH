@@ -201,6 +201,7 @@ export const en = {
   namesText: 'One file or folder name on each line. Use * for any characters, as in customers-*.csv.',
   namesLabel: 'Names',
   namesBad: 'A name cannot contain a slash: {name}',
+  namesAll: '{name} fits every file. Add a part of the name.',
 
   // Cleanup
   temporary: 'Temporary files',

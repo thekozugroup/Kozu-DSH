@@ -112,6 +112,22 @@ test('several projects go at once, and Undo brings them all back', options, asyn
   assert.ok(existsSync(join(lab.projects, 'solar-tracker')) && existsSync(join(lab.projects, 'weather-station')))
 })
 
+test('a name of one\'s own says what is private', options, async () => {
+  await lab.write('weather-station', { 'customers-may.csv': 'Kim,Oslo\n' })
+  await named('button', 'Check again').click()
+  await settings.getByText(`1 new file is only on ${HERE}.`).waitFor()
+  await named('button', 'Edit…').click()
+  const names = question().getByRole('textbox', { name: 'Names' })
+  await names.fill('*')
+  await question().getByRole('button', { name: 'Save' }).click()
+  await question().getByRole('alert').getByText('* fits every file. Add a part of the name.').waitFor()
+  await names.fill('customers-*.csv')
+  await question().getByRole('button', { name: 'Save' }).click()
+  await settings.getByText(`1 private file is only on ${HERE}.`, { exact: false }).last().waitFor()
+  await named('checkbox', 'weather-station').waitFor()
+  await settings.getByText('1 name of your own counts as private.', { exact: false }).waitFor()
+})
+
 test('a cleanup is shown before it happens', options, async () => {
   await settings.getByRole('tab', { name: 'Projects' }).focus()
   await press('ArrowRight')

@@ -3,7 +3,8 @@
  * model. Everything lives in one temporary folder and only listens on 127.0.0.1.
  * On a Mac, what the tests remove goes to your own Trash, and is taken out again.
  *
- *   SQUEAKY_CORE_PROGRAM  the built `dsh-squeaky` (required)
+ *   SQUEAKY_PACKAGE       the file pack.sh made, or
+ *   SQUEAKY_CORE_PROGRAM  the built `dsh-squeaky`, to use with the files of this folder
  *   DSH_COMMAND           the `dsh` command [default: the one in the installed app]
  *   LAB_KEEP=1            keep the folder, for a look at the logs
  */
@@ -14,7 +15,7 @@ import { existsSync } from 'node:fs'
 import { chmod, copyFile, cp, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -23,7 +24,8 @@ import { Thread } from '../../../Remote/tests/e2e/thread.mjs'
 import { serveGit } from './git-server.mjs'
 
 const run = promisify(execFile)
-const PROGRAM = process.env.SQUEAKY_CORE_PROGRAM ?? (() => { throw new Error('set SQUEAKY_CORE_PROGRAM to the built dsh-squeaky') })()
+const PACKED = process.env.SQUEAKY_PACKAGE
+const PROGRAM = process.env.SQUEAKY_CORE_PROGRAM
 const DSH = process.env.DSH_COMMAND ?? '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const PLUGIN = fileURLToPath(new URL('../../plugin', import.meta.url))
 const MODEL = fileURLToPath(new URL('../../../Remote/tests/e2e/model.mjs', import.meta.url))
@@ -117,15 +119,9 @@ export class Lab {
     await this.model.start(process.execPath, [MODEL, '0', KEY], { env: this.env })
     const port = await until('the model', async () => Number((await this.model.log()).trim()))
 
-    const plugin = at('plugin')
-    if (!existsSync(join(PLUGIN, 'lib', 'client.js'))) throw new Error('run `npm run build` in plugin first')
-    await cp(PLUGIN, plugin, { recursive: true, filter: path => ![join(PLUGIN, 'bin'), join(PLUGIN, 'node_modules'), join(PLUGIN, 'test')].includes(path) })
-    await mkdir(join(plugin, 'bin'))
-    await copyFile(PROGRAM, join(plugin, 'bin', BIN))
-    await chmod(join(plugin, 'bin', BIN), 0o755)
     // DSH from npm needs a pnpm, and that may have to reach the registry.
     const network = Object.fromEntries(Object.entries(process.env).filter(([name]) => /proxy$|ca_?certs?$|^ssl_cert/i.test(name)))
-    await run(DSH, ['plugin', '--profile', 'web', 'add', plugin], { cwd: this.folder, env: { ...network, ...this.env, PATH: `${this.env.PATH}:${process.env.PATH}` }, timeout: 120_000 })
+    await run(DSH, ['plugin', '--profile', 'web', 'add', PACKED === undefined ? await this.#plugin(at('plugin')) : resolve(PACKED)], { cwd: this.folder, env: { ...network, ...this.env, PATH: `${this.env.PATH}:${process.env.PATH}` }, timeout: 120_000 })
     this.patch = at('dsh', 'profiles', 'web', 'cordis.patch.yml')
     // DSH reads YAML, and JSON is YAML.
     await writeFile(this.patch, JSON.stringify([
@@ -138,6 +134,17 @@ export class Lab {
     ]))
     this.web = new Program(at('dsh.log'))
     this.port = await freePort()
+  }
+
+  /** The plugin from this folder, with the built program in it. */
+  async #plugin(to) {
+    if (PROGRAM === undefined) throw new Error('set SQUEAKY_PACKAGE or SQUEAKY_CORE_PROGRAM')
+    if (!existsSync(join(PLUGIN, 'lib', 'client.js'))) throw new Error('run `npm run build` in plugin first')
+    await cp(PLUGIN, to, { recursive: true, filter: path => !['bin', 'node_modules', 'test'].some(name => path === join(PLUGIN, name)) })
+    await mkdir(join(to, 'bin'))
+    await copyFile(PROGRAM, join(to, 'bin', BIN))
+    await chmod(join(to, 'bin', BIN), 0o755)
+    return to
   }
 
   async start() {

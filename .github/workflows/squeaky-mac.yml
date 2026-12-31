@@ -1,4 +1,4 @@
-# Runs Squeaky's engine on real Macs while it is being built. Not part of `main`.
+# Runs Squeaky on real Macs while it is being built. Not part of `main`.
 name: Squeaky on a Mac
 on:
   push:
@@ -13,13 +13,40 @@ jobs:
         os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: Squeaky
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --locked -- --test-threads=4
+      - run: cd Squeaky && cargo test --locked -- --test-threads=4
+      - name: Pack on a Mac
+        if: matrix.os == 'macos-latest'
+        run: |
+          npm install --global --no-audit --no-fund bun
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+          Squeaky/pack.sh
+          codesign --verify --strict --verbose=2 Squeaky/plugin/bin/dsh-squeaky
+          codesign --display --verbose=2 Squeaky/plugin/bin/dsh-squeaky
+          file Squeaky/plugin/bin/*
+          tar -tzf Squeaky/dist/*.tgz
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          (cd Squeaky/plugin && npm ci --no-audit --no-fund && npm run typecheck && npm test) &
+          (npm install --global --no-audit --no-fund bun && python3 -m venv "$RUNNER_TEMP/zig" && "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1) &
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl &
+          wait
+          PATH="$RUNNER_TEMP/zig/bin:$PATH" Squeaky/pack.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: squeaky
+          path: Squeaky/dist/*.tgz
+          retention-days: 3
   whole:
+    needs: pack
     strategy:
       fail-fast: false
       matrix:
@@ -31,23 +58,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Build Squeaky, get DSH
+      - uses: actions/download-artifact@v4
+        with:
+          name: squeaky
+          path: ${{ runner.temp }}/squeaky
+      - name: Get DSH
         run: |
-          (cd Squeaky && cargo build --release --locked) &
-          (cd Squeaky/plugin && npm ci --no-audit --no-fund && npm install --global --no-audit --no-fund bun pnpm && npm run typecheck && npm test && npm run build) &
-          (mkdir "$HOME/dsh" && cd "$HOME/dsh" && npm init -y > /dev/null && npm install --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2 playwright) &
-          wait
+          mkdir "$HOME/dsh" "$RUNNER_TEMP/pictures" && cd "$HOME/dsh" && npm init -y > /dev/null
+          npm install --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2 playwright && npm install --global --no-audit --no-fund pnpm
           node --version; "$HOME/dsh/node_modules/.bin/dsh" --version
-          echo "SQUEAKY_CORE_PROGRAM=$PWD/Squeaky/target/release/dsh-squeaky" >> "$GITHUB_ENV"
+          echo "SQUEAKY_PACKAGE=$(ls "$RUNNER_TEMP"/squeaky/*.tgz)" >> "$GITHUB_ENV"
           echo "DSH_COMMAND=$HOME/dsh/node_modules/.bin/dsh" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT=$HOME/dsh/package.json" >> "$GITHUB_ENV"
+          echo "LAB_PICTURES=$RUNNER_TEMP/pictures" >> "$GITHUB_ENV"
       - name: A day of use
-        run: mkdir -p "$RUNNER_TEMP/pictures" && LAB_PICTURES="$RUNNER_TEMP/pictures" node --test --test-reporter=spec Squeaky/tests/e2e/*.test.mjs
+        run: node --test --test-reporter=spec Squeaky/tests/e2e/*.test.mjs
       - name: Pictures
         if: always()
-        run: |
-          node .github/lab/pictures.mjs "$RUNNER_TEMP/pictures"
-          ls -la "$RUNNER_TEMP/pictures"
+        run: node .github/lab/pictures.mjs "$RUNNER_TEMP/pictures"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -339,6 +339,8 @@ function Names({ say, settings: { ownNames }, writable, change }: Shared) {
     const names = [...new Set(text.split('\n').map(name => name.trim().replace(/\/$/, '')).filter(Boolean))]
     const bad = names.find(name => name.includes('/'))
     if (bad !== undefined) return setProblem(say('namesBad', { name: bad }))
+    const all = names.find(name => /^[*?.]*$/.test(name))
+    if (all !== undefined) return setProblem(say('namesAll', { name: all }))
     void change('ownNames', names).then((saved) => {
       if (saved) setOpen(false)
       else setProblem(say('notSaved'))

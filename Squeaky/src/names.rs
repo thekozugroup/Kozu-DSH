@@ -250,7 +250,9 @@ pub struct Own(Vec<String>);
 impl Own {
     pub fn new<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> Self {
         let clean = |name: S| name.as_ref().trim().trim_start_matches("./").trim_end_matches('/').to_lowercase();
-        Self(names.into_iter().map(clean).filter(|name| !name.is_empty()).collect())
+        // One like `*.*` fits every file, and then nothing would count as work any more.
+        let says_something = |name: &String| name.chars().any(|part| !"*?./".contains(part));
+        Self(names.into_iter().map(clean).filter(says_something).collect())
     }
 
     fn holds(&self, path: &str) -> bool {
@@ -449,6 +451,7 @@ mod tests {
             assert_eq!(secret(name, Some(1), &own), Some(Secret::Own), "{name}");
         }
         assert_eq!(secret("may.xlsx", Some(1), &own), None);
+        assert_eq!(secret("main.rs", Some(1), &Own::new(["*", "*.*", "**/*", "??*"])), None);
     }
 
     #[test]
