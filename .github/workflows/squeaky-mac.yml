@@ -19,15 +19,6 @@ jobs:
           set +e
           cat > trash.js <<'JS'
           ObjC.import('Foundation')
-          function run([path]) {
-              const now = Ref(), problem = Ref()
-              const from = $.NSURL.fileURLWithPath(path)
-              if ($.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(from, now, problem)) return ObjC.unwrap(now[0].path)
-              throw new Error([problem[0].domain.js, problem[0].code, ObjC.unwrap(problem[0].localizedDescription), String(problem[0].userInfo.description.js)].join(' | '))
-          }
-          JS
-          cat > trash2.js <<'JS'
-          ObjC.import('Foundation')
           function run(argv) {
             var out = $(), err = $()
             var ok = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(argv[0]), out, err)
@@ -35,34 +26,28 @@ jobs:
           }
           JS
           make() { mkdir -p "$1/in"; echo x > "$1/in/file"; }
-          one() { echo "== $1"; shift; "$@"; echo "exit $?"; }
-          make "$HOME/dev/one";   one "real home, folder in home"            time osascript -l JavaScript trash.js "$HOME/dev/one"
-          make "$HOME/dev/one";   one "again, same name"                     osascript -l JavaScript trash.js "$HOME/dev/one"
-          make "$HOME/dev/two";   one "the other script"                     osascript -l JavaScript trash2.js "$HOME/dev/two"
-          T=$(cd "$TMPDIR" && pwd -P)
-          make "$T/three";        one "real home, folder in TMPDIR"          osascript -l JavaScript trash.js "$T/three"
-          make /private/tmp/four; one "real home, folder in /private/tmp"    osascript -l JavaScript trash.js /private/tmp/four
-          mkdir -p "$T/home/dev"; make "$T/home/dev/five"
-          one "stand-in home in TMPDIR"                                      env HOME="$T/home" osascript -l JavaScript trash.js "$T/home/dev/five"
-          make "$T/home/dev/six"; mkdir -p "$T/home/.Trash" "$T/home/Library"
-          one "stand-in home with a .Trash"                                  env HOME="$T/home" osascript -l JavaScript trash.js "$T/home/dev/six"
-          make "$T/home/dev/seven"
-          one "stand-in home, CFFIXED_USER_HOME"                             env HOME="$T/home" CFFIXED_USER_HOME="$T/home" osascript -l JavaScript trash.js "$T/home/dev/seven"
-          mkdir -p "$HOME/lab/home/dev" "$HOME/lab/home/.Trash"; make "$HOME/lab/home/dev/eight"
-          one "stand-in home inside the real one"                            env HOME="$HOME/lab/home" osascript -l JavaScript trash.js "$HOME/lab/home/dev/eight"
-          make "$HOME/dev/nine";  one "/usr/bin/trash"                       /usr/bin/trash -v "$HOME/dev/nine"
-          one "what is in the Trash"                                         ls -la "$HOME/.Trash" "$T/home/.Trash"
-          one "missing"                                                      osascript -l JavaScript trash.js "$HOME/dev/nothing"
-          mkdir -p "$HOME/dev/locked/in"; echo x > "$HOME/dev/locked/in/f"; chflags uchg "$HOME/dev/locked"
-          one "locked folder"                                                osascript -l JavaScript trash.js "$HOME/dev/locked"
-          chflags nouchg "$HOME/dev/locked"
-          one "moving back"                                                  mv "$HOME/.Trash/one" "$HOME/dev/one"
-      - name: How long looking at programs takes
-        run: |
-          time (/usr/sbin/lsof -n -P -w -a -d cwd -u "$(id -u)" -F pcn | wc -l)
-          /usr/sbin/lsof -n -P -w -a -d cwd -u "$(id -u)" -F pcn | grep '^c' | sort | uniq -c | sort -rn | head -40
-          getconf DARWIN_USER_TEMP_DIR; echo "$TMPDIR"; ls -ld /tmp "$TMPDIR"
-          xcode-select -p; /usr/bin/git --version
+          go() { echo "== $1"; osascript -l JavaScript trash.js "$2"; echo "exit $?; still there: $([ -e "$2" ] && echo yes || echo no)"; }
+          D="$HOME/dev"; T=$(cd "$TMPDIR" && pwd -P)
+          for i in 1 2 3; do make "$D/one"; go "home, time $i" "$D/one"; done
+          go "missing" "$D/nothing"
+          make "$D/locked"; chflags uchg "$D/locked"; go "locked folder" "$D/locked"; chflags nouchg "$D/locked"
+          make "$D/lockedfile"; chflags uchg "$D/lockedfile/in/file"; go "locked file inside" "$D/lockedfile"
+          make "$D/noparent/x"; chmod 555 "$D/noparent"; go "in a folder nobody may write to" "$D/noparent/x"; chmod 755 "$D/noparent"
+          make "$D/a \"quote\" and 'one'"; go "quotes" "$D/a \"quote\" and 'one'"
+          N="$D/new"$'\n'"line"; make "$N"; go "line break" "$N"
+          make "$D/über sicht"; go "umlaut" "$D/über sicht"
+          make "$D/-dash"; go "dash" "$D/-dash"
+          make "$T/tmp"; go "TMPDIR" "$T/tmp"
+          ln -s "$D/locked" "$D/link"; go "a link" "$D/link"; ls -d "$D/locked"
+          hdiutil create -quiet -size 40m -fs APFS -volname Lab lab.dmg && hdiutil attach -quiet lab.dmg
+          make "/Volumes/Lab/dev/other"; go "other disk" "/Volumes/Lab/dev/other"; ls -la /Volumes/Lab /Volumes/Lab/.Trashes/* 2>&1 | head -20
+          hdiutil create -quiet -size 40m -fs "MS-DOS FAT32" -volname FATLAB fat.dmg && hdiutil attach -quiet fat.dmg
+          make "/Volumes/FATLAB/dev/other"; go "FAT disk" "/Volumes/FATLAB/dev/other"
+          hdiutil detach -quiet /Volumes/Lab; hdiutil attach -quiet -readonly lab.dmg; go "read-only disk" "/Volumes/Lab/dev"
+          mkdir -p "$D/big"; (cd "$D/big"; for i in $(seq 200); do mkdir $i; (cd $i; touch $(seq 100)); done); time go "20000 files" "$D/big"
+          ls -la "$HOME/.Trash"
+          echo "== places"; stat -f '%Sf %N' "$HOME/dev" "$HOME/Library"; ls -lO "$HOME" | head -20
+          echo "== Library/Developer"; ls -la "$HOME/Library/Developer" "$HOME/Library/Developer/Xcode" 2>&1 | head
   engine:
     strategy:
       fail-fast: false
