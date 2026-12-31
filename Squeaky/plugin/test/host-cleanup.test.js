@@ -170,14 +170,24 @@ test('what somebody took back meanwhile stays', async (t) => {
 })
 
 test('threads of a project that somebody moved to the Trash meanwhile stay with it', async (t) => {
-  const { dsh, engine, projects, removal, cleanup } = setup(t, { ages: { 'a-1': 41, 'a-open': null, 'b-1': 40, 'b-open': null }, settings: { projectsAfter: 0 } })
-  engine.answers.remove = ({ path }) => { renameSync(path, at('trash')); return { trash: at('trash'), inode: null, freed: 0, trashed: 1, at: NOW, report: report(path) } }
+  const { dsh, engine, projects, removal, cleanup } = setup(t, { ages: { 'a-1': 42, 'a-open': null, 'b-1': 41, 'b-open': null, 'c-1': 40, 'c-open': null }, settings: { projectsAfter: 0 } })
+  engine.answers.remove = ({ path }) => { renameSync(path, `${path}-trash`); return { trash: `${path}-trash`, inode: null, freed: 0, trashed: 1, at: NOW, report: report(path) } }
   const { ticket, threads } = await cleanup.preview()
-  assert.deepEqual(titles(threads), ['a-1', 'b-1'])
+  assert.deepEqual(titles(threads), ['a-1', 'b-1', 'c-1'])
   const { folders } = await projects.known()
-  assert.deepEqual((await removal.remove([{ id: folders.find(({ title }) => title === 'a').id, seen: 'x' }])).failed, [])
+  const remove = async (name) => { assert.deepEqual((await removal.remove([{ id: folders.find(({ title }) => title === name).id, seen: 'x' }])).failed, []) }
+  await remove('a')
+  // The other one in the moment in which its thread would be deleted.
+  const { waterfall } = dsh.ctx
+  dsh.ctx.waterfall = async (name, params, next) => {
+    if (params.sessionId === 'c-1') {
+      dsh.ctx.waterfall = waterfall
+      await remove('c')
+    }
+    return waterfall(name, params, next)
+  }
   assert.deepEqual(titles((await cleanup.use(ticket)).threads), ['b-1'])
-  assert.deepEqual(dsh.archived, ['a-1', 'a-open'])
+  assert.deepEqual(dsh.archived, ['a-1', 'c-1', 'a-open', 'c-open'])
 })
 
 test('a thread that somebody brings back during the cleanup stays', async (t) => {
@@ -212,10 +222,10 @@ test('nothing runs by itself until somebody turns it on, and then after a whole 
   assert.deepEqual(dsh.changes, [])
   await days(1)
   await later(5 * MINUTE)
-  const state = await until(async () => { const state = await cleanup.state(); assert.ok(state.last); return state })
+  const state = await until(async () => { const state = await cleanup.state(); assert.ok(state.last && !state.running); return state })
   // A project from the Trash comes back with its threads, so they are kept with it.
   assert.deepEqual([dsh.changes, dsh.archived], [['delete p-a'], ['a-1']])
-  assert.deepEqual([state.running, titles(state.last.projects), state.next, swept], [false, ['a'], state.last.at + 7 * DAY, [1]])
+  assert.deepEqual([titles(state.last.projects), state.next, swept], [['a'], state.last.at + 7 * DAY, [1]])
   dsh.settings.cleanup = 'off'
   assert.equal((await cleanup.state()).next, null)
 })

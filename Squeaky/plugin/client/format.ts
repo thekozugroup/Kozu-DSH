@@ -3,7 +3,7 @@ import type { Counted, Key, Local, Translate } from './locales.ts'
 
 const DAY = 86_400_000
 
-/** Counted by 1000, as Finder does. */
+/** Counted by 1000, and with as many digits as Finder shows. */
 export function size(bytes: number): string {
   const units = ['bytes', 'KB', 'MB', 'GB', 'TB']
   let value = Math.max(0, bytes)
@@ -13,7 +13,7 @@ export function size(bytes: number): string {
     value /= 1000
     unit++
   }
-  const digits = unit < 2 ? 0 : unit === 2 && value >= 100 ? 0 : unit === 2 ? 1 : 2
+  const digits = [0, 0, 1, 2, 2][unit]
   const figure = new Intl.NumberFormat('en', { maximumFractionDigits: digits }).format(value)
   return `${figure} ${unit === 0 && figure === '1' ? 'byte' : units[unit]}`
 }

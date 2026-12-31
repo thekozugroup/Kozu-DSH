@@ -126,10 +126,12 @@ fn a_removal_is_finished_when_the_input_ends() {
     lab.send("remove", json!({ "path": wind, "seen": seen, "projects": [solar, wind] }));
     let started = Instant::now();
     assert!(lab.end());
-    assert!(solar.exists() && !solar.join("node_modules").exists() && !wind.exists());
-    // It does not wait for ever: on a slow computer the next start deletes the rest.
+    let took = started.elapsed();
     let left = fs::read_dir(lab.root.join("work/gone")).unwrap().count();
-    assert!(left == 0 || started.elapsed().as_millis() >= 2500, "{left} left after {:?}", started.elapsed());
+    assert!(solar.exists());
+    // It does not wait for ever. What a slow computer cannot do in that time is left to the next start.
+    let done = !solar.join("node_modules").exists() && !wind.exists() && left == 0;
+    assert!(done || took.as_millis() >= 2500, "{left} left after {took:?}");
 }
 
 #[test]

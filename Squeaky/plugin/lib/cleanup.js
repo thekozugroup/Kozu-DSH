@@ -352,8 +352,8 @@ export class Cleanup {
       }
       try {
         // Somebody can have moved its project to the Trash since.
-        if ((await this.#needed()).has(id)) continue
-        const end = await deleteThread(this.ctx, projects, id, threads)
+        const isNeeded = async () => (await this.#needed()).has(id)
+        const end = await deleteThread(this.ctx, projects, id, threads, isNeeded)
         if (end === 'gone') done.gone.push({ title: thread.title, project: titles.get(id) ?? null })
         else if (end === 'later') done.later.push(id)
         else if (end === 'unsupported') break

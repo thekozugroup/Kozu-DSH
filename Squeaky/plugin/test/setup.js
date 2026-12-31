@@ -105,5 +105,11 @@ export async function until(check) {
     }
   }
 }
-/** Lets things happen that should not. */
-export const settle = () => pause(40)
+/** Lets everything happen that is on its way: until nothing reads, writes or waits for its turn any more. */
+export async function settle() {
+  const start = performance.now()
+  for (let quiet = 0; quiet < 10 && performance.now() - start < 1000;) {
+    await new Promise((resolve) => { setImmediate(resolve) })
+    quiet = process.getActiveResourcesInfo().some(name => /^(FSReq|CloseReq|Immediate)/.test(name)) ? 0 : quiet + 1
+  }
+}

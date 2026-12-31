@@ -30,8 +30,8 @@ const server = more => ({ ...looked('backedUp').server, ...more })
 const says = (...args) => statement(mac, looked(...args))
 
 test('sizes read as in Finder', () => {
-  assert.deepEqual([0, 1, 999, 1000, 999_499, 999_500, 48_290_000, 119_000_000, 999_600_000, 1_234_000_000, 5e15].map(size),
-    ['0 bytes', '1 byte', '999 bytes', '1 KB', '999 KB', '1 MB', '48.3 MB', '119 MB', '1 GB', '1.23 GB', '5,000 TB'])
+  assert.deepEqual([0, 1, 999, 1000, 1600, 999_499, 999_500, 48_290_000, 119_000_000, 119_420_000, 999_600_000, 1_234_000_000, 123_456_000_000, 5e15].map(size),
+    ['0 bytes', '1 byte', '999 bytes', '1 KB', '2 KB', '999 KB', '1 MB', '48.3 MB', '119 MB', '119.4 MB', '1 GB', '1.23 GB', '123.46 GB', '5,000 TB'])
   assert.deepEqual([sum([]), sum([{ bytes: 1 }, { bytes: 2 }])], [0, 3])
 })
 
@@ -81,6 +81,10 @@ test('there are words for all that can be found or go wrong', () => {
     for (const code of [...union('ErrorCode'), 'unreachable']) assert.match(wrong(say, { code, message: 'Xcode' }), /\.$| Xcode$/, code)
     for (const why of /why: ((?:'\w+'(?: \| )?)+)/.exec(types)[1].match(/\w+/g)) assert.match(waitsFor(say, { title: 'a', path: '/a', why }), /^(Its?|Some) .*\.$/, why)
   }
+  assert.equal(stays(mac, looked('backedUp', [], { stays: 'part', partOf: '/work/whole' })), 'It has to stay here. It is part of the larger project whole.')
+  assert.equal(stays(mac, looked('backedUp', [], { stays: 'checkout', checkoutOf: '/work/first' })), 'It has to stay here. It is a second checkout of first. Remove it with Git.')
+  assert.equal(wrong(mac, { code: 'busy', message: 'Squeaky' }), en.busySelf)
+  assert.doesNotMatch(wrong(mac, { code: 'internal', message: '' }), /\s$/)
   for (const match of ['same', 'ahead', 'behind', 'diverged', 'missing', 'unknown']) assert.notEqual(matched(mac, looked('unknown', [], { server: server({ match, ahead: 1, behind: 2 }) })), '')
   assert.equal(matched(mac, looked('backedUp', [], { server: null })), '')
 })
@@ -134,6 +138,7 @@ test('it is said which server did not answer', () => {
   assert.equal(says('unknown', [reason('offline')], { server: null }), 'The server cannot be reached. Check your connection, then check again.')
   // The branch here belongs to a server that may well have answered.
   assert.equal(matched(mac, looked('unknown', [reason('offline', 1, ['git.example'])], two)), 'Not asked yet')
+  assert.equal(matched(mac, looked('unknown', [reason('stash'), reason('unreadable', 1, ['github.com'])], two)), 'Not asked yet')
   assert.equal(matched(mac, looked('unknown', [reason('offline', 1, ['github.com'])], two)), 'No answer')
   assert.equal(matched(mac, looked('unknown', [reason('refused')], two)), 'No answer')
   const gone = { server: server({ match: 'missing' }) }
@@ -157,7 +162,9 @@ test('a row also says what happens right now', () => {
 test('what keeps all projects from being checked is said once', () => {
   const offline = host => project('unknown', [reason('offline', 1, [host])])
   assert.equal(commonCause(mac, [offline('github.com'), offline('github.com')]), 'github.com cannot be reached. Check your connection, then check again.')
+  assert.match(commonCause(mac, [1, 2].map(() => project('unknown', [reason('refused', 1, ['github.com'])]))), /did not let Git in/)
   assert.equal(commonCause(mac, [offline('github.com')]), null)
+  assert.equal(commonCause(mac, [project('backedUp'), project('backedUp')]), null)
   assert.equal(commonCause(mac, [offline('github.com'), offline('git.example')]), null)
   assert.equal(commonCause(mac, [offline('github.com'), project('unknown', [reason('offline', 1, ['github.com']), reason('unreadable')])]), null)
   assert.equal(commonCause(mac, [offline('github.com'), { ...waiting, problem: { code: 'git', message: 'x' } }]), null)
@@ -202,6 +209,8 @@ test('the details say what there is, and nothing about what there is not', () =>
   assert.deepEqual(facts('notBackedUp', [reason('noCommits')], { commit: null, push: null, server: null }), [['commit', 'None yet']])
   assert.deepEqual(facts('unknown', [{ ...reason('closed'), detail: 'Operation not permitted' }], { commit: null, push: null, server: null }), [['said', 'Operation not permitted']], 'and not that there are no commits')
   assert.deepEqual(facts('noGit', [], { commit: null, push: null, server: null }), [], 'so there is no arrow')
+  assert.deepEqual(facts('notBackedUp', [reason('unfinished', 1, ['merge']), reason('changed', 2)], { commit: null, server: null }), [], 'the sentence says it all')
+  assert.deepEqual(facts('notBackedUp', [reason('untracked', 1, ['.agents/worktrees/x'])], { commit: null, server: null }), [['untracked', '.agents/worktrees/x', '(countPrivate)']])
   assert.deepEqual(facts('notBackedUp', [reason('inside', 2, ['.agents/worktrees/x', '.agents/worktrees/y'])], { commit: null, server: null }), [['worktrees', 'x, y']])
   assert.deepEqual(facts('backedUp', [], {
     commit: null, server: null, exposed: ['old.pem'], private: [file('.env')], onlyHere: [folder('dist', 55_000_000)], onlyHereCount: 1, tags: ['v1'], snapshots: { count: 1, bytes: 0, names: ['refs/tool'] },
@@ -283,6 +292,47 @@ test('the page asks when it opens, often while something happens, and not once i
   assert.equal(asked.length, 4)
 })
 
+test('it asks often as long as something goes on, and one time for all who want to know', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  squeaky.open()
+  await settle()
+  const count = async (ms) => { asked = []; t.mock.timers.tick(ms); await settle(); return asked.length }
+  await squeaky.refresh()
+  await squeaky.refresh()
+  assert.equal(await count(30_000), 1)
+  const going = [{ projects: [{ doing: null }, { doing: 'clearing' }] }, { cleanup: { running: true } }, { checking: { done: 1, of: 2 } }]
+  for (const [index, more] of going.entries()) {
+    answers.view = async () => view(`busy${index}`, more)
+    await squeaky.refresh()
+    assert.deepEqual([await count(799), await count(1)], [0, 1], JSON.stringify(more))
+  }
+  answers.view = async () => view('quiet', { projects: [{ doing: null }] })
+  await squeaky.refresh()
+  assert.deepEqual([await count(29_999), await count(1)], [0, 1])
+
+  // While something is done, the page shows how it goes, and then what came of it.
+  const { promise, resolve } = Promise.withResolvers()
+  answers['caches.clear'] = () => promise
+  const cleared = clearCaches(squeaky, mac, ['a'])
+  await settle()
+  assert.deepEqual([asked.map(([method]) => method), await count(800)], [['view', 'caches.clear', 'view'], 1])
+  answers.view = async () => view('done')
+  resolve({ ok: true, value: { done: [], failed: [], bytes: 0, freed: 0, kept: [] } })
+  let told
+  squeaky.subscribe(() => { if (notice() !== null) told ??= squeaky.getSnapshot().view.revision })
+  await cleared
+  assert.deepEqual([told, await count(29_999)], ['done', 0])
+})
+
+test('who does not listen any more hears nothing', async () => {
+  let told = 0
+  const end = squeaky.subscribe(() => { told++ })
+  await squeaky.refresh()
+  end()
+  squeaky.tell({ text: 'x', good: true })
+  assert.equal(told, 1)
+})
+
 test('without a page it only asks for the marks in the sidebar, and never in a hidden window', async () => {
   squeaky.notice()
   assert.equal(asked.length, 0)
@@ -362,7 +412,18 @@ test('what did not work is said, with the reason', async () => {
   assert.match(notice().text, /^2 projects could not be put back\. macOS lets only Finder/)
   answers.restore = outcome({ done: [removed('A')], failed: [failed('B', 'exists')] })
   await restore(squeaky, mac, [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }])
-  assert.equal(notice().text, '“A” is back. “B” could not be put back. Something else is in its place now.')
+  assert.deepEqual([notice().text, notice().good], ['“A” is back. “B” could not be put back. Something else is in its place now.', false])
+  answers.restore = outcome({ done: [removed('A')] })
+  await restore(squeaky, mac, [{ id: 'a', title: 'A' }])
+  assert.deepEqual([notice().text, notice().good], ['“A” is back', true])
+  answers.restore = async () => { throw new Error('gone') }
+  await restore(squeaky, mac, [{ id: 'a', title: 'A' }])
+  assert.match(notice().text, /^“A” could not be put back\. .*did not answer/)
+  await restore(squeaky, mac, [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }])
+  assert.match(notice().text, /^2 projects could not be put back\. .*did not answer/)
+  answers['temporary.clear'] = async () => ({ ok: false, error: { code: 'internal', message: 'x' } })
+  await clearTemporary(squeaky, mac)
+  assert.equal(notice().good, false)
   answers['caches.clear'] = async () => { throw new Error('gone') }
   await clearCaches(squeaky, mac, ['a'])
   assert.match(notice().text, /did not answer/)
@@ -382,6 +443,7 @@ test('it is told what went away', async () => {
   const files = async (value) => { answers.discard = async () => ({ ok: true, value: { bytes: 1, ...value } }); await discard(squeaky, mac, { id: 'a', title: 'A' }, ['tmp_a.py']); return [notice().text, notice().good] }
   assert.deepEqual(await files({ gone: ['tmp_a.py', 'tmp_b.py'], kept: [] }), ['2 files of “A” are in the Trash', true])
   assert.deepEqual(await files({ gone: ['tmp_a.py'], kept: [{ path: 'tmp_b.py', code: 'changed', message: '' }] }), ['1 file of “A” is in the Trash. tmp_b.py: Its files have changed meanwhile. Look at it again first.', false])
+  assert.deepEqual(await files({ gone: [], kept: [{ path: 'tmp_b.py', code: 'changed', message: '' }] }), ['tmp_b.py: Its files have changed meanwhile. Look at it again first.', false])
 
   const temporary = async (value) => { answers['temporary.clear'] = async () => ({ ok: true, value }); await clearTemporary(squeaky, mac); return [notice().text, notice().good] }
   assert.deepEqual(await temporary({ count: 2, bytes: 4000 }), ['2 temporary folders cleared, 4 KB', true])

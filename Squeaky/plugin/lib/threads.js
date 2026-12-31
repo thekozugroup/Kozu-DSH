@@ -32,14 +32,15 @@ export async function scheduled(ctx) {
  * @param {import('./projects.js').Projects} projects
  * @param {string} id
  * @param {Map<string, import('./projects.js').Thread>} threads - all that DSH has.
+ * @param {() => Promise<boolean>} isNeeded - whether anything else still needs it. That can change at any moment, so it is asked last.
  * @returns {Promise<'gone' | 'kept' | 'later' | 'unsupported'>} `later`: DSH holds it until it is started again.
  */
-export async function deleteThread(ctx, projects, id, threads) {
+export async function deleteThread(ctx, projects, id, threads, isNeeded) {
   const registry = ctx.workspaceRegistry
   // Somebody may have brought it back a moment ago, also in another DSH on this computer.
   if (!registry.archivedSessionIds.includes(id) || !(await projects.archivedOnDisk()).has(id)) return 'kept'
   const activity = await ctx.waterfall('workspace/session-activity', { sessionId: id }, () => Promise.resolve([]))
-  if (activity.length > 0) return 'kept'
+  if (activity.length > 0 || await isNeeded()) return 'kept'
   // DSH stops the work of such a thread first, and only then finds that it cannot delete it.
   if ([...family(id, threads.values())].some(member => ctx.sessions.get(member) !== undefined || ctx.agents.get(member) !== undefined)) return 'later'
   if (!registry.archivedSessionIds.includes(id)) return 'kept'
