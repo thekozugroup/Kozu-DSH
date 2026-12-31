@@ -34,7 +34,7 @@ jobs:
       - name: Build Squeaky, get DSH
         run: |
           (cd Squeaky && cargo build --release --locked) &
-          (cd Squeaky/plugin && npm ci --no-audit --no-fund && npm install --global --no-audit --no-fund bun pnpm && npm run typecheck && npm run build) &
+          (cd Squeaky/plugin && npm ci --no-audit --no-fund && npm install --global --no-audit --no-fund bun pnpm && npm run typecheck && npm test && npm run build) &
           (mkdir "$HOME/dsh" && cd "$HOME/dsh" && npm init -y > /dev/null && npm install --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2 playwright) &
           wait
           node --version; "$HOME/dsh/node_modules/.bin/dsh" --version
@@ -42,7 +42,7 @@ jobs:
           echo "DSH_COMMAND=$HOME/dsh/node_modules/.bin/dsh" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT=$HOME/dsh/package.json" >> "$GITHUB_ENV"
       - name: A day of use
-        run: node --test --test-reporter=spec Squeaky/tests/e2e/*.test.mjs
+        run: mkdir -p "$RUNNER_TEMP/pictures" && LAB_PICTURES="$RUNNER_TEMP/pictures" node --test --test-reporter=spec Squeaky/tests/e2e/*.test.mjs
       - name: Pictures
         if: always()
         run: |

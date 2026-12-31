@@ -93,8 +93,8 @@ button.ksq-danger { background: color-mix(in srgb, var(--dsw-alias-state-error-p
 
 /* The sidebar */
 .ksq-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; height: 20px; color: var(--dsw-alias-label-tertiary); }
-/* While DSH shows there what a thread does or needs, the mark waits. */
-[data-sidebar-list-area] [data-row-key^='session:']:has(> span:first-child > :not([data-slot])) .ksq-mark { display: none; }
+/* While a thread works or waits for an answer, its files may still change, so the mark waits too. */
+[data-sidebar-list-area] [data-row-key^='session:']:has(> span:first-child > :is([data-state='ongoing'], [data-state='warning'])) .ksq-mark { display: none; }
 .ksq-hover { display: flex; align-items: flex-start; gap: 8px; min-width: 0; font-size: 12px; line-height: 16px; color: var(--dsw-alias-hovercard-label-primary); }
 .ksq-hover > svg { flex: none; margin-top: 2px; color: var(--dsw-alias-hovercard-label-tertiary); }
 .ksq-hover[data-safe] > svg { color: var(--dsw-alias-state-success-primary); }

@@ -1,11 +1,10 @@
 // Pictures of Squeaky in a real DSH on this computer: node pictures.mjs <folder>. Not part of `main`.
 import { mkdirSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { Lab } from '../../Squeaky/tests/e2e/lab.mjs'
+import { openPage, openSettings } from '../../Squeaky/tests/e2e/page.mjs'
 
-const { chromium } = createRequire(process.env.PLAYWRIGHT ?? import.meta.url)('playwright')
 const to = process.argv[2]
 mkdirSync(to, { recursive: true })
 const lab = await Lab.open({ scrubMode: true })
@@ -23,27 +22,16 @@ try {
   for (const [project, title] of [['scans', 'Name the receipts'], ['field-notes', 'Sort by date'], ['weather-station', 'Show wind gusts'], ['solar-tracker', 'Angle the panels by season'], ['recipe-box', 'Scale servings']]) await lab.thread(project, title)
   await lab.view()
 
-  const browser = globalThis.browser = await chromium.launch(process.platform === 'darwin' ? { channel: 'chrome' } : {})
   for (const scheme of ['light', 'dark']) {
-    const context = await browser.newContext({ colorScheme: scheme, viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2, locale: 'en-US' })
-    const page = await context.newPage()
-    page.setDefaultTimeout(8000)
-    page.on('console', message => { if (['error', 'warning'].includes(message.type())) said.push(`[${message.type()}] ${message.text().slice(0, 300)}`) })
-    page.on('pageerror', error => { said.push(`[pageerror] ${error.message.slice(0, 300)}`) })
+    const { browser, page, sidebar, said: says } = await openPage(lab, { scheme, scale: 2 })
+    globalThis.page = page
     const shot = name => page.screenshot({ path: join(to, `${name}-${scheme}.png`) })
-    await page.goto(lab.address)
-    await page.waitForSelector('[data-sidebar-list-area]')
-    await page.getByRole('button', { name: 'Continue' }).click({ timeout: 1500 }).catch(() => {})
-    await pause(700)
-    for (const name of ['solar-tracker', 'weather-station', 'field-notes']) await page.locator('[data-sidebar-list-area]').getByText(name, { exact: true }).first().click()
+    for (const name of ['solar-tracker', 'weather-station', 'field-notes']) await sidebar.getByText(name, { exact: true }).first().click()
     await pause(500)
     await page.getByText('Angle the panels by season').first().hover()
     await pause(900)
     await shot('sidebar')
-    await page.locator("[data-slot='settings.launcher'] button").first().click()
-    await page.locator('[role=menuitem]', { hasText: 'Settings' }).first().click()
-    const settings = page.locator('dialog, [role=dialog]').last()
-    await settings.getByRole('button', { name: 'Squeaky', exact: true }).first().click()
+    const settings = await openSettings(page)
     await pause(1500)
     await settings.getByRole('button', { name: 'Details of solar-tracker' }).click()
     await pause(400)
@@ -56,11 +44,11 @@ try {
     await settings.getByRole('tab', { name: 'Cleanup' }).click()
     await pause(500)
     await shot('cleanup')
-    await context.close()
+    said.push(...says)
+    await browser.close()
   }
-  await browser.close()
 } catch (error) {
-  for (const context of globalThis.browser?.contexts() ?? []) for (const page of context.pages()) await page.screenshot({ path: join(to, 'failed.png') })
+  await globalThis.page?.screenshot({ path: join(to, 'failed.png') })
   throw error
 } finally {
   await lab.close()

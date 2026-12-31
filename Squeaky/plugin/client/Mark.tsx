@@ -22,7 +22,7 @@ function projectOf(view: View | null, thread: string): Project | undefined {
 
 interface Props { sessionId: string, squeaky: Squeaky, t: Translate }
 
-/** Only for work that is safe. DSH shows here too what a thread needs, and that comes first. */
+/** Only for work that is safe. squeaky.css hides it while the thread works. */
 export function Mark({ sessionId, squeaky, t }: Props) {
   const safe = useSyncExternalStore(squeaky.subscribe, () => projectOf(squeaky.getSnapshot().view, sessionId)?.report?.state === 'backedUp')
   return safe ? <span className="ksq-mark" role="img" aria-label={t('mark')}><IconCheckCircleOutlineRegular size={14} /></span> : null
