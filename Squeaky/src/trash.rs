@@ -9,39 +9,45 @@ fn failed(message: impl Into<String>) -> Failure {
     Failure::new("no_trash", message)
 }
 
-/// Move something to the Trash, and tell where it is now. When that does not
-/// work it stays where it is: it is never deleted instead.
-pub fn discard(path: &Path) -> Result<PathBuf> {
-    let moved = place(path)?;
-    if fs::symlink_metadata(path).is_ok() {
-        return Err(failed("It is still in its place"));
+/// Move something to the Trash, and tell where it is now if that is known.
+/// When it does not work it stays where it is: it is never deleted instead.
+pub fn discard(path: &Path) -> Result<Option<PathBuf>> {
+    let there = || fs::symlink_metadata(path).is_ok();
+    if !there() {
+        return Err(Failure::new("missing", "It does not exist any more"));
     }
-    Ok(moved)
+    match (place(path), there()) {
+        (Ok(place), false) => Ok(Some(place)),
+        // Whoever moved it ended before saying where to.
+        (Err(_), false) => Ok(None),
+        (Ok(_), true) => Err(failed("It is still in its place")),
+        (Err(failure), true) => Err(failure),
+    }
 }
 
-/// Asks the system itself, so that **Put Back** works in the Finder. Every
-/// macOS can run this, and it needs no permission to control another app.
+/// Asks the system itself. Every macOS can run this, and it needs no permission
+/// to control another app.
 #[cfg(target_os = "macos")]
 fn place(path: &Path) -> Result<PathBuf> {
     use crate::command::{Limit, run};
+    // Written out plainly: `Ref()` instead of `$()` makes `osascript` crash here.
     const SCRIPT: &str = "
         ObjC.import('Foundation')
-        function run([path]) {
-            const now = Ref(), problem = Ref()
-            const from = $.NSURL.fileURLWithPath(path)
-            if ($.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(from, now, problem)) return ObjC.unwrap(now[0].path)
-            throw new Error(ObjC.unwrap(problem[0].localizedDescription))
+        function run(argv) {
+            var place = $(), problem = $()
+            var from = $.NSURL.fileURLWithPath(argv[0])
+            var moved = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(from, place, problem)
+            return moved ? 'moved ' + place.path.js : 'failed ' + problem.localizedDescription.js
         }";
     let mut script = std::process::Command::new("/usr/bin/osascript");
     script.args(["-l", "JavaScript", "-e", SCRIPT]).arg(path);
     let output = run(&mut script, None, Limit::new(120, 64 * 1024)).map_err(|error| failed(error.to_string()))?;
-    let now = output.text();
-    if output.success() && !now.is_empty() {
-        return Ok(PathBuf::from(now));
+    let said = output.text();
+    match said.strip_prefix("moved ") {
+        Some(place) if output.success() => Ok(PathBuf::from(place)),
+        _ if output.late => Err(failed("It took too long")),
+        _ => Err(failed(said.strip_prefix("failed ").unwrap_or("macOS did not say why"))),
     }
-    let said = output.stderr.trim();
-    let said = said.rsplit_once("Error: ").map_or(said, |(_, said)| said);
-    Err(failed(if output.late { "It took too long" } else { said.trim_end_matches(" (-2700)") }))
 }
 
 /// The Trash that the desktops of Linux share.

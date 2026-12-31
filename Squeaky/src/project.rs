@@ -17,10 +17,10 @@ use serde::Serialize;
 
 use crate::caches;
 use crate::command::Output;
-use crate::git::{Git, QUICK, Remote, THOROUGH, complaint};
+use crate::git::{Git, QUICK, Remote, Settings, Spot, THOROUGH, complaint};
 use crate::guard::{self, Around, Stays};
 use crate::names::{self, Own, Secret};
-use crate::server::{self, Answers, Tip};
+use crate::server::{Answers, History, Store, Tip};
 use crate::walk::{self, Found};
 use crate::{Failure, Result};
 
@@ -74,6 +74,10 @@ pub enum Kind {
     Checkouts,
     // Not known:
     Offline,
+    /// The server wants a sign-in, or does not know the project.
+    Refused,
+    /// A part of it is only in the cloud, and looking would bring it here.
+    Away,
     Unreadable,
     Unanswered,
     TooLarge,
@@ -249,7 +253,8 @@ pub struct Options<'a> {
 
 /// Look at a project folder.
 pub fn check(git: &Git, folder: &Path, options: &Options) -> Result<Report> {
-    let mut report = Check { git, options }.folder(folder, 0)?;
+    let whole = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
+    let mut report = Check { git, options, whole }.folder(folder, 0)?;
     report.stays = guard::stays(folder, options.around)
         .or(report.part_of.is_some().then_some(Stays::Part))
         .or(report.checkout_of.is_some().then_some(Stays::Checkout))
@@ -261,14 +266,16 @@ pub fn check(git: &Git, folder: &Path, options: &Options) -> Result<Report> {
 struct Check<'a> {
     git: &'a Git,
     options: &'a Options<'a>,
+    /// The folder that is looked at, whatever else is looked at in it.
+    whole: PathBuf,
 }
 
 /// What Git says about the files of a project.
 #[derive(Default)]
 struct Files {
     branch: Option<String>,
-    /// Nothing was ever committed.
-    unborn: bool,
+    /// The commit that is checked out, unless nothing was ever committed.
+    head: Option<String>,
     changed: Vec<String>,
     untracked: Vec<String>,
     /// Folders end with a slash.
@@ -300,46 +307,84 @@ impl Check<'_> {
 
     /// Where the history of a folder is. Without one the report is complete.
     fn place(&self, folder: &Path, report: &mut Report) -> Result<Option<Place>> {
-        let asked = self.git.ask(
-            folder,
-            ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--show-toplevel"],
-            QUICK,
-        )?;
-        let lines: Vec<_> =
+        let own = fs::symlink_metadata(folder.join(".git"));
+        let mut question = vec![
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-object-format",
+            "--absolute-git-dir",
+            "--git-common-dir",
+            "--git-path",
+            "objects",
+            "--git-path",
+            "shallow",
+            "--show-toplevel",
+        ];
+        if own.as_ref().is_ok_and(fs::Metadata::is_file) {
+            // Says nothing at all unless this is a submodule, so it comes last.
+            question.push("--show-superproject-working-tree");
+        }
+        let asked = self.git.ask(&Spot::at(folder), question, QUICK)?;
+        let bare = asked.stderr.contains("must be run in a work tree")
+            && (own.is_ok() || fs::symlink_metadata(folder.join("objects")).is_ok());
+        if !asked.success() && !bare {
+            if asked.stderr.contains("not a git repository") && own.is_err() {
+                self.without_git(folder, report);
+            } else {
+                report.add(Kind::Unanswered, 1, Vec::new(), Some(complaint(&asked)));
+                report.judge();
+            }
+            return Ok(None);
+        }
+        let mut lines: Vec<_> =
             asked.stdout.split(|byte| *byte == b'\n').map(|line| PathBuf::from(OsStr::from_bytes(line))).collect();
-        if asked.success() {
-            // The last line ends with a line break too.
-            let [own, common, top, end] = &lines[..] else {
+        if bare {
+            // It stopped before this one: there are no files that belong to it.
+            lines.insert(5.min(lines.len()), folder.to_owned());
+        }
+        // The last line ends with a line break too.
+        let ([format, own_part, common, objects, shallow, top, outer @ ..], true) = (&lines[..], lines.len() <= 8)
+        else {
+            report.add(Kind::Unanswered, 1, Vec::new(), None);
+            report.judge();
+            return Ok(None);
+        };
+        let same =
+            |a: &Path, b: &Path| fs::canonicalize(a).ok().is_some_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b));
+        let part = !same(top, folder);
+        if part {
+            // A home folder can have a history of its own, which says nothing about a project in it.
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            if own.is_ok() {
+                // Its own history is damaged, and Git found the next one further out.
                 report.add(Kind::Unanswered, 1, Vec::new(), None);
                 report.judge();
                 return Ok(None);
-            };
-            debug_assert!(end.as_os_str().is_empty());
-            let same = |a: &Path, b: &Path| {
-                fs::canonicalize(a).ok().is_some_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b))
-            };
-            if !same(top, folder) {
-                // A home folder can have a history of its own, which says nothing about a project in it.
-                let home = std::env::var_os("HOME").map(PathBuf::from);
-                if home.is_some_and(|home| fs::canonicalize(&home).unwrap_or(home).starts_with(top)) {
-                    self.without_git(folder, report);
-                    return Ok(None);
-                }
-                report.part_of = Some(text(top));
             }
-            let linked = !same(own, common);
-            if linked && report.part_of.is_none() {
-                report.checkout_of = Some(text(common.parent().unwrap_or(common)));
+            if home.is_some_and(|home| fs::canonicalize(&home).unwrap_or(home).starts_with(top)) {
+                self.without_git(folder, report);
+                return Ok(None);
             }
-            return Ok(Some(Place { top: top.clone(), own: own.clone(), common: common.clone(), linked }));
+            report.part_of = Some(text(top));
         }
-        if asked.stderr.contains("not a git repository") && fs::symlink_metadata(folder.join(".git")).is_err() {
-            self.without_git(folder, report);
-            return Ok(None);
+        let linked = !same(own_part, common);
+        if linked && !part {
+            report.checkout_of = Some(text(common.parent().unwrap_or(common)));
+        } else if let Some(outer) = outer.first().filter(|outer| !outer.as_os_str().is_empty()) {
+            report.part_of = Some(text(outer));
         }
-        report.add(Kind::Unanswered, 1, Vec::new(), Some(complaint(&asked)));
-        report.judge();
-        Ok(None)
+        let settings = self.git.settings(top)?;
+        Ok(Some(Place {
+            top: top.clone(),
+            own: own_part.clone(),
+            common: common.clone(),
+            history: History { objects: objects.clone(), format: text(format), shallow: shallow.clone() },
+            linked,
+            part,
+            bare,
+            spot: Spot { folder: top.clone(), settings: settings.without_filters(), alone: false },
+            settings,
+        }))
     }
 
     fn without_git(&self, folder: &Path, report: &mut Report) {
@@ -359,42 +404,56 @@ impl Check<'_> {
 
     fn repository(&self, folder: &Path, place: &Place, report: &mut Report, depth: usize) -> Result<()> {
         let top = place.top.as_path();
-        let files = self.files(top, report)?;
+        let mut files = if place.bare { Files::default() } else { self.files(place, report)? };
         report.branch.clone_from(&files.branch);
 
-        let tips = self.tips(place, &files, report)?;
-        let remotes = self.git.remotes(top)?;
-        report.commit = self.commit(top, &files)?;
+        let refs = self.refs(place, report)?;
+        let tips = self.tips(place, &files, &refs, report)?;
+        let remotes = self.git.remotes(&place.spot, &place.settings)?;
+        report.commit = self.commit(place, &files)?;
         self.unfinished(place, report);
-        self.hidden(top, report)?;
+        if !place.bare {
+            self.hidden(place, report)?;
+        }
+        let borrowers = self.borrowers(place);
+        if !borrowers.is_empty() {
+            report.add(Kind::Checkouts, borrowers.len() as u64, borrowers, None);
+        }
         for name in OTHER_HISTORIES {
             if fs::symlink_metadata(top.join(name)).is_ok() {
                 report.add(Kind::OtherHistory, 1, vec![(*name).to_owned()], None);
             }
         }
 
-        // A part of a project is never removed, so what else is in it does not matter.
-        let whole = report.part_of.is_none();
         let apart: HashSet<PathBuf> =
             files.ignored.iter().filter_map(|path| path.strip_suffix('/')).map(PathBuf::from).collect();
         let (found, servers) = std::thread::scope(|scope| {
             let looking = scope.spawn(|| walk::look(folder, &apart, Instant::now() + WALK));
-            let servers = self.servers(place, &tips, &remotes, report);
+            let servers = self.servers(place, &tips, &refs, &remotes, report);
             (looking.join().unwrap_or_else(|_| Err(std::io::Error::other("the search stopped"))), servers)
         });
         servers?;
         match found {
             Ok(found) => {
                 report.measure(&found);
-                if whole {
-                    self.sort_out(top, &files, &found, report)?;
-                    self.inside(top, place, &found, report, depth)?;
+                // A part of a project is never removed, so what else is in it does not matter.
+                if place.bare && fs::symlink_metadata(top.join(".git")).is_ok() {
+                    // Files next to the checkouts belong to none of them.
+                    let loose = found.loose.iter().map(|path| text(path));
+                    files.untracked.extend(loose.filter(|path| path != ".git"));
+                }
+                if !place.part {
+                    self.sort_out(place, &files, &found, report)?;
+                    self.inside(place, &found, report, depth)?;
                     if depth == 0 {
                         report.caches.extend(built_by_xcode(top));
                     }
                 }
                 if found.unreadable > 0 {
                     report.add(Kind::Unreadable, found.unreadable, Vec::new(), None);
+                }
+                if found.away > 0 {
+                    report.add(Kind::Away, found.away, Vec::new(), None);
                 }
                 if found.cut {
                     report.add(Kind::TooLarge, 1, Vec::new(), None);
@@ -404,9 +463,8 @@ impl Check<'_> {
         }
         self.changes(top, &files, report);
         report.judge();
-        if files.unborn
+        if matches!(&report.reasons[..], [Reason { kind: Kind::NoCommits, .. }])
             && files.untracked.iter().all(|path| names::debris(path))
-            && report.reasons.iter().all(|reason| reason.kind == Kind::NoCommits)
         {
             report.state = State::Empty;
             report.reasons.clear();
@@ -414,19 +472,21 @@ impl Check<'_> {
         Ok(())
     }
 
-    fn files(&self, top: &Path, report: &mut Report) -> Result<Files> {
+    fn files(&self, place: &Place, report: &mut Report) -> Result<Files> {
         // Each of these overrides a setting with which a project can hide something.
         let question = [
             "status",
             "--porcelain=v2",
             "-z",
             "--branch",
+            "--no-ahead-behind",
             "--untracked-files=all",
             "--ignored=matching",
-            "--ignore-submodules=none",
+            // Whether they are on another commit. What else is in them is looked at by itself.
+            "--ignore-submodules=dirty",
             "--no-renames",
         ];
-        let output = self.git.ask(top, question, THOROUGH)?;
+        let output = self.git.ask(&place.spot, question, THOROUGH)?;
         report.doubt(&output);
         let mut files = Files::default();
         for record in records(&output) {
@@ -436,10 +496,10 @@ impl Check<'_> {
                     if let Some(branch) = record.strip_prefix("# branch.head ") {
                         files.branch = (branch != "(detached)").then(|| branch.to_owned());
                     }
-                    files.unborn |= record == "# branch.oid (initial)";
+                    if let Some(id) = record.strip_prefix("# branch.oid ") {
+                        files.head = (id != "(initial)").then(|| id.to_owned());
+                    }
                 }
-                // In a submodule, `S.M.` means that only its own files changed. It is looked at by itself.
-                Some("1") if record.starts_with("1 .M S.") => {}
                 Some("1") => files.changed.push(path(8)),
                 Some("u") => files.changed.push(path(10)),
                 Some("?") => files.untracked.push(path(1)),
@@ -450,61 +510,74 @@ impl Check<'_> {
         Ok(files)
     }
 
+    /// The branches, tags and stashes that are here.
+    fn refs(&self, place: &Place, report: &mut Report) -> Result<Vec<Ref>> {
+        let format = "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objecttype)%00%(upstream:remotename)%00%(upstream:remoteref)";
+        let output = place.ask(self.git, ["for-each-ref", format, "refs/heads", "refs/tags", "refs/stash"])?;
+        report.doubt(&output);
+        let text = output.text();
+        let refs = text.lines().filter_map(|line| {
+            let fields: Vec<_> = line.split('\0').map(str::to_owned).collect();
+            let [name, id, kind, points_at, remote, there] = <[String; 6]>::try_from(fields).ok()?;
+            Some(Ref { name, id, commit: kind == "commit" || points_at == "commit", remote, there })
+        });
+        Ok(refs.collect())
+    }
+
     /// Everything that leads to a commit here.
-    fn tips(&self, place: &Place, files: &Files, report: &mut Report) -> Result<Vec<Tip>> {
-        let mut tips = Vec::new();
-        let top = place.top.as_path();
-        if !files.unborn {
-            let head = self.git.ask(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], QUICK)?;
-            report.doubt(&head);
-            tips.push(Tip { name: files.branch.clone(), id: head.text() });
-        }
+    fn tips(&self, place: &Place, files: &Files, refs: &[Ref], report: &mut Report) -> Result<Vec<Tip>> {
+        let head = files.head.iter().map(|id| Tip { name: files.branch.clone(), id: id.clone() });
+        let mut tips: Vec<_> = head.collect();
         // One more checkout has only what is checked out: the rest stays with the main one.
-        if place.linked || report.part_of.is_some() {
-            tips.retain(|tip| !tip.id.is_empty());
+        if place.linked || place.part {
             return Ok(tips);
         }
-        let format = "--format=%(objecttype)%00%(*objecttype)%00%(objectname)%00%(refname)";
-        let output = self.git.ask(top, ["for-each-ref", format, "refs/heads", "refs/tags", "refs/stash"], QUICK)?;
-        report.doubt(&output);
-        for line in output.text().lines() {
-            let fields: Vec<_> = line.split('\0').collect();
-            let [kind, points_at, id, name] = fields[..] else { continue };
-            if name == "refs/stash" {
-                let count = self.git.ask(top, ["rev-list", "--walk-reflogs", "--count", "refs/stash"], QUICK)?;
+        for found in refs {
+            if found.name == "refs/stash" {
+                let count = place.ask(self.git, ["rev-list", "--walk-reflogs", "--count", "refs/stash"])?;
                 report.add(Kind::Stash, count.text().parse().unwrap_or(1).max(1), Vec::new(), None);
-            } else if let Some(branch) = name.strip_prefix("refs/heads/") {
-                tips.push(Tip { name: Some(branch.to_owned()), id: id.to_owned() });
-            } else if kind == "commit" || points_at == "commit" {
-                tips.push(Tip { name: Some(name.to_owned()), id: id.to_owned() });
+            } else if found.commit {
+                let name = found.name.strip_prefix("refs/heads/").unwrap_or(&found.name);
+                tips.push(Tip { name: Some(name.to_owned()), id: found.id.clone() });
             }
         }
         // Other checkouts can be on a commit that no branch has.
-        let output = self.git.ask(top, ["worktree", "list", "--porcelain"], QUICK)?;
+        let output = place.ask(self.git, ["worktree", "list", "--porcelain"])?;
         report.doubt(&output);
         for block in output.text().split("\n\n").skip(1) {
             let line = |start: &str| block.lines().find_map(|line| line.strip_prefix(start));
             if let Some(id) = line("HEAD ").filter(|id| id.bytes().any(|byte| byte != b'0')) {
                 tips.push(Tip { name: line("branch refs/heads/").map(str::to_owned), id: id.to_owned() });
             }
-            let elsewhere = line("worktree ")
-                .map(PathBuf::from)
-                .filter(|path| !path.starts_with(top) && fs::symlink_metadata(path).is_ok());
+            let elsewhere = line("worktree ").map(PathBuf::from).filter(|path| {
+                !path.starts_with(&place.top) && !path.starts_with(&self.whole) && fs::symlink_metadata(path).is_ok()
+            });
             if let Some(path) = elsewhere {
                 report.add(Kind::Checkouts, 1, vec![text(&path)], None);
             }
         }
-        tips.retain(|tip| !tip.id.is_empty());
         tips.sort();
         tips.dedup();
         Ok(tips)
     }
 
-    fn commit(&self, top: &Path, files: &Files) -> Result<Option<Commit>> {
-        if files.unborn {
+    /// Other projects that use the history in here instead of a copy of it.
+    fn borrowers(&self, place: &Place) -> Vec<String> {
+        let borrows = |project: &&PathBuf| {
+            let objects = project.join(".git/objects");
+            let lent = fs::read(objects.join("info/alternates")).unwrap_or_default();
+            let mut lent = lent.split(|byte| *byte == b'\n').filter(|line| !line.is_empty());
+            !guard::same(project, &place.top)
+                && lent.any(|line| guard::holds(&place.common, &objects.join(OsStr::from_bytes(line))))
+        };
+        self.options.around.projects.iter().filter(borrows).map(|project| text(project)).collect()
+    }
+
+    fn commit(&self, place: &Place, files: &Files) -> Result<Option<Commit>> {
+        if files.head.is_none() {
             return Ok(None);
         }
-        let output = self.git.ask(top, ["log", "-1", "--no-show-signature", "--format=%H%x00%ct%x00%s"], QUICK)?;
+        let output = place.ask(self.git, ["log", "-1", "--no-show-signature", "--format=%H%x00%ct%x00%s"])?;
         let text = output.text();
         let fields: Vec<_> = text.splitn(3, '\0').collect();
         Ok(match fields[..] {
@@ -524,6 +597,7 @@ impl Check<'_> {
             ("rebase", "rebase-apply"),
             ("cherry-pick", "CHERRY_PICK_HEAD"),
             ("revert", "REVERT_HEAD"),
+            ("bisect", "BISECT_LOG"),
         ];
         for (name, sign) in signs {
             if fs::symlink_metadata(place.own.join(sign)).is_ok() {
@@ -534,8 +608,8 @@ impl Check<'_> {
 
     /// Changes that `git status` does not show, because somebody told Git not
     /// to look; and private files that are in Git.
-    fn hidden(&self, top: &Path, report: &mut Report) -> Result<()> {
-        let output = self.git.ask(top, ["ls-files", "-v", "-s", "-z"], QUICK)?;
+    fn hidden(&self, place: &Place, report: &mut Report) -> Result<()> {
+        let output = place.ask(self.git, ["ls-files", "-v", "-s", "-z"])?;
         report.doubt(&output);
         let mut changed = Vec::new();
         for record in records(&output) {
@@ -547,12 +621,11 @@ impl Check<'_> {
                 report.exposed.push(path.to_owned());
             }
             let unwatched = mark.starts_with(|mark: char| mark == 'S' || mark.is_ascii_lowercase());
-            if !unwatched || mode == "160000" || fs::symlink_metadata(top.join(path)).is_err() {
+            if !unwatched || mode == "160000" || fs::symlink_metadata(place.top.join(path)).is_err() {
                 continue;
             }
             // The link itself is the content of a link, and `hash-object` would follow it.
-            let now =
-                if mode == "120000" { None } else { Some(self.git.ask(top, ["hash-object", "--", path], QUICK)?) };
+            let now = if mode == "120000" { None } else { Some(place.ask(self.git, ["hash-object", "--", path])?) };
             if now.is_none_or(|now| !now.success() || now.text() != id) {
                 changed.push(path.to_owned());
             }
@@ -569,10 +642,10 @@ impl Check<'_> {
         &self,
         place: &Place,
         tips: &[Tip],
+        refs: &[Ref],
         remotes: &BTreeMap<String, Remote>,
         report: &mut Report,
     ) -> Result<()> {
-        let top = place.top.as_path();
         if tips.is_empty() {
             report.add(Kind::NoCommits, 1, Vec::new(), None);
             return Ok(());
@@ -581,8 +654,8 @@ impl Check<'_> {
             report.add(if remotes.is_empty() { Kind::NoServer } else { Kind::LocalServer }, 1, Vec::new(), None);
             return Ok(());
         }
-        let ours = self.counterpart(top, report.branch.as_deref(), remotes)?;
-        report.push = self.push(top, ours.as_ref())?;
+        let ours = counterpart(report.branch.as_deref(), refs, remotes);
+        report.push = self.push(place, ours.as_ref())?;
         if fs::read_dir(place.common.join("lfs/objects")).is_ok_and(|mut objects| objects.next().is_some())
             && remotes
                 .values()
@@ -603,56 +676,69 @@ impl Check<'_> {
             }
             _ => {}
         }
-
-        let ssh = self.git.quiet_ssh(top)?;
-        let answers = server::ask(self.git, top, remotes, &ssh)?;
-        let compared = match server::compare(self.git, top, tips, &answers, remotes, &ssh, self.options.workshop) {
-            Ok(compared) => compared,
+        match self.ask_servers(place, tips, ours, remotes, report) {
+            Ok(true) => report.proof = Some(proof),
+            Ok(false) => {}
             Err(failure) if failure.code == "git" => {
                 report.add(Kind::Unanswered, 1, Vec::new(), Some(failure.message));
-                return Ok(());
             }
             Err(failure) => return Err(failure),
-        };
+        }
+        Ok(())
+    }
+
+    /// Ask the servers for all of these commits. Tells whether they have them.
+    fn ask_servers(
+        &self,
+        place: &Place,
+        tips: &[Tip],
+        ours: Option<(String, String)>,
+        remotes: &BTreeMap<String, Remote>,
+        report: &mut Report,
+    ) -> Result<bool> {
+        let (settings, ssh) = (place.settings.of_user(), place.settings.ssh());
+        let store = Store::new(self.git, &place.history, settings, ssh, self.options.workshop)?;
+        let answers = store.ask_servers(remotes)?;
         report.asked = !answers.given.is_empty();
-        if let Some((remote, branch)) = &ours {
-            report.server = remotes.get(remote).and_then(|at| Some((at, at.host.clone()?))).map(|(at, host)| There {
+        let compared = store.compare(tips, &answers, remotes)?;
+        if let Some((remote, branch)) = ours {
+            report.server = remotes.get(&remote).and_then(|at| Some((at, at.host.clone()?))).map(|(at, host)| There {
                 host,
                 project: at.project.clone(),
-                branch: branch.clone(),
+                branch,
                 id: None,
                 matches: Match::Unknown,
                 ahead: 0,
                 behind: 0,
             });
-            self.compare_branch(top, remote, &answers, compared.store.as_ref(), report)?;
+            compare_branch(&store, &remote, &answers, report)?;
         }
         if compared.count == 0 {
-            report.proof = Some(proof);
             report.tags = tips
                 .iter()
                 .filter_map(|tip| tip.name.as_deref()?.strip_prefix("refs/tags/"))
                 .filter(|tag| !has_tag(&answers, tag))
                 .map(str::to_owned)
                 .collect();
-            return Ok(());
+            return Ok(true);
         }
         let (mut count, mut missing) = (compared.count, compared.missing);
         if !answers.missing.is_empty() || compared.unsure {
             // Commits that Git remembers sending may still be there. Only the rest is surely missing.
-            count = self.never_sent(top, tips)?;
+            count = self.never_sent(place, tips)?;
             for (tip, count) in &mut missing {
-                *count = self.never_sent(top, std::slice::from_ref(tip))?;
+                *count = self.never_sent(place, std::slice::from_ref(tip))?;
             }
             if answers.missing.is_empty() {
                 report.add(Kind::Unanswered, 1, Vec::new(), None);
-            } else {
-                let (hosts, why): (Vec<_>, Vec<_>) = answers.missing.into_iter().unzip();
-                report.add(Kind::Offline, hosts.len() as u64, hosts, why.into_iter().find(|why| !why.is_empty()));
+            }
+            for silent in answers.missing {
+                let kind = if silent.refused { Kind::Refused } else { Kind::Offline };
+                report.add(kind, 1, vec![silent.host], Some(silent.why));
             }
         }
         if count == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let missing = missing.iter().filter(|(_, count)| *count > 0).filter_map(|(tip, _)| tip.name.as_deref());
         // The same commits can have several names. The branch says most to a person.
@@ -663,58 +749,23 @@ impl Check<'_> {
         }
         names.dedup();
         report.add(Kind::Commits, count, names, None);
-        Ok(())
+        Ok(false)
     }
 
     /// How many commits these lead to that Git does not remember from a server.
-    fn never_sent(&self, top: &Path, tips: &[Tip]) -> Result<u64> {
-        let question = ["rev-list", "--count"]
-            .into_iter()
-            .chain(tips.iter().map(|tip| tip.id.as_str()))
-            .chain(["--not", "--remotes"]);
-        let output = self.git.ask(top, question, QUICK)?;
+    fn never_sent(&self, place: &Place, tips: &[Tip]) -> Result<u64> {
+        let list: String = tips.iter().flat_map(|tip| [tip.id.as_str(), "\n"]).collect();
+        let question = ["rev-list", "--count", "--stdin", "--not", "--remotes"];
+        let output = self.git.ask_about(&place.spot, question, Some(list.into_bytes()), QUICK)?;
         output.text().parse().ok().filter(|_| output.success()).ok_or_else(|| Failure::new("git", complaint(&output)))
     }
 
-    /// The remote and the branch there that belong to the branch checked out here.
-    fn counterpart(
-        &self,
-        top: &Path,
-        branch: Option<&str>,
-        remotes: &BTreeMap<String, Remote>,
-    ) -> Result<Option<(String, String)>> {
-        let Some(branch) = branch else { return Ok(None) };
-        let name = format!("refs/heads/{branch}");
-        let output = self.git.ask(
-            top,
-            ["for-each-ref", "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)", &name],
-            QUICK,
-        )?;
-        let text = output.text();
-        // The pattern also fits the names below it.
-        let line = text.lines().find(|line| line.split('\0').next() == Some(&name)).unwrap_or_default();
-        let fields: Vec<_> = line.split('\0').skip(1).collect();
-        if let [remote, there] = fields[..]
-            && remotes.contains_key(remote)
-            && let Some(there) = there.strip_prefix("refs/heads/")
-        {
-            return Ok(Some((remote.to_owned(), there.to_owned())));
-        }
-        let usual =
-            if remotes.contains_key("origin") { Some("origin") } else { remotes.keys().next().map(String::as_str) };
-        Ok(usual.map(|remote| (remote.to_owned(), branch.to_owned())))
-    }
-
     /// Git keeps a diary of the branches it knows on servers.
-    fn push(&self, top: &Path, ours: Option<&(String, String)>) -> Result<Option<Push>> {
+    fn push(&self, place: &Place, ours: Option<&(String, String)>) -> Result<Option<Push>> {
         let Some((remote, branch)) = ours else { return Ok(None) };
         let name = format!("refs/remotes/{remote}/{branch}");
-        let output = self.git.ask(
-            top,
-            ["log", "--walk-reflogs", "--date=unix", "--format=%gd%x00%gs%x00%H", "-n", "200", &name, "--"],
-            QUICK,
-        )?;
-        let text = output.text();
+        let question = ["log", "--walk-reflogs", "--date=unix", "--format=%gd%x00%gs%x00%H", "-n", "200", &name, "--"];
+        let text = place.ask(self.git, question)?.text();
         Ok(text.lines().find_map(|line| {
             let fields: Vec<_> = line.split('\0').collect();
             let [when, "update by push", id] = fields[..] else { return None };
@@ -723,39 +774,9 @@ impl Check<'_> {
         }))
     }
 
-    fn compare_branch(
-        &self,
-        top: &Path,
-        remote: &str,
-        answers: &Answers,
-        store: Option<&server::Store>,
-        report: &mut Report,
-    ) -> Result<()> {
-        let (Some(there), Some(commit)) = (&mut report.server, &report.commit) else { return Ok(()) };
-        let Some(answer) = answers.given.iter().find(|answer| answer.remote == remote) else { return Ok(()) };
-        there.id = answer.refs.get(&format!("refs/heads/{}", there.branch)).cloned();
-        let Some(id) = &there.id else {
-            there.matches = Match::Missing;
-            return Ok(());
-        };
-        if *id == commit.id {
-            there.matches = Match::Same;
-            return Ok(());
-        }
-        if let Some((ahead, behind)) = server::differ(self.git, top, store, &commit.id, id)? {
-            (there.ahead, there.behind) = (ahead, behind);
-            there.matches = match (ahead, behind) {
-                (0, _) => Match::Behind,
-                (_, 0) => Match::Ahead,
-                _ => Match::Diverged,
-            };
-        }
-        Ok(())
-    }
-
     /// Sort what Git leaves out into what is private, what tools make again and
     /// what is neither.
-    fn sort_out(&self, top: &Path, files: &Files, found: &Found, report: &mut Report) -> Result<()> {
+    fn sort_out(&self, place: &Place, files: &Files, found: &Found, report: &mut Report) -> Result<()> {
         let candidates: Vec<_> = found
             .parts
             .iter()
@@ -767,7 +788,7 @@ impl Check<'_> {
             let mut question: Vec<&OsStr> =
                 ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"].iter().map(OsStr::new).collect();
             question.extend(candidates.iter().map(|part| part.path.as_os_str()));
-            let output = self.git.ask(top, question, QUICK)?;
+            let output = place.ask(self.git, question)?;
             if !output.success() {
                 report.doubt(&output);
                 return Ok(());
@@ -794,7 +815,7 @@ impl Check<'_> {
             if again.iter().any(|folder| path.starts_with(folder)) || names::debris(path.trim_end_matches('/')) {
                 continue;
             }
-            let item = self.item(top, path, found, true);
+            let item = self.item(&place.top, path, found, true);
             if item.why.is_some() {
                 report.private.push(item);
             } else if !names::trace(&item.path) {
@@ -849,7 +870,7 @@ impl Check<'_> {
 
     /// Look at every other repository in this one, also in folders that Git
     /// ignores, and at those of submodules that are not checked out.
-    fn inside(&self, top: &Path, place: &Place, found: &Found, report: &mut Report, depth: usize) -> Result<()> {
+    fn inside(&self, place: &Place, found: &Found, report: &mut Report, depth: usize) -> Result<()> {
         let mut lost = Vec::new();
         let mut unknown = Vec::new();
         let mut seen = HashSet::new();
@@ -858,9 +879,14 @@ impl Check<'_> {
                 unknown.push(text(path));
                 continue;
             }
-            let folder = top.join(path);
-            if let Ok(own) = self.git.ask(&folder, ["rev-parse", "--absolute-git-dir"], QUICK) {
-                seen.insert(PathBuf::from(own.text()));
+            let folder = place.top.join(path);
+            if let Ok(own) = self.git.ask(&Spot::at(&folder), ["rev-parse", "--absolute-git-dir"], QUICK) {
+                let own = PathBuf::from(OsStr::from_bytes(own.stdout.strip_suffix(b"\n").unwrap_or(&own.stdout)));
+                if own == place.common {
+                    // The history that this project is about.
+                    continue;
+                }
+                seen.insert(own);
             }
             let inner = self.folder(&folder, depth + 1)?;
             match inner.state {
@@ -903,7 +929,69 @@ struct Place {
     own: PathBuf,
     /// The history. Others can use it too.
     common: PathBuf,
+    history: History,
+    /// It is one more checkout of a project that is elsewhere.
     linked: bool,
+    /// The folder that was asked about is only a part of `top`.
+    part: bool,
+    /// It is a history without files. Checkouts of it can be next to it.
+    bare: bool,
+    spot: Spot,
+    settings: Settings,
+}
+
+impl Place {
+    fn ask<S: AsRef<OsStr>>(&self, git: &Git, question: impl IntoIterator<Item = S>) -> Result<Output> {
+        git.ask(&self.spot, question, QUICK)
+    }
+}
+
+/// A branch, a tag or the stash.
+struct Ref {
+    name: String,
+    id: String,
+    /// It leads to a commit, and not to a file.
+    commit: bool,
+    /// The remote and the branch there that belong to a branch here.
+    remote: String,
+    there: String,
+}
+
+/// The remote and the branch there that belong to the branch checked out here.
+fn counterpart(branch: Option<&str>, refs: &[Ref], remotes: &BTreeMap<String, Remote>) -> Option<(String, String)> {
+    let branch = branch?;
+    let own = refs.iter().find(|own| own.name.strip_prefix("refs/heads/") == Some(branch));
+    if let Some(own) = own
+        && remotes.contains_key(&own.remote)
+        && let Some(there) = own.there.strip_prefix("refs/heads/")
+    {
+        return Some((own.remote.clone(), there.to_owned()));
+    }
+    let usual = if remotes.contains_key("origin") { "origin" } else { remotes.keys().next()? };
+    Some((usual.to_owned(), branch.to_owned()))
+}
+
+fn compare_branch(store: &Store, remote: &str, answers: &Answers, report: &mut Report) -> Result<()> {
+    let (Some(there), Some(commit)) = (&mut report.server, &report.commit) else { return Ok(()) };
+    let Some(answer) = answers.given.iter().find(|answer| answer.remote == remote) else { return Ok(()) };
+    there.id = answer.refs.get(&format!("refs/heads/{}", there.branch)).cloned();
+    let Some(id) = &there.id else {
+        there.matches = Match::Missing;
+        return Ok(());
+    };
+    if *id == commit.id {
+        there.matches = Match::Same;
+        return Ok(());
+    }
+    if let Some((ahead, behind)) = store.differ(&commit.id, id)? {
+        (there.ahead, there.behind) = (ahead, behind);
+        there.matches = match (ahead, behind) {
+            (0, _) => Match::Behind,
+            (_, 0) => Match::Ahead,
+            _ => Match::Diverged,
+        };
+    }
+    Ok(())
 }
 
 impl Report {

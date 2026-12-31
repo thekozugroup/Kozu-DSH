@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::names::fits;
+use crate::names::{Own, fits, secret};
 
 /// Where the proof for a folder has to be.
 enum Proof {
@@ -49,9 +49,13 @@ const RULES: &[(&str, Proof)] = &[
     (".parcel-cache", Beside(SCRIPT)),
     (".vite", Beside(SCRIPT)),
     (".docusaurus", Beside(SCRIPT)),
+    (".expo", Beside(SCRIPT)),
     (".nyc_output", Beside(SCRIPT)),
     ("storybook-static", Beside(SCRIPT)),
-    ("target", Beside(&["Cargo.toml", "pom.xml", "build.sbt"])),
+    ("coverage", Inside("coverage-final.json", SCRIPT)),
+    ("coverage", Inside("lcov.info", SCRIPT)),
+    ("target", Inside("CACHEDIR.TAG", &["Cargo.toml"])),
+    ("target", Beside(&["pom.xml", "build.sbt"])),
     (".venv", Inside("pyvenv.cfg", PYTHON)),
     ("venv", Inside("pyvenv.cfg", PYTHON)),
     ("env", Inside("pyvenv.cfg", PYTHON)),
@@ -65,11 +69,10 @@ const RULES: &[(&str, Proof)] = &[
     (".gradle", Beside(GRADLE)),
     (".cxx", Beside(GRADLE)),
     ("build", Beside(&["build.gradle", "build.gradle.kts", "pubspec.yaml"])),
-    ("Pods", Beside(&["Podfile"])),
+    ("Pods", Beside(&["Podfile.lock"])),
     (".build", Beside(&["Package.swift"])),
     ("DerivedData", Beside(XCODE)),
     (".dart_tool", Beside(&["pubspec.yaml"])),
-    (".terraform", Beside(&["*.tf"])),
     ("_build", Beside(&["mix.exs", "dune-project"])),
     ("elm-stuff", Beside(&["elm.json"])),
     (".zig-cache", Beside(&["build.zig"])),
@@ -99,6 +102,45 @@ pub fn rebuildable(name: &str, path: &Path, beside: &HashSet<String>) -> bool {
 /// Whether a folder with this name can be one of them.
 pub fn named(name: &str) -> bool {
     RULES.iter().any(|(rule, _)| fits(rule, name))
+}
+
+/// Files that a person makes, and no tool puts at the top of its folder.
+const FOREIGN: &[&str] = &[
+    "*.doc",
+    "*.docx",
+    "*.xls",
+    "*.xlsx",
+    "*.ppt",
+    "*.pptx",
+    "*.pages",
+    "*.numbers",
+    "*.key",
+    "*.odt",
+    "*.ods",
+    "*.odp",
+    "*.rtf",
+    "*.pdf",
+    "*.psd",
+    "*.ai",
+    "*.sketch",
+    "*.fig",
+    "*.blend",
+    "*.mov",
+    "*.heic",
+];
+
+/// Whether a file right in one of these folders shows that a person used it.
+pub fn foreign(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    FOREIGN.iter().any(|pattern| fits(pattern, &lower)) || secret(name, None, &Own::default()).is_some()
+}
+
+/// Whether a repository, by its path in the project, is a copy that a package
+/// manager keeps for itself.
+pub fn managed(path: &Path) -> bool {
+    let mut names = path.iter().rev().skip(1);
+    names.next().is_some_and(|name| name == "checkouts" || name == "repositories")
+        && names.next().is_some_and(|name| name == ".build")
 }
 
 /// Whether the tool that made a folder says itself that it is a cache.
@@ -162,7 +204,8 @@ mod tests {
         let at = folder.path();
         assert!(rebuildable("node_modules", at, &names(&["package.json"])));
         assert!(!rebuildable("node_modules", at, &names(&["README.md"])));
-        assert!(rebuildable("target", at, &names(&["Cargo.toml"])));
+        assert!(rebuildable("target", at, &names(&["pom.xml"])));
+        assert!(!rebuildable("target", at, &names(&["Cargo.toml"])));
         assert!(!rebuildable("target", at, &names(&["package.json"])));
         assert!(rebuildable("DerivedData", at, &names(&["App.xcodeproj"])));
         assert!(rebuildable("__pycache__", at, &names(&[])));

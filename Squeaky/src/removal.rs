@@ -14,8 +14,8 @@ use crate::{Failure, Result, busy, guard, trash};
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Removed {
-    /// Where the folder is in the Trash.
-    pub trash: String,
+    /// Where the folder is in the Trash, if that is known.
+    pub trash: Option<String>,
     /// What the disk got back at once, from caches.
     pub freed: u64,
     /// What it gets back once the Trash is emptied.
@@ -48,7 +48,8 @@ pub fn remove(git: &Git, folder: &Path, seen: &str, options: &Options, aside: &P
         check(git, folder, &Options { ask: report.proof.clone().map_or(Ask::Always, Ask::Unless), ..*options })?;
     ready(&again, seen)?;
     let place = trash::discard(folder)?;
-    Ok(Removed { trash: place.to_string_lossy().into_owned(), freed, trashed: again.bytes, at: now(), report })
+    let trash = place.map(|place| place.to_string_lossy().into_owned());
+    Ok(Removed { trash, freed, trashed: again.bytes, at: now(), report })
 }
 
 fn ready(report: &Report, seen: &str) -> Result<()> {
@@ -140,7 +141,11 @@ pub fn restore(from: &Path, to: &Path) -> Result<()> {
     if std::fs::symlink_metadata(from).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
         return Err(Failure::new("missing", "It is not in the Trash any more"));
     }
-    let failed = |error: std::io::Error| Failure::new("no_trash", error.to_string());
+    let failed = |error: std::io::Error| {
+        // macOS only lets some apps look into the Trash.
+        let refused = error.kind() == std::io::ErrorKind::PermissionDenied;
+        Failure::new(if refused { "refused" } else { "no_trash" }, error.to_string())
+    };
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
     }

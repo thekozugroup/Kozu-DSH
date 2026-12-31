@@ -36,6 +36,10 @@ pub struct Found {
     /// Folders where another disk begins, from the top folder.
     pub disks: Vec<PathBuf>,
     pub unreadable: u64,
+    /// Folders whose content is only in the cloud. Looking into one would bring it here.
+    pub away: u64,
+    /// The first files that belong neither to `.git` nor to a part nor to another repository.
+    pub loose: Vec<PathBuf>,
     /// When a file outside `.git` and the parts last changed, in epoch milliseconds.
     pub changed_at: Option<i64>,
     /// It took too long, and there is more than this.
@@ -55,6 +59,8 @@ enum Place {
 struct Folder {
     path: PathBuf,
     place: Place,
+    /// The part begins with this folder.
+    first: bool,
 }
 
 #[derive(Default)]
@@ -86,6 +92,8 @@ struct Walk<'a> {
 
 /// More would make the computer slow without making this fast.
 const HELPERS: usize = 6;
+/// How many loose files are named.
+const LOOSE: usize = 50;
 
 /// One walk at a time uses the disk best.
 static TURN: Mutex<()> = Mutex::new(());
@@ -105,7 +113,7 @@ pub fn look(top: &Path, apart: &HashSet<PathBuf>, until: Instant) -> std::io::Re
         until,
         apart,
         queue: Mutex::new(Queue {
-            folders: vec![Folder { path: top.to_owned(), place: Place::Project }],
+            folders: vec![Folder { path: top.to_owned(), place: Place::Project, first: false }],
             ..Queue::default()
         }),
         more: Condvar::new(),
@@ -140,6 +148,8 @@ pub fn look(top: &Path, apart: &HashSet<PathBuf>, until: Instant) -> std::io::Re
     }
     found.parts.sort_by(|a, b| a.path.cmp(&b.path));
     found.repositories.sort();
+    found.loose.sort();
+    found.loose.truncate(LOOSE);
     Ok(found)
 }
 
@@ -148,6 +158,8 @@ impl Found {
         self.bytes += other.bytes;
         self.files += other.files;
         self.unreadable += other.unreadable;
+        self.away += other.away;
+        self.loose.extend(other.loose);
         self.repositories.extend(other.repositories);
         self.disks.extend(other.disks);
         self.changed_at = self.changed_at.max(other.changed_at);
@@ -192,7 +204,7 @@ impl Walk<'_> {
     }
 
     fn enter(&self, folder: Folder, found: &mut Found, sizes: &mut HashMap<usize, u64>) -> Vec<Folder> {
-        let Folder { path, mut place } = folder;
+        let Folder { path, mut place, mut first } = folder;
         let Ok(entries) = fs::read_dir(&path) else {
             found.unreadable += 1;
             return Vec::new();
@@ -207,7 +219,8 @@ impl Walk<'_> {
             }
         }
         let top = path == self.top;
-        if !top && place != Place::Aside && here.iter().any(|(name, _)| name == ".git") {
+        let own = path.file_name().is_some_and(|name| name == ".git");
+        if !top && !own && place != Place::Aside && is_repository(&here) && !caches::managed(&self.below_top(&path)) {
             found.repositories.push(self.below_top(&path));
             match place {
                 Place::Part(part) => hold(&self.parts)[part].repository = true,
@@ -220,6 +233,13 @@ impl Walk<'_> {
             && caches::tagged(&path)
         {
             place = self.part(&path, true);
+            first = true;
+        }
+        if first
+            && let Place::Part(part) = place
+            && here.iter().any(|(name, about)| about.is_file() && caches::foreign(&name.to_string_lossy()))
+        {
+            hold(&self.parts)[part].rebuildable = false;
         }
         let beside: HashSet<String> = if place == Place::Project
             && here.iter().any(|(name, about)| about.is_dir() && caches::named(&name.to_string_lossy()))
@@ -236,6 +256,11 @@ impl Walk<'_> {
                     found.disks.push(self.below_top(&path));
                     continue;
                 }
+                if is_away(&about) {
+                    found.away += 1;
+                    continue;
+                }
+                let was = place;
                 let place = match place {
                     Place::Project if name == ".git" => Place::Aside,
                     Place::Project => {
@@ -250,8 +275,11 @@ impl Walk<'_> {
                     place => place,
                 };
                 count(sizes, found, place, space(&about));
-                folders.push(Folder { path, place });
+                folders.push(Folder { path, place, first: place != was });
             } else {
+                if place == Place::Project && found.loose.len() < LOOSE {
+                    found.loose.push(self.below_top(&path.join(&name)));
+                }
                 self.file(&about, place, found, sizes);
             }
         }
@@ -293,6 +321,24 @@ fn count(sizes: &mut HashMap<usize, u64>, found: &mut Found, place: Place, bytes
     if let Place::Part(part) = place {
         *sizes.entry(part).or_default() += bytes;
     }
+}
+
+/// Whether a folder is a repository: one with files next to its `.git`, or a
+/// bare one, which is what else would be in there.
+fn is_repository(here: &[(std::ffi::OsString, Metadata)]) -> bool {
+    let has = |name: &str, folder: bool| here.iter().any(|(other, about)| other == name && about.is_dir() == folder);
+    here.iter().any(|(name, _)| name == ".git") || has("HEAD", false) && has("objects", true) && has("refs", true)
+}
+
+#[cfg(target_os = "macos")]
+fn is_away(about: &Metadata) -> bool {
+    const DATALESS: u32 = 0x4000_0000;
+    std::os::macos::fs::MetadataExt::st_flags(about) & DATALESS != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_away(_: &Metadata) -> bool {
+    false
 }
 
 /// What something takes on the disk, not what it would take elsewhere: a file
@@ -337,6 +383,9 @@ mod tests {
             ("lib/node_modules/y.js", 10),
             (".git/objects/pack", 100_000),
             ("node_modules/own/.git", 10),
+            ("mirror/HEAD", 10),
+            ("mirror/objects/pack/x", 10),
+            ("mirror/refs/heads/main", 10),
         ] {
             write(top, name, bytes);
         }
@@ -348,9 +397,46 @@ mod tests {
         let [data, packages] = &found.parts[..] else { panic!("two parts") };
         assert!(!data.rebuildable && data.bytes >= 200_000 && data.bytes < 250_000);
         assert!(packages.rebuildable && packages.repository && packages.bytes >= 300_000 && packages.bytes < 350_000);
-        assert_eq!(names(&found.repositories), ["lib", "node_modules/own"]);
-        assert!(found.bytes >= 600_000 && found.files == 9 && found.unreadable == 0 && !found.cut);
+        assert_eq!(names(&found.repositories), ["lib", "mirror", "node_modules/own"]);
+        assert_eq!(names(&found.loose), ["package.json", "src/a.js", "web/target/keep.txt"]);
+        assert!(found.bytes >= 600_000 && found.files == 12 && found.unreadable == 0 && !found.cut);
         assert!(found.changed_at.unwrap() > 1_600_000_000_000);
+    }
+
+    #[test]
+    fn a_folder_with_something_of_a_person_in_it_is_no_cache() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in [
+            "package.json",
+            "node_modules/x/tax.pdf",
+            ".next/BUILD_ID",
+            ".next/tax.pdf",
+            "a/CACHEDIR.TAG",
+            "a/AuthKey.p8",
+        ] {
+            write(folder.path(), name, 10);
+        }
+        fs::write(folder.path().join("a/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        let found = look(folder.path(), &HashSet::new(), soon()).unwrap();
+        let caches: Vec<_> = found.parts.iter().map(|part| (part.path.to_str().unwrap(), part.rebuildable)).collect();
+        assert_eq!(caches, [(".next", false), ("a", false), ("node_modules", true)]);
+    }
+
+    #[test]
+    fn what_a_package_manager_copied_is_no_work() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in [
+            "Package.swift",
+            ".build/checkouts/nio/.git/HEAD",
+            ".build/repositories/nio-1/HEAD",
+            ".build/own/.git/HEAD",
+        ] {
+            write(folder.path(), name, 10);
+        }
+        for name in ["objects", "refs"] {
+            fs::create_dir(folder.path().join(".build/repositories/nio-1").join(name)).unwrap();
+        }
+        assert_eq!(names(&look(folder.path(), &HashSet::new(), soon()).unwrap().repositories), [".build/own"]);
     }
 
     #[test]

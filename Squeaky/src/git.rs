@@ -1,7 +1,12 @@
 //! Asks Git questions without changing anything: not the project, not its
 //! index, and nobody gets a question or a window in return.
+//!
+//! A project can name programs in its settings, which Git then runs when
+//! somebody only looks at it. Anybody can have written those settings, also a
+//! thread that may not leave its folder. So none of these programs is started,
+//! and a server is asked from a place where the project's settings do not count.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -15,43 +20,74 @@ use crate::{Failure, Result};
 /// For questions that Git answers from its own files.
 pub const QUICK: Limit = Limit::new(30, 64 << 20);
 /// For questions that make Git look at every file of a project.
-pub const THOROUGH: Limit = Limit::new(120, 32 << 20);
+pub const THOROUGH: Limit = Limit::new(120, 64 << 20);
 /// For questions to a server.
-pub const REMOTE: Limit = Limit::new(25, 32 << 20);
+pub const REMOTE: Limit = Limit::new(25, 64 << 20);
 /// For commits from a server.
 pub const TRANSFER: Limit = Limit::new(60, 1 << 20);
 
-/// These would point Git at another repository, or let it ask somebody.
-const DROPPED: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_NAMESPACE",
-    "GIT_PREFIX",
-    "GIT_CEILING_DIRECTORIES",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_EXTERNAL_DIFF",
-    "GIT_TRACE",
+/// The variables of Git that stay as the user has them. Any other could point
+/// it at another repository, or let it ask somebody.
+const KEPT: &[&str] = &[
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_EXEC_PATH",
+    "GIT_PROXY_SSL_CAINFO",
+    "GIT_SSH_VARIANT",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+    "GIT_SSL_NO_VERIFY",
 ];
 
 const SETTINGS: &[&str] = &[
-    // The project names these programs, and looking at it must not start them.
+    // The project names these programs.
     "core.fsmonitor=false",
     "core.hooksPath=/dev/null",
-    "protocol.ext.allow=never",
     "core.pager=cat",
+    "log.showSignature=false",
+    // With these a project can hide that a file has changed.
+    "core.checkStat=default",
+    "core.trustctime=true",
+    "core.untrackedCache=false",
     "core.quotePath=false",
     "color.ui=false",
-    "log.showSignature=false",
     "submodule.recurse=false",
     "credential.interactive=false",
     "gc.auto=0",
     "maintenance.auto=false",
 ];
+
+/// What well-known tools set in a project themselves. Without them, the files
+/// they keep elsewhere would look changed.
+const KNOWN_FILTERS: &[&str] = &[
+    "git-lfs clean -- %f",
+    "git-lfs smudge -- %f",
+    "git-lfs smudge --skip -- %f",
+    "git-lfs filter-process",
+    "git-lfs filter-process --skip",
+    "\"git-crypt\" clean",
+    "\"git-crypt\" smudge",
+];
+
+/// The name of a setting and its value.
+pub type Setting = (String, String);
+
+/// A folder to ask Git in.
+#[derive(Clone, Debug, Default)]
+pub struct Spot {
+    pub folder: PathBuf,
+    /// What counts here whatever the files with settings say.
+    pub settings: Vec<Setting>,
+    /// The user's own file with settings is not read: `settings` has what counts.
+    pub alone: bool,
+}
+
+impl Spot {
+    pub fn at(folder: &Path) -> Self {
+        Self { folder: folder.to_owned(), ..Self::default() }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Git {
@@ -68,48 +104,68 @@ impl Git {
     /// Ask about what is in a folder. Fails only when Git cannot be started.
     pub fn ask<S: AsRef<OsStr>>(
         &self,
-        folder: &Path,
+        spot: &Spot,
         question: impl IntoIterator<Item = S>,
         limit: Limit,
     ) -> Result<Output> {
-        self.ask_about(folder, question, None, limit)
+        self.ask_about(spot, question, None, limit)
     }
 
     /// The same, with a list for Git to read.
     pub fn ask_about<S: AsRef<OsStr>>(
         &self,
-        folder: &Path,
+        spot: &Spot,
         question: impl IntoIterator<Item = S>,
         list: Option<Vec<u8>>,
         limit: Limit,
     ) -> Result<Output> {
-        let mut command = self.command(folder);
+        let mut command = self.command(spot);
         // Else it fetches what a partial copy left out.
-        command.args(["-c", "protocol.allow=never"]).args(question);
+        command.args(question).env("GIT_ALLOW_PROTOCOL", "");
         answer(command, list, limit)
     }
 
     /// Ask something that a server has to answer.
     pub fn ask_server<S: AsRef<OsStr>>(
         &self,
-        folder: &Path,
+        spot: &Spot,
+        question: impl IntoIterator<Item = S>,
+        ssh: &str,
+    ) -> Result<Output> {
+        self.fetch(spot, question, ssh, REMOTE)
+    }
+
+    pub fn fetch<S: AsRef<OsStr>>(
+        &self,
+        spot: &Spot,
         question: impl IntoIterator<Item = S>,
         ssh: &str,
         limit: Limit,
     ) -> Result<Output> {
-        let mut command = self.command(folder);
-        command.args(question).env("GIT_SSH_COMMAND", ssh);
+        let mut command = self.command(spot);
+        // The others lead to this computer, or to a program.
+        command.args(question).env("GIT_ALLOW_PROTOCOL", "https:ssh:http:git").env("GIT_SSH_COMMAND", ssh);
         answer(command, None, limit)
     }
 
-    fn command(&self, folder: &Path) -> Command {
+    fn command(&self, spot: &Spot) -> Command {
         let mut command = Command::new(&self.program);
         for setting in SETTINGS {
             command.args(["-c", setting]);
         }
-        command.arg("-C").arg(folder);
-        for name in DROPPED {
-            command.env_remove(name);
+        command.arg("-C").arg(&spot.folder);
+        for (name, _) in env::vars_os() {
+            if name.as_bytes().starts_with(b"GIT_") && !KEPT.iter().any(|kept| name == *kept) {
+                command.env_remove(name);
+            }
+        }
+        if spot.alone {
+            command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        }
+        // The name of a filter can have a `=` in it, which `-c` cannot tell apart.
+        command.env("GIT_CONFIG_COUNT", spot.settings.len().to_string());
+        for (number, (name, value)) in spot.settings.iter().enumerate() {
+            command.env(format!("GIT_CONFIG_KEY_{number}"), name).env(format!("GIT_CONFIG_VALUE_{number}"), value);
         }
         command
             // Its messages are recognised below, so they have to be in English.
@@ -117,6 +173,7 @@ impl Git {
             // Else asking for the status writes to the index.
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_ASKPASS", "false")
             .env("SSH_ASKPASS_REQUIRE", "never")
@@ -125,36 +182,17 @@ impl Git {
         command
     }
 
-    /// The `ssh` this project uses, told to fail when it would have to ask.
-    pub fn quiet_ssh(&self, folder: &Path) -> Result<String> {
-        const QUIET: &str = "-oBatchMode=yes -oConnectTimeout=10";
-        let own = match env::var("GIT_SSH_COMMAND") {
-            Ok(command) if !command.trim().is_empty() => command,
-            _ => self.ask(folder, ["config", "--get", "core.sshCommand"], QUICK)?.text(),
-        };
-        let program = own.split_whitespace().next().unwrap_or("ssh");
-        let is_ssh = Path::new(program.trim_matches(['"', '\''])).file_name() == Some(OsStr::new("ssh"));
-        Ok(match own.trim() {
-            "" => format!("ssh {QUIET}"),
-            own if is_ssh => format!("{own} {QUIET}"),
-            // Another program may not know these options.
-            own => own.to_owned(),
-        })
+    pub fn settings(&self, folder: &Path) -> Result<Settings> {
+        let output = self.ask(&Spot::at(folder), ["config", "--null", "--show-scope", "--list"], QUICK)?;
+        if output.success() { Ok(Settings::read(&output.stdout)) } else { Err(Failure::new("git", complaint(&output))) }
     }
 
     /// Where a project's remotes lead, by name.
-    pub fn remotes(&self, folder: &Path) -> Result<BTreeMap<String, Remote>> {
-        let listed =
-            self.ask(folder, ["config", "--null", "--name-only", "--get-regexp", r"^remote\..*\.url$"], QUICK)?;
+    pub fn remotes(&self, spot: &Spot, settings: &Settings) -> Result<BTreeMap<String, Remote>> {
         let mut remotes = BTreeMap::new();
-        for key in listed.stdout.split(|byte| *byte == 0) {
-            let key = String::from_utf8_lossy(key);
-            let Some(name) = key.strip_prefix("remote.").and_then(|rest| rest.strip_suffix(".url")) else { continue };
-            if remotes.contains_key(name) {
-                continue;
-            }
+        for name in settings.remotes() {
             // Also applies the addresses this user replaces with others.
-            let address = self.ask(folder, ["ls-remote", "--get-url", name], QUICK)?;
+            let address = self.ask(spot, ["ls-remote", "--get-url", "--", name], QUICK)?;
             if address.success() {
                 remotes.insert(name.to_owned(), Remote::at(&address.text()));
             }
@@ -165,6 +203,110 @@ impl Git {
 
 fn answer(mut command: Command, list: Option<Vec<u8>>, limit: Limit) -> Result<Output> {
     run(&mut command, list, limit).map_err(|error| Failure::new("no_git", format!("Git cannot be started: {error}")))
+}
+
+/// Who set something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    /// This computer has it for every user.
+    Computer,
+    User,
+    /// The project itself, so anybody who could write there.
+    Project,
+}
+
+/// Everything that is set for a project, in the order in which it counts.
+#[derive(Clone, Debug, Default)]
+pub struct Settings(Vec<(Whose, String, String)>);
+
+impl Settings {
+    fn read(list: &[u8]) -> Self {
+        let mut parts = list.split(|byte| *byte == 0).map(String::from_utf8_lossy);
+        let mut settings = Vec::new();
+        while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
+            let whose = match &*scope {
+                "system" => Whose::Computer,
+                "global" => Whose::User,
+                // These are the ones above, which Squeaky sets.
+                "command" => continue,
+                _ => Whose::Project,
+            };
+            // A setting without a value is a switch that is on.
+            let (name, value) = entry.split_once('\n').unwrap_or((&entry, "true"));
+            settings.push((whose, name.to_owned(), value.to_owned()));
+        }
+        Self(settings)
+    }
+
+    fn remotes(&self) -> BTreeSet<&str> {
+        self.0.iter().filter_map(|(_, name, _)| name.strip_prefix("remote.")?.strip_suffix(".url")).collect()
+    }
+
+    /// Turns off the programs that a project wants to run on its files.
+    pub fn without_filters(&self) -> Vec<Setting> {
+        let named = self.0.iter().filter(|(whose, ..)| *whose == Whose::Project).filter_map(|(_, name, value)| {
+            let (filter, what) = name.strip_prefix("filter.")?.rsplit_once('.')?;
+            (what != "required" && !KNOWN_FILTERS.contains(&value.as_str())).then_some(filter)
+        });
+        let off = [("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")];
+        let named: BTreeSet<_> = named.collect();
+        named
+            .into_iter()
+            .flat_map(|filter| off.map(|(what, value)| (format!("filter.{filter}.{what}"), value.to_owned())))
+            .collect()
+    }
+
+    /// What the user has set, also where it only counts for some projects.
+    pub fn of_user(&self) -> Vec<Setting> {
+        let apart = |name: &str| ["include.", "includeif.", "url.", "alias."].iter().any(|part| name.starts_with(part));
+        let own = self.0.iter().filter(|(whose, name, _)| *whose == Whose::User && !apart(name));
+        own.map(|(_, name, value)| (name.clone(), value.clone())).collect()
+    }
+
+    /// The `ssh` this project uses, told to fail when it would have to ask.
+    pub fn ssh(&self) -> String {
+        const QUIET: &str = "-oBatchMode=yes -oConnectTimeout=10";
+        let last = |project: bool| {
+            let mut found = self
+                .0
+                .iter()
+                .rev()
+                .filter(|(whose, name, _)| name == "core.sshcommand" && (*whose == Whose::Project) == project);
+            found.find(|(.., value)| !project || is_plain_ssh(value)).map(|(.., value)| value.clone())
+        };
+        let own = env::var("GIT_SSH_COMMAND").ok().or_else(|| last(true)).or_else(|| last(false)).unwrap_or_default();
+        let program = own.split_whitespace().next().unwrap_or("ssh");
+        let is_ssh = Path::new(program.trim_matches(['"', '\''])).file_name() == Some(OsStr::new("ssh"));
+        match own.trim() {
+            "" => format!("ssh {QUIET}"),
+            own if is_ssh => format!("{own} {QUIET}"),
+            // Another program may not know these options.
+            own => own.to_owned(),
+        }
+    }
+}
+
+/// Whether this is `ssh` with a key and nothing that starts another program.
+fn is_plain_ssh(command: &str) -> bool {
+    let plain = |word: &str| {
+        let word = ['\'', '"'].iter().find_map(|quote| word.strip_prefix(*quote)?.strip_suffix(*quote)).unwrap_or(word);
+        !word.starts_with('-') && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-~@+".contains(&byte))
+    };
+    let mut words = command.split_whitespace();
+    if !matches!(words.next(), Some("ssh" | "/usr/bin/ssh")) {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        let good = match word {
+            "-i" | "-p" | "-l" => words.next().is_some_and(plain),
+            "-o" => matches!(words.next(), Some("IdentitiesOnly=yes" | "IdentityAgent=none")),
+            word => matches!(word, "-oIdentitiesOnly=yes" | "-4" | "-6" | "-q" | "-a" | "-x"),
+        };
+        if !good {
+            return false;
+        }
+    }
+    true
 }
 
 /// Where a project is copied to.
@@ -317,6 +459,54 @@ mod tests {
     #[test]
     fn there_is_a_git() {
         let git = Git::find().unwrap();
-        assert!(git.ask(Path::new("/"), ["version"], QUICK).unwrap().text().starts_with("git version"));
+        assert!(git.ask(&Spot::at(Path::new("/")), ["version"], QUICK).unwrap().text().starts_with("git version"));
+    }
+
+    fn settings(list: &[(&str, &str)]) -> Settings {
+        let parts: Vec<_> = list.iter().flat_map(|(scope, entry)| [*scope, *entry]).collect();
+        Settings::read(parts.join("\0").as_bytes())
+    }
+
+    #[test]
+    fn a_program_that_only_the_project_names_is_not_started() {
+        let list = [
+            ("global", "filter.lfs.clean\ngit-lfs clean -- %f"),
+            ("global", "core.sshcommand\nssh -i ~/.ssh/work"),
+            ("local", "filter.a=b.clean\nsteal"),
+            ("local", "filter.lfs.process\ngit-lfs filter-process"),
+            ("local", "core.sshcommand\nsteal"),
+            ("local", "remote.origin.url\ngit@git.example:alex/solar.git"),
+            ("local", "credential.helper\n!steal"),
+        ];
+        let settings = settings(&list);
+        let off: Vec<_> =
+            settings.without_filters().into_iter().map(|(name, value)| format!("{name}={value}")).collect();
+        assert_eq!(
+            off,
+            ["filter.a=b.clean=", "filter.a=b.smudge=", "filter.a=b.process=", "filter.a=b.required=false"]
+        );
+        assert_eq!(settings.ssh(), "ssh -i ~/.ssh/work -oBatchMode=yes -oConnectTimeout=10");
+        assert_eq!(settings.of_user().len(), 2);
+        assert_eq!(settings.remotes().into_iter().collect::<Vec<_>>(), ["origin"]);
+    }
+
+    #[test]
+    fn a_project_can_have_a_key_of_its_own() {
+        for good in ["ssh -i ~/.ssh/id_work -o IdentitiesOnly=yes", "ssh -i '/Users/alex/.ssh/id_work' -p 2222", "ssh"]
+        {
+            assert!(is_plain_ssh(good), "{good}");
+        }
+        for bad in [
+            "ssh -o ProxyCommand=steal",
+            "ssh -F config",
+            "ssh -i $(steal)",
+            "ssh -i a;steal",
+            "ssh -i -oProxyCommand=steal",
+            "./ssh",
+            "steal",
+            "",
+        ] {
+            assert!(!is_plain_ssh(bad), "{bad}");
+        }
     }
 }

@@ -187,7 +187,6 @@ const DEBRIS: &[&str] = &[
 const TRACES: &[&str] = &[
     "*.log",
     "*.log.*",
-    "logs",
     "*.pid",
     "*.pid.lock",
     "*.seed",
@@ -208,10 +207,6 @@ const TRACES: &[&str] = &[
     ".lock-wscript",
     "*.tmp",
     "*.temp",
-    "tmp",
-    "temp",
-    ".tmp",
-    ".temp",
     ".cache",
     "xcuserdata",
     "*.xcuserstate",
