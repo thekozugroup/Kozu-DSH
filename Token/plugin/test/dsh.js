@@ -60,9 +60,10 @@ after(async () => { for (const ctx of running) await ctx.fiber.dispose() })
  * @param options.tools - name -> what the tool returns: a text, or a function of its arguments that returns a text, blocks, or `{ value, text }`.
  * @param options.before, options.after - more plugins, before DSH's own rule for long results and after this plugin.
  * @param options.abilities - what the service of the model can do. By default that of deepseek-flash.
+ * @param options.programs - whether the model has one tool that runs its programs, and these call the others (PTC mode).
  */
 export async function start(script, {
-  tools = {}, config = {}, store = true, before, later, abilities = { systemPromptUpdate: 'in-history', toolUpdate: 'addition-only' }, plugin = true, persona = {},
+  tools = {}, config = {}, store = true, before, later, abilities = { systemPromptUpdate: 'in-history', toolUpdate: 'addition-only' }, plugin = true, persona = {}, programs = false,
 } = {}) {
   const [{ Context }, { LlmAdapter, createUserMessage }, { isAppendSurfaceEvent }, { defineTool }] = await Promise.all(
     ['cordis', 'dsh-llm', 'dsh-session', 'dsh-tools'].map(name => import(`@deepseek-ai/${name}`)))
@@ -70,7 +71,12 @@ export async function start(script, {
   running.push(ctx)
   for (const name of ['llm', 'session-store', 'session-data-persisted', 'session-projection']) await ctx.plugin(await load(name))
   await ctx.plugin(await load('system-prompt'), { personaPrefix: 'You are a coding agent.', personaSuffix: '', ...persona })
-  for (const name of ['tools', 'tool-registry-native', 'agent', 'token-meter']) await ctx.plugin(await load(name))
+  for (const name of ['tools', ...programs ? [] : ['tool-registry-native'], 'agent', 'token-meter']) await ctx.plugin(await load(name))
+  if (programs) {
+    for (const name of ['fs-local', 'subprocess-local', 'sandbox-local', 'working-directory']) await ctx.plugin(await load(name))
+    await ctx.plugin(await load('sandbox-policy'), { mode: 'danger-full-access', workspaceRoot: folder })
+    for (const name of ['ptc-runtime-node', 'tool-registry-ptc']) await ctx.plugin(await load(name), {})
+  }
   if (store === true) await ctx.plugin(await load('spill-local'), { root: join(folder, 'spill'), cleanupPeriodDays: 0 })
   else if (store) await ctx.plugin(store)
   if (before) await ctx.plugin({ name: 'before', apply: before })

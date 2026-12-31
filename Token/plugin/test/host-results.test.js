@@ -413,3 +413,38 @@ describe('commands', { skip: missing }, () => {
     assert.ok(long.read(1, 'c1').includes('Chapter 0 ') && long.read(1, 'c1').includes('Chapter 1499 '))
   })
 })
+
+describe('programs that call tools', { skip: missing }, () => {
+  /** A session in which the model writes one program. `log` reads a result from the chat, which has one card for each call. */
+  const run = async (code, tools = { bash: LOG }) => {
+    const dsh = await start([calls(['c1', 'run_code', { code, description: 'Run it' }]), says('done')], { tools, programs: true })
+    await dsh.send('go')
+    return { ...dsh, log: () => dsh.events().filter(({ type }) => type === 'tool/ptc-dispatch').map(({ data }) => plain(data.content)) }
+  }
+
+  test('what a program shows as it is gets shorter, and the program and the chat have all of it', async () => {
+    const dsh = await run("const result = await tools.bash({ command: 'npm start' }); inspect(result); inspect(result.text.length)")
+    const read = dsh.read(1, 'c1')
+    assert.ok(read.length < LOG.length / 5 && read.includes(ERROR))
+    assert.equal(readFileSync(fileIn(read), 'utf8'), LOG)
+    assert.match(read, new RegExp(`\\]\\n${LOG.length}\\n$`), 'the program counts the letters of the original')
+    assert.deepEqual(dsh.log(), [LOG])
+    assert.equal(dsh.chat('c1'), read)
+  })
+
+  test('what a program takes out of a result itself stays, letter by letter', async () => {
+    const text = JSON.stringify({ scripts: Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`step ${index}`, `node build.js ${index}`])) }, null, 2)
+    const dsh = await run("console.log((await tools.bash({ command: 'node -p x' })).text)", { bash: text })
+    assert.equal(dsh.read(1, 'c1'), `${text}\n`)
+  })
+
+  test('many calls at once each keep their own text', async () => {
+    const tools = { bash: ({ command }) => `${command}\n${LOG}`, read: ({ path }) => `<path>${path}</path>\n<type>file</type>\n<content>\n${Array.from({ length: 300 }, (_, index) => `${index + 1}: line ${index} of ${path}`).join('\n')}\n\n(End of file - total 300 lines)\n</content>` }
+    const dsh = await run("for (const one of await Promise.all([...'abcdef'].map(command => tools.bash({ command })).concat(tools.read({ path: 'x.txt' })))) inspect(one)", tools)
+    const read = dsh.read(1, 'c1')
+    const files = [...read.matchAll(/output: (.+?)\]/g)].map(([, file]) => readFileSync(file, 'utf8'))
+    assert.deepEqual(files, [...'abcdef'].map(letter => `${letter}\n${LOG}`))
+    assert.ok(read.includes('\n2\tline 1 of x.txt\n'))
+    assert.deepEqual(dsh.log().map(text => text.length).sort(), [...files, tools.read({ path: 'x.txt' })].map(text => text.length).sort())
+  })
+})

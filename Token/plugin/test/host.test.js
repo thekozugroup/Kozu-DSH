@@ -30,6 +30,17 @@ describe('the engine', () => {
     assert.equal(none, undefined)
   })
 
+  test('says how the lines of the output look, whatever characters they have', async (t) => {
+    const engine = new Engine({ log: assert.fail })
+    t.after(() => engine.close())
+    for (const sign of ['', '\u2028', '\t', '\u0085']) {
+      const output = JSON.stringify(Object.fromEntries(Array.from({ length: 900 }, (_, n) => [`part ${n}`, `made in ${n} ${sign}steps`])), null, 2)
+      const short = await engine.shorten({ ...job, command: 'curl example.org/parts', shorten: output, shown: output })
+      assert.equal(short?.printed, `with lines such as \`"part 0": "made in 0 ${sign === '\t' ? '\\t' : sign}steps",\``)
+      assert.ok(short.missing.length > 10 && short.text.startsWith('{"part 0":'))
+    }
+  })
+
   test('gives the same answer after a very long text, and keeps characters of all kinds', async (t) => {
     const engine = new Engine({ log: assert.fail, limit: 20_000 })
     t.after(() => engine.close())
@@ -198,6 +209,34 @@ describe('in a session', { skip: missing }, () => {
     await dsh.fiber.dispose()
     const { days } = JSON.parse(readFileSync(join(process.env.DSH_HOME, 'state/token/savings.json'), 'utf8'))
     assert.deepEqual(days, { [today.date]: { commands: [original - short, short], files: [0, file] } })
+  })
+
+  test('in a program, counts what it shows of the short results', async () => {
+    const program = (id, code) => calls([id, 'run_code', { code, description: 'Run it' }])
+    const show = "inspect(await tools.bash({ command: 'npm start' })); "
+    // The program does not show the last result, so nothing is saved by it. DSH alone would cut the output of the second program.
+    for (const code of [show, show.repeat(3)]) {
+      const options = { tools: { bash: LOG }, programs: true }
+      const dsh = await session([program('c1', `${code}await tools.bash({ command: 'npm start' })`), says('done')], options)
+      const alone = await start([program('c1', code), says('done')], { ...options, plugin: false })
+      for (const one of [dsh, alone]) await one.send('go')
+      const [read, original] = await tokens(dsh.read(1, 'c1'), alone.read(1, 'c1'))
+      const { tools: [{ id, ...sum }, ...others] } = await dsh.savings()
+      assert.deepEqual([id, sum.read, others], ['commands', read, []])
+      assert.ok(read < original / 3 && Math.abs(sum.left + read - original) < original * 0.02, `${sum.left} of ${original}`)
+    }
+  })
+
+  test('in a program, a look-up is a cost as well', async () => {
+    const dsh = await session([
+      calls(['c1', 'bash', { command: 'npm start' }]),
+      ({ messages }) => calls(['c2', 'run_code', { code: `inspect(await tools.read({ path: ${JSON.stringify(/output: (.+?)\]/.exec(plain(messages.at(-1).content))?.[1] ?? '/session-0123456789ab/0123456789ab-bash.txt')} }))`, description: 'Look it up' }]),
+      says('done'),
+    ], { tools: { bash: LOG, read: 'line 7 of the log' }, programs: true })
+    await dsh.send('go')
+    const [looked] = await tokens(dsh.read(2, 'c2'))
+    const { tools: found } = await dsh.savings()
+    assert.deepEqual(found.find(({ id }) => id === 'commands'), { id: 'commands', left: -looked, read: looked })
   })
 
   test('what the model looks up again is a cost of the result it belongs to', async () => {

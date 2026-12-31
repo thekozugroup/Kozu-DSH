@@ -5,15 +5,19 @@ import { hasSpillNotice } from '@deepseek-ai/dsh-spill-policy/notice'
 /** The kinds of tools that the page tells apart. @typedef {'commands' | 'searches' | 'lists' | 'files' | 'web' | 'mcp' | 'other'} Kind */
 
 /** @param {string} tool @returns {Kind} */
-export const kindOf = tool => /^(?:bash|pwsh|job_output)$/.test(tool) ? 'commands'
+export const kindOf = tool => /^(?:bash|pwsh|job_output|run_code)$/.test(tool) ? 'commands'
   : tool === 'grep' ? 'searches'
     : tool === 'glob' ? 'lists'
       : tool === 'read' ? 'files'
         : /^web_/.test(tool) ? 'web'
           : tool.startsWith('mcp__') ? 'mcp' : 'other'
 
-/** Whether the engine knows the texts of a tool: what programs print, and files, of which only the line numbers get shorter. @param {string} tool */
-export const isKnown = tool => ['commands', 'searches', 'lists', 'files', 'mcp'].includes(kindOf(tool))
+/**
+ * Whether the engine knows the texts of a tool: what commands print, and files, of which only the line numbers get
+ * shorter. A program that the model wrote (`run_code`) shows what the model wants to read letter by letter.
+ * @param {string} tool
+ */
+export const isKnown = tool => tool !== 'run_code' && ['commands', 'searches', 'lists', 'files', 'mcp'].includes(kindOf(tool))
 
 /**
  * What was run, for the engine: a shell command, `read`, or the name of a tool of an MCP server. If the server got the

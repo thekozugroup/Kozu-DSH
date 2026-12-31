@@ -37,7 +37,7 @@ function shorten({ shorten: output, command, budget, shown }) {
   if (length === 0) return undefined
   const answer = decoder.decode(new Uint8Array(engine.memory.buffer, engine.answer(), length))
   // The first line has the tokens before and after, what is missing, and how the lines of the output look.
-  const [{ length: end }, before, after, missing, printed] = /** @type {RegExpExecArray} */ (/^(\d+) (\d+) ([^\t]*)\t(.*)\n/.exec(answer))
+  const [{ length: end }, before, after, missing, printed] = /** @type {RegExpExecArray} */ (/^(\d+) (\d+) ([^\t]*)\t([^\n]*)\n/.exec(answer))
   return { text: answer.slice(end), missing, printed, before: shown === output ? Number(before) : count(shown), after: Number(after) }
 }
 

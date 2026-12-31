@@ -3,6 +3,9 @@
  * Shortens what tools return. The engine starts as soon as a tool is done, and the result is replaced right before the
  * next request. So the chat and the log keep the original, and the model reads each result once, in its short form.
  * What a model has read is never changed: the service would have to read everything after it again.
+ *
+ * In PTC mode the model writes programs that call the tools. A program gets every result as it is. Only the text that
+ * it shows to the model gets shorter.
  */
 import { readFile, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -19,6 +22,8 @@ const GAIN = 100
 const BUDGET = 4_000
 /** The same for other tools, and only where DSH itself leaves something out. It would show about as much. */
 const DSH_BUDGET = 12_000
+/** Of a longer result DSH shows only the start and the end, together about so many characters. */
+const SHOWN = 50_000
 /** So long the next request may wait for the engine, in milliseconds. */
 const WAIT = 2_000
 /** Of a longer stream only the end is read, which DSH shows. In bytes. */
@@ -31,8 +36,9 @@ const LONGEST = 8 * 1024 * 1024
  * @typedef {{ kind: Kind, isLookup: boolean, original?: string, shorter?: Promise<Shorter | undefined>, event?: any, used?: Shorter }} Call
  */
 /**
- * What has come into a session since its last request: calls whose result is not logged yet, by their id, and logged results.
- * @typedef {{ finished: Map<string, Call>, unread: Call[] }} News
+ * What has come into a session since its last request: calls whose result is not logged yet, by their id, logged results,
+ * and the calls of programs, by the id of the call that runs the program and by their own.
+ * @typedef {{ finished: Map<string, Call>, unread: Call[], inner: Map<string, Map<string, Call>> }} News
  */
 
 /**
@@ -45,7 +51,7 @@ export function shortenResults(ctx, { engine, isOn, read }) {
   const sessions = new WeakMap()
   const newIn = (/** @type {object} */ session) => {
     /** @type {News} */
-    const news = sessions.get(session) ?? { finished: new Map(), unread: [] }
+    const news = sessions.get(session) ?? { finished: new Map(), unread: [], inner: new Map() }
     sessions.set(session, news)
     return news
   }
@@ -56,14 +62,15 @@ export function shortenResults(ctx, { engine, isOn, read }) {
   const warn = (error) => { ctx.logger.warn(`token: ${error}; the result stays as it is`) }
 
   /** Something may be left out only where the agent can open the complete output, and not while it does. @param {any} exec */
-  const mayLeaveOut = ({ agent, host, arguments: args }) => {
+  const mayLeaveOut = ({ name, agent, host, parent, arguments: args }) => {
     const store = ctx.get('spillStore')
     const files = ctx.get('fs')
     return store?.root !== undefined && host === undefined
       // `read` opens files on the computer where the session runs.
       && (ctx.get('execHostPolicy')?.currentHost(agent.session).kind ?? 'local') === 'local'
       && (files === undefined || files.processPathFromHostPath(store.root) !== undefined)
-      && ['read', 'grep', 'bash', 'pwsh'].some(name => ctx.tools.get(name, agent) !== undefined)
+      // A program that runs commands can open files with them.
+      && (parent === undefined ? ['read', 'grep', 'bash', 'pwsh'].some(tool => ctx.tools.get(tool, agent) !== undefined) : kindOf(name) === 'commands')
       && savedBy(args) === undefined
   }
 
@@ -149,25 +156,48 @@ export function shortenResults(ctx, { engine, isOn, read }) {
     if (signal.aborted) stop()
   })
 
+  /**
+   * What the short texts in the output of a program save. With the originals in it, DSH would have cut some outputs.
+   * @param {Call[]} calls @param {string} printed @param {string} shown @param {AbortSignal} signal @returns {Promise<Shorter | undefined>}
+   */
+  const savedIn = async (calls, printed, shown, signal) => {
+    const shorter = calls.flatMap(({ used }) => used !== undefined && printed.includes(used.text) ? used : [])
+    const tokens = shorter.length === 0 ? undefined : await within(engine.count(shown), signal, Date.now() + WAIT)
+    if (tokens === undefined) return undefined
+    const sum = (/** @type {(one: Shorter) => number} */ of) => shorter.reduce((all, one) => all + of(one), 0)
+    const length = printed.length + sum(({ full, text }) => full.length - text.length)
+    const before = (tokens + sum(({ before, tokens }) => before - tokens)) * Math.min(1, SHOWN / length)
+    return { full: shown, text: shown, tokens, before: Math.max(tokens, Math.round(before)) }
+  }
+
   ctx.on('tools/post-execute', async (/** @type {any} */ exec, /** @type {any} */ result, /** @type {() => Promise<any>} */ next) => {
     const decision = await next()
     try {
-      const { name, agent, callId, signal } = exec
+      const { name, agent, callId, rootCallId, parent, signal } = exec
       const session = agent?.session
-      // Where a program has called the tool, the program reads the result, not the model.
-      if (session === undefined || exec.parent !== undefined) return decision
+      if (session === undefined) return decision
       const blocks = decision.content ?? result.content
       const shown = textOf(blocks)
       // What a model looks up in a saved output is a cost of the short text. DSH alone cuts some outputs as well.
       const saved = isOn() ? savedBy(exec.arguments) : undefined
+      const { finished, inner } = newIn(session)
       /** @type {Call} */
       const call = { kind: kindOf(saved ?? name), isLookup: saved !== undefined }
-      newIn(session).finished.set(callId, call)
+      if (parent !== undefined) {
+        inner.set(rootCallId, (inner.get(rootCallId) ?? new Map()).set(callId, call))
+      } else {
+        finished.set(callId, call)
+        // Only a program has calls of its own.
+        const calls = [...inner.get(callId)?.values() ?? []]
+        call.isLookup ||= calls.some(({ isLookup }) => isLookup)
+        call.used = await savedIn(calls, textOf(result.content), shown, signal)
+      }
       if (!isOn() || !isKnown(name) || result.isError || decision.kind !== 'accept' || Object.hasOwn(decision, 'value')
         || shown.length < SMALL || !blocks.every((/** @type {any} */ block) => block.type === 'text')) return decision
       const shorter = shorten(exec, result, shown).catch((error) => { warn(error); return undefined })
-      if (toolsChanged(agent)) {
-        // Shortened before it is logged, so nothing has to be replaced. Then the chat shows the short text as well.
+      if (parent !== undefined || toolsChanged(agent)) {
+        // Shortened before it is logged, so nothing has to be replaced. Then the chat shows the short text as well,
+        // except for the calls of programs.
         const used = await within(shorter, signal, Date.now() + WAIT)
         if (used === undefined) return decision
         Object.assign(call, { original: shown, used })
@@ -179,6 +209,13 @@ export function shortenResults(ctx, { engine, isOn, read }) {
     }
     return decision
   }, { prepend: true })
+
+  // The chat has a card for every call of a program. It keeps the original.
+  ctx.on('tools/ptc-dispatch-log', async (/** @type {any} */ { agent, exec, subCallId }, /** @type {() => Promise<any[]>} */ next) => {
+    const content = await next()
+    const call = agent && newIn(agent.session).inner.get(exec.rootCallId)?.get(subCallId)
+    return call?.used !== undefined && textOf(content) === call.used.text ? [{ type: 'text', text: call.original }] : content
+  })
 
   ctx.on('session/event', (/** @type {any} */ session, /** @type {any} */ event) => {
     if (event.type === 'step/start') {
