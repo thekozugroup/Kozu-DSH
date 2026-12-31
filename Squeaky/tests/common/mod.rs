@@ -52,21 +52,13 @@ impl Lab {
         fs::set_permissions(programs.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
         let settings = "[user]\n\tname = Alex\n\temail = alex@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgSign = false\n[advice]\n\tdetachedHead = false\n[protocol \"file\"]\n\tallow = always\n";
         fs::write(home.join(".gitconfig"), settings).unwrap();
-
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dsh-squeaky"));
-        surroundings(&mut command, &root);
-        command.env("SQUEAKY_WORK_DIR", root.join("work")).env("SQUEAKY_SCRATCH_DIR", root.join("tmp/squeaky-0a1b2c"));
-        command.envs(environment.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).current_dir(&home);
-        let mut engine = command.spawn().unwrap();
-        let input = engine.stdin.take().unwrap();
-        let output = BufReader::new(engine.stdout.take().unwrap());
-        let (send, answers) = channel();
-        std::thread::spawn(move || {
-            for line in output.lines().map_while(Result::ok) {
-                let _ = send.send(serde_json::from_str(&line).unwrap());
-            }
-        });
+        let (engine, input, answers) = start(&root, environment);
         Self { _top: top, root, home, server, engine, input, answers, last: Cell::new(0), trashed: RefCell::default() }
+    }
+
+    /// Start the engine again once it has ended.
+    pub fn start_again(&mut self) {
+        (self.engine, self.input, self.answers) = start(&self.root, &[]);
     }
 
     /// Run Git, which has to work.
@@ -133,6 +125,18 @@ impl Lab {
         self.commit(folder, name);
     }
 
+    /// Make the server take its time, so that something can happen meanwhile.
+    pub fn slow_server(&self) {
+        fs::write(self.root.join("bin/ssh"), SSH.replace("cd ", "sleep 1; cd ")).unwrap();
+    }
+
+    /// Wait until the server is asked again.
+    pub fn is_asked(&self, earlier: &str) {
+        while self.log() == earlier {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     pub fn offline(&self, offline: bool) {
         let mark = self.server.join("offline");
         if offline { fs::write(mark, "").unwrap() } else { fs::remove_file(mark).unwrap() }
@@ -169,9 +173,15 @@ impl Lab {
     }
 
     /// End the engine as DeepSeek Harness does, by closing its input.
-    pub fn end(mut self) -> bool {
+    pub fn end(&mut self) -> bool {
         drop(std::mem::replace(&mut self.input, idle_input()));
         self.engine.wait().unwrap().success()
+    }
+
+    /// End it as a crash would.
+    pub fn crash(&mut self) {
+        self.engine.kill().unwrap();
+        self.engine.wait().unwrap();
     }
 
     pub fn log(&self) -> String {
@@ -189,6 +199,23 @@ impl Drop for Lab {
             }
         }
     }
+}
+
+fn start(root: &Path, environment: &[(&str, &str)]) -> (Child, ChildStdin, Receiver<Value>) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dsh-squeaky"));
+    surroundings(&mut command, root);
+    command.env("SQUEAKY_WORK_DIR", root.join("work")).env("SQUEAKY_SCRATCH_DIR", root.join("tmp/squeaky-0a1b2c"));
+    command.envs(environment.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut engine = command.current_dir(root.join("home")).spawn().unwrap();
+    let input = engine.stdin.take().unwrap();
+    let output = BufReader::new(engine.stdout.take().unwrap());
+    let (send, answers) = channel();
+    std::thread::spawn(move || {
+        for line in output.lines().map_while(Result::ok) {
+            let _ = send.send(serde_json::from_str(&line).unwrap());
+        }
+    });
+    (engine, input, answers)
 }
 
 /// A folder keeps it wherever it is moved to.
@@ -218,6 +245,12 @@ pub fn write(folder: &Path, name: &str, text: &str) {
     let path = folder.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
+}
+
+/// A package as npm leaves it, such as `node_modules/left-pad`.
+pub fn install(folder: &Path, package: &str, bytes: usize) {
+    write(folder, &format!("{package}/package.json"), "{}");
+    write(folder, &format!("{package}/index.js"), &"x".repeat(bytes));
 }
 
 /// The kinds of reasons in a report, with how many there are.

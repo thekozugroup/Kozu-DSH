@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::delete::take_away;
+use crate::delete::{Aside, take_away};
 use crate::git::Git;
-use crate::project::{Ask, Item, Options, Report, State, check, now};
-use crate::{Failure, Result, busy, guard, trash};
+use crate::project::{Ask, Options, check};
+use crate::report::{Item, Report, State};
+use crate::{Failure, Result, busy, guard, now, trash};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,14 +24,24 @@ pub struct Removed {
     pub freed: u64,
     /// What it gets back once the Trash is emptied.
     pub trashed: u64,
+    /// Caches outside of the folder that are still there, and why.
+    pub kept: Vec<Kept>,
     pub at: i64,
     /// What was found right before.
     pub report: Report,
 }
 
 /// Move a project to the Trash. `seen` stands for the list of files that the
-/// user agreed to lose, as [`Report::seen`] had it.
-pub fn remove(git: &Git, folder: &Path, seen: &str, options: &Options, aside: &Path) -> Result<Removed> {
+/// user agreed to lose, as [`Report::seen`] had it. `moved` is told as soon as it
+/// is in there, because deleting the caches takes longer.
+pub fn remove(
+    git: &Git,
+    folder: &Path,
+    seen: &str,
+    options: &Options,
+    aside: &Path,
+    moved: impl FnOnce(&Removed),
+) -> Result<Removed> {
     let allowed = || {
         guard::allow(folder, options.around)?;
         idle(folder)
@@ -38,21 +49,37 @@ pub fn remove(git: &Git, folder: &Path, seen: &str, options: &Options, aside: &P
     allowed()?;
     let report = check(git, folder, options)?;
     ready(&report, seen)?;
-    let mut freed = 0;
+    // Caches would only fill the Trash. They are deleted as soon as the rest is in there.
+    let (mut caches, mut kept) = (Vec::new(), Vec::new());
     for cache in &report.caches {
-        // What does not go now goes to the Trash with the rest.
-        if clear_one(folder, cache, aside).is_ok() {
-            freed += cache.bytes;
+        match put_aside(folder, cache, aside) {
+            Ok(moved) => caches.push((moved, cache.bytes)),
+            Err(failure) if is_elsewhere(cache) => kept.push(Kept { path: cache.path.clone(), failure }),
+            // It goes to the Trash with the rest.
+            Err(_) => {}
         }
     }
-    // That took a while, and somebody may have gone on working meanwhile.
-    allowed()?;
-    let again = check(git, folder, &Options { ask: Ask::Unless(report.answers.clone()), ..*options })?;
-    ready(&again, seen)?;
-    let place = trash::discard(folder)?;
-    let inode = place.as_deref().and_then(inode);
+    let discard = || {
+        // Looking took a while, and somebody may have gone on working meanwhile.
+        allowed()?;
+        let again = check(git, folder, &Options { ask: Ask::Unless(report.answers.clone()), ..*options })?;
+        ready(&again, seen)?;
+        // Moving a folder does not change it, and in the Trash it may be nobody's business.
+        let inode = inode(folder);
+        Ok((trash::discard(folder)?, inode, again.bytes))
+    };
+    let (place, inode, trashed) = discard().inspect_err(|_: &Failure| {
+        for (cache, _) in caches.iter().rev() {
+            // One that a tool has made again meanwhile is as good.
+            let _ = cache.put_back().or_else(|_| cache.delete());
+        }
+    })?;
     let trash = place.map(|place| place.to_string_lossy().into_owned());
-    Ok(Removed { trash, inode, freed, trashed: again.bytes, at: now(), report })
+    let freed = caches.iter().map(|(_, bytes)| bytes).sum();
+    let mut removed = Removed { trash, inode, freed, trashed, kept, at: now(), report };
+    moved(&removed);
+    removed.freed = caches.iter().filter(|(cache, _)| cache.delete().is_ok()).map(|(_, bytes)| bytes).sum();
+    Ok(removed)
 }
 
 /// A folder keeps this number when it is moved. As text, because JavaScript
@@ -114,11 +141,26 @@ pub fn clear(git: &Git, folder: &Path, named: Option<&[String]>, options: &Optio
 }
 
 fn clear_one(folder: &Path, cache: &Item, aside: &Path) -> Result<()> {
-    let place = folder.join(&cache.path);
-    if Path::new(&cache.path).is_absolute() && busy::is_running("Xcode") {
-        return Err(Failure::new("busy", "Xcode"));
-    }
-    take_away(&place, aside).map_err(|error| Failure::new("internal", format!("{} stayed: {error}", cache.path)))
+    unused(cache)?;
+    take_away(&folder.join(&cache.path), aside).map_err(stayed(cache))
+}
+
+fn put_aside(folder: &Path, cache: &Item, aside: &Path) -> Result<Aside> {
+    unused(cache)?;
+    Aside::put(&folder.join(&cache.path), aside).map_err(stayed(cache))
+}
+
+fn stayed(cache: &Item) -> impl FnOnce(std::io::Error) -> Failure {
+    move |error| Failure::new("internal", format!("{} stayed: {error}", cache.path))
+}
+
+/// Whether it is outside of the project, where only Xcode keeps some.
+fn is_elsewhere(cache: &Item) -> bool {
+    Path::new(&cache.path).is_absolute()
+}
+
+fn unused(cache: &Item) -> Result<()> {
+    if is_elsewhere(cache) && busy::is_running("Xcode") { Err(Failure::new("busy", "Xcode")) } else { Ok(()) }
 }
 
 /// Move throwaway files of a project to the Trash. Only those that Git still
@@ -126,14 +168,17 @@ fn clear_one(folder: &Path, cache: &Item, aside: &Path) -> Result<()> {
 pub fn discard(git: &Git, folder: &Path, named: &[String], options: &Options) -> Result<Cleared> {
     let report = check(git, folder, &Options { ask: Ask::Never, quick: true, ..*options })?;
     let mut cleared = Cleared::default();
-    for name in named {
-        let moved = match report.scratch.iter().find(|item| item.path == *name) {
-            None => Err(Failure::new("changed", "This file has changed meanwhile")),
-            Some(item) => trash::discard(&folder.join(name)).map(|_| item.bytes),
-        };
+    let (known, changed): (Vec<_>, Vec<_>) =
+        named.iter().partition(|name| report.scratch.iter().any(|item| item.path == **name));
+    for name in changed {
+        let failure = Failure::new("changed", "This file has changed meanwhile");
+        cleared.kept.push(Kept { path: name.clone(), failure });
+    }
+    let places: Vec<_> = known.iter().map(|name| folder.join(name)).collect();
+    for (name, moved) in known.into_iter().zip(trash::discard_all(&places)) {
         match moved {
-            Ok(bytes) => {
-                cleared.bytes += bytes;
+            Ok(_) => {
+                cleared.bytes += report.scratch.iter().find(|item| item.path == *name).map_or(0, |item| item.bytes);
                 cleared.gone.push(name.clone());
             }
             Err(failure) => cleared.kept.push(Kept { path: name.clone(), failure }),

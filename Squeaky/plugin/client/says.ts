@@ -19,9 +19,9 @@ export function groupOf({ report, problem }: Pick<Project, 'report' | 'problem'>
 /** Whether it can go to the Trash. */
 export const removable = ({ report }: Pick<Project, 'report'>): boolean => report?.state === 'backedUp' && report.stays === null
 
-/** What is gone for good once the Trash is emptied. */
-export const loses = (report: Report): Item[] => [...report.private, ...report.onlyHere]
-export const losesCount = (report: Report): number => report.private.length + report.onlyHereCount
+/** The names of what is gone for good once the Trash is emptied. */
+export const loses = (say: Say, report: Report): string[] => [...[...report.private, ...report.onlyHere].map(nameOf), ...report.tags.map(name => say('tag', { name }))]
+export const losesCount = (report: Report): number => report.private.length + report.onlyHereCount + report.tags.length
 
 export const cacheBytes = (report: Report | null): number => report?.caches.reduce((sum, { bytes }) => sum + bytes, 0) ?? 0
 
@@ -39,27 +39,25 @@ function sentence(say: Say, { kind, count }: Reason, server: There | null): stri
   return say(kind as Key, { host: server?.host ?? 'The server' })
 }
 
+/** One sentence about all that is only on this computer, or nothing. */
+function onlyHere(say: Say, things: readonly (readonly [Counted, number])[]): string {
+  const some = things.filter(([, count]) => count > 0)
+  const total = some.reduce((sum, [, count]) => sum + count, 0)
+  return total === 0 ? '' : say(total === 1 ? 'only.hereOne' : 'only.here', { things: listed(some.map(([what, count]) => say.count(what, count))) })
+}
+
 /** One line that says how a project is. */
 export function statement(say: Say, { report }: Pick<Project, 'report'>): string {
   if (report === null) return say('waiting')
-  const { state, reasons, server } = report
+  const { state, reasons, server, private: secrets, onlyHereCount, tags } = report
   if (state === 'noGit') return say('noProject')
   if (state === 'empty' || state === 'missing') return say(state)
-  if (state === 'backedUp') return [server === null ? '' : say('on.server', { host: server.host }), onlyHere(say, report)].filter(Boolean).join(' ')
-  const things = THINGS.flatMap(kind => reasons.filter(reason => reason.kind === kind))
-  const total = things.reduce((sum, { count }) => sum + count, 0)
-  return [
-    ...reasons.filter(({ kind }) => !isThing(kind)).map(reason => sentence(say, reason, server)),
-    ...things.length === 0 ? [] : [say(total === 1 ? 'only.hereOne' : 'only.here', { things: listed(things.map(({ kind, count }) => say.count(kind as typeof THINGS[number], count))) })],
-  ].join(' ')
-}
-
-/** What would be lost with the folder, although all work is on the server. */
-export function onlyHere(say: Say, { private: secrets, onlyHereCount }: Report): string {
-  return [
-    secrets.length > 0 ? say.count('private', secrets.length) : '',
-    onlyHereCount > 0 ? say.count('others', onlyHereCount) : '',
-  ].filter(Boolean).join(' ')
+  return (state === 'backedUp'
+    // This would be lost with the folder, although all work is on the server.
+    ? [server === null ? '' : say('on.server', { host: server.host }), onlyHere(say, [['private', secrets.length], ['others', onlyHereCount], ['tags', tags.length]])]
+    : [...reasons.filter(({ kind }) => !isThing(kind)).map(reason => sentence(say, reason, server)),
+        onlyHere(say, THINGS.map(thing => [thing, reasons.find(({ kind }) => kind === thing)?.count ?? 0]))]
+  ).filter(Boolean).join(' ')
 }
 
 /** Why a project has to stay, or nothing. */

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::delete::{self, take_away};
-use crate::walk;
-use crate::{Failure, Result};
+use crate::walk::milliseconds;
+use crate::{Failure, Result, text, trash, walk};
 
 /// One folder in the system's folder for temporary files, which no other user
 /// can see into. In it, each thread has one of its own.
@@ -36,6 +36,14 @@ pub struct Held {
 #[serde(rename_all = "camelCase")]
 pub struct Gone {
     pub count: u64,
+    pub bytes: u64,
+}
+
+/// What went to the Trash.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Moved {
+    pub paths: Vec<String>,
     pub bytes: u64,
 }
 
@@ -135,15 +143,11 @@ fn modified(path: &Path) -> Option<i64> {
     fs::symlink_metadata(path).ok().map(|about| milliseconds(&about))
 }
 
-fn milliseconds(about: &fs::Metadata) -> i64 {
-    about.mtime().saturating_mul(1000).saturating_add(about.mtime_nsec() / 1_000_000)
-}
-
-/// Delete files that threads wrote straight into the folders for temporary
-/// files, unless somebody has changed them since.
-pub fn remove_strays(files: &[Stray], roots: &[PathBuf]) -> Gone {
-    let mut gone = Gone::default();
-    for file in files {
+/// Move files that threads wrote straight into the folders for temporary files
+/// to the Trash, unless somebody has changed them since.
+pub fn remove_strays(files: &[Stray], roots: &[PathBuf]) -> Moved {
+    let roots: Vec<_> = roots.iter().filter_map(|root| fs::canonicalize(root).ok()).collect();
+    let same = |file: &&Stray| {
         let ours = fs::symlink_metadata(&file.path).is_ok_and(|about| {
             about.is_file()
                 && about.uid() == rustix::process::geteuid().as_raw()
@@ -152,15 +156,16 @@ pub fn remove_strays(files: &[Stray], roots: &[PathBuf]) -> Gone {
         });
         // The folder it is in must really be there: a link could lead out.
         let place = file.path.parent().and_then(|parent| fs::canonicalize(parent).ok());
-        let temporary = place.is_some_and(|place| {
-            roots.iter().any(|root| fs::canonicalize(root).is_ok_and(|root| place.starts_with(root)))
-        });
-        if ours && temporary && fs::remove_file(&file.path).is_ok() {
-            gone.count += 1;
-            gone.bytes += file.bytes;
-        }
-    }
-    gone
+        ours && place.is_some_and(|place| roots.iter().any(|root| place.starts_with(root)))
+    };
+    let files: Vec<_> = files.iter().filter(same).collect();
+    let places: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+    let moved = files.into_iter().zip(trash::discard_all(&places)).filter(|(_, moved)| moved.is_ok());
+    moved.fold(Moved::default(), |mut all, (file, _)| {
+        all.paths.push(text(&file.path));
+        all.bytes += file.bytes;
+        all
+    })
 }
 
 /// The logs that DeepSeek Harness writes for long commands and never deletes.
@@ -255,32 +260,14 @@ mod tests {
     }
 
     #[test]
-    fn a_stray_file_goes_only_when_it_is_still_the_same() {
-        let top = tempfile::tempdir().unwrap();
-        let root = top.path().join("tmp");
-        fs::create_dir(&root).unwrap();
-        let stray = |path: PathBuf| {
-            let about = fs::metadata(&path).unwrap();
-            Stray { path, bytes: about.len(), changed_at: milliseconds(&about) }
-        };
-        for name in ["same.py", "changed.py"] {
-            fs::write(root.join(name), "print(1)").unwrap();
-        }
-        fs::write(top.path().join("outside.py"), "print(1)").unwrap();
-        symlink(top.path(), root.join("way-out")).unwrap();
-        let files = [
-            stray(root.join("same.py")),
-            stray(root.join("changed.py")),
-            stray(top.path().join("outside.py")),
-            stray(root.join("way-out/outside.py")),
-        ];
-        fs::write(root.join("changed.py"), "print(12)").unwrap();
-        assert_eq!(remove_strays(&files, std::slice::from_ref(&root)).count, 1);
-        assert!(
-            !root.join("same.py").exists()
-                && root.join("changed.py").exists()
-                && top.path().join("outside.py").exists()
-        );
+    fn a_folder_that_others_can_write_to_is_not_used() {
+        let (_top, scratch) = scratch();
+        let folder = scratch.open(THREAD).unwrap();
+        fs::write(folder.join("try.py"), "x").unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(scratch.open(THREAD).is_err() && scratch.list().is_empty());
+        assert_eq!(scratch.close(THREAD).unwrap(), Gone::default());
+        assert!(folder.join("try.py").exists());
     }
 
     #[test]
@@ -295,6 +282,8 @@ mod tests {
         };
         log("dsh-subprocess-aB3xY9", ended.id());
         log("dsh-subprocess-aB3xY8", std::process::id());
+        // It started again, and still writes there.
+        log("dsh-subprocess-aB3xY8", ended.id());
         log("dsh-subprocess-notes", ended.id());
         log("mine", ended.id());
         assert_eq!(leftovers(top.path(), false).count, 1);

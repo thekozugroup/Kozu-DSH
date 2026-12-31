@@ -1,8 +1,11 @@
 //! Answers the requests of the plugin's host half.
 
 use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -11,9 +14,13 @@ use serde_json::{Value, json};
 use crate::git::Git;
 use crate::guard::Around;
 use crate::names::Own;
-use crate::project::{Answer, Ask, Options, check};
+use crate::project::{Ask, Options, check};
+use crate::report::Answer;
 use crate::scratch::{self, Gone, Scratch, Stray};
 use crate::{Failure, Result, delete, removal};
+
+/// Nobody asks any more what became of a removal that is longer ago.
+const RECEIPTS: Duration = Duration::from_secs(30 * 86_400);
 
 /// Where the engine keeps what it needs for a moment.
 #[derive(Clone, Debug)]
@@ -56,6 +63,9 @@ struct Look {
     about: About,
     #[serde(default)]
     quick: bool,
+    /// Only what is on this computer matters, so no server is asked.
+    #[serde(default)]
+    local: bool,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +73,13 @@ struct Remove {
     #[serde(flatten)]
     about: About,
     seen: String,
+    /// Under this name `outcome` tells later what was done, also after a crash.
+    receipt: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Receipt {
+    receipt: String,
 }
 
 #[derive(Deserialize)]
@@ -104,10 +121,26 @@ fn answer(value: impl serde::Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|error| Failure::new("internal", error.to_string()))
 }
 
+/// Write a file in one step, so that nobody finds half of it.
+fn write(file: &Path, value: &impl serde::Serialize) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let new = file.with_extension("new");
+    let mut writing = fs::File::create(&new)?;
+    writing.write_all(&serde_json::to_vec(value)?)?;
+    writing.sync_all()?;
+    fs::rename(new, file)
+}
+
 impl Core {
     pub fn open(places: Places) -> Result<Self> {
         let Places { work, scratch } = places;
-        fs::create_dir_all(&work)
+        // What is in here tells about projects, which is nobody else's business.
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&work)
             .map_err(|error| Failure::new("internal", format!("Squeaky cannot use {}: {error}", work.display())))?;
         let core = Self {
             git: OnceLock::new(),
@@ -131,6 +164,21 @@ impl Core {
                 let _ = delete::delete(&entry.path());
             }
         }
+        for entry in fs::read_dir(self.work.join("receipts")).into_iter().flatten().flatten() {
+            let written = entry.metadata().and_then(|about| about.modified()).ok();
+            if written.and_then(|time| time.elapsed().ok()).is_some_and(|age| age > RECEIPTS) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    fn receipt(&self, name: &str) -> Result<PathBuf> {
+        let good =
+            (1..=64).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        if !good {
+            return Err(Failure::new("invalid", "This is not the name of a receipt"));
+        }
+        Ok(self.work.join("receipts").join(format!("{name}.json")))
     }
 
     fn aside(&self) -> PathBuf {
@@ -154,18 +202,31 @@ impl Core {
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
         match method {
             "check" => {
-                let Look { about, quick } = read(params)?;
+                let Look { about, quick, local } = read(params)?;
                 let _turn = self.looking.take();
                 about.with(&self.workshop(), |path, options| {
-                    answer(check(self.git()?, path, &Options { quick, ask: options.ask.clone(), ..*options })?)
+                    let ask = if local { Ask::Never } else { options.ask.clone() };
+                    answer(check(self.git()?, path, &Options { quick, ask, ..*options })?)
                 })
             }
             "remove" => {
-                let Remove { about, seen } = read(params)?;
+                let Remove { about, seen, receipt } = read(params)?;
+                let receipt = receipt.map(|name| self.receipt(&name)).transpose()?;
                 let _turn = self.removing.take();
                 about.with(&self.workshop(), |path, options| {
-                    answer(removal::remove(self.git()?, path, &seen, options, &self.aside())?)
+                    let moved = |removed: &_| {
+                        // Without it, only the place in the Trash would be unknown after a crash.
+                        let _ = receipt.as_deref().map_or(Ok(()), |file| write(file, removed));
+                    };
+                    answer(removal::remove(self.git()?, path, &seen, options, &self.aside(), moved)?)
                 })
+            }
+            // What the answer to `remove` was. Nothing: it was not moved.
+            "outcome" => {
+                let Receipt { receipt } = read(params)?;
+                let file = self.receipt(&receipt)?;
+                let _turn = self.removing.take();
+                answer(fs::read(file).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()))
             }
             "clear" => {
                 let Named { about, names } = read(params)?;

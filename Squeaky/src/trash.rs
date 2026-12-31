@@ -5,49 +5,93 @@ use std::path::{Path, PathBuf};
 
 use crate::{Failure, Result};
 
-fn failed(message: impl Into<String>) -> Failure {
+/// This disk has no Trash.
+fn none(message: impl Into<String>) -> Failure {
     Failure::new("no_trash", message)
+}
+
+/// There is one, and it did not take this.
+fn refused(message: impl Into<String>) -> Failure {
+    Failure::new("trash_refused", message)
 }
 
 /// Move something to the Trash, and tell where it is now if that is known.
 /// When it does not work it stays where it is: it is never deleted instead.
 pub fn discard(path: &Path) -> Result<Option<PathBuf>> {
-    let there = || fs::symlink_metadata(path).is_ok();
-    if !there() {
-        return Err(Failure::new("missing", "It does not exist any more"));
-    }
-    match (place(path), there()) {
-        (Ok(place), false) => Ok(Some(place)),
-        // Whoever moved it ended before saying where to.
-        (Err(_), false) => Ok(None),
-        (Ok(_), true) => Err(failed("It is still in its place")),
-        (Err(failure), true) => Err(failure),
-    }
+    discard_all(&[path.to_owned()]).pop().unwrap_or_else(|| Err(refused("Nothing was moved")))
+}
+
+/// The same for several things at once, with an answer for each.
+pub fn discard_all(paths: &[PathBuf]) -> Vec<Result<Option<PathBuf>>> {
+    let is_there = |path: &PathBuf| fs::symlink_metadata(path).is_ok();
+    let there: Vec<_> = paths.iter().filter(|path| is_there(path)).cloned().collect();
+    let mut places = there.chunks(100).flat_map(places);
+    let answer = |path: &PathBuf| {
+        if !there.contains(path) {
+            return Err(Failure::new("missing", "It does not exist any more"));
+        }
+        match (places.next().unwrap_or_else(|| Err(refused("Nobody said why"))), is_there(path)) {
+            (Ok(place), false) => Ok(Some(place)),
+            // Whoever moved it ended before saying where to.
+            (Err(_), false) => Ok(None),
+            (Ok(_), true) => Err(refused("It is still in its place")),
+            (Err(failure), true) => Err(failure),
+        }
+    };
+    paths.iter().map(answer).collect()
 }
 
 /// Asks the system itself. Every macOS can run this, and it needs no permission
 /// to control another app.
 #[cfg(target_os = "macos")]
-fn place(path: &Path) -> Result<PathBuf> {
+fn places(paths: &[PathBuf]) -> Vec<Result<PathBuf>> {
     use crate::command::{Limit, run};
     // Written out plainly: `Ref()` instead of `$()` makes `osascript` crash here.
     const SCRIPT: &str = "
         ObjC.import('Foundation')
-        function run(argv) {
-            var place = $(), problem = $()
-            var from = $.NSURL.fileURLWithPath(argv[0])
-            var moved = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(from, place, problem)
-            return moved ? 'moved ' + place.path.js : 'failed ' + problem.localizedDescription.js
+        function run(paths) {
+            return JSON.stringify(paths.map(function (path) {
+                var place = $(), problem = $()
+                var from = $.NSURL.fileURLWithPath(path)
+                var moved = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(from, place, problem)
+                if (moved) return { place: place.path.js }
+                return { code: Number(problem.code), why: problem.localizedDescription.js }
+            }))
         }";
-    let mut script = std::process::Command::new("/usr/bin/osascript");
-    script.args(["-l", "JavaScript", "-e", SCRIPT]).arg(path);
-    let output = run(&mut script, None, Limit::new(120, 64 * 1024)).map_err(|error| failed(error.to_string()))?;
-    let said = output.text();
-    match said.strip_prefix("moved ") {
-        Some(place) if output.success() => Ok(PathBuf::from(place)),
-        _ if output.late => Err(failed("It took too long")),
-        _ => Err(failed(said.strip_prefix("failed ").unwrap_or("macOS did not say why"))),
+    /// What Foundation says when a disk has no Trash.
+    const UNSUPPORTED: i64 = 3328;
+
+    #[derive(serde::Deserialize)]
+    struct Moved {
+        place: Option<PathBuf>,
+        code: Option<i64>,
+        #[serde(default)]
+        why: String,
     }
+
+    let mut script = std::process::Command::new("/usr/bin/osascript");
+    script.args(["-l", "JavaScript", "-e", SCRIPT]).args(paths);
+    let said = match run(&mut script, None, Limit::new(120, 1 << 20)) {
+        Err(error) => Err(error.to_string()),
+        Ok(output) if output.late => Err("It took too long".to_owned()),
+        Ok(output) => serde_json::from_slice::<Vec<Moved>>(&output.stdout).map_err(|_| output.stderr),
+    };
+    match said {
+        Ok(all) => all
+            .into_iter()
+            .map(|one| match one {
+                Moved { place: Some(place), .. } => Ok(place),
+                Moved { code: Some(UNSUPPORTED), why, .. } => Err(none(why)),
+                Moved { why, .. } => Err(refused(why)),
+            })
+            .collect(),
+        Err(why) => paths.iter().map(|_| Err(refused(why.clone()))).collect(),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn places(paths: &[PathBuf]) -> Vec<Result<PathBuf>> {
+    paths.iter().map(|path| place(path)).collect()
 }
 
 /// The Trash that the desktops of Linux share.
@@ -56,7 +100,7 @@ fn place(path: &Path) -> Result<PathBuf> {
 fn place(path: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let disk = |path: &Path| fs::symlink_metadata(path).map(|about| about.dev());
-    let of = disk(path).map_err(|error| failed(error.to_string()))?;
+    let of = disk(path).map_err(|error| refused(error.to_string()))?;
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -75,9 +119,9 @@ fn place(path: &Path) -> Result<PathBuf> {
         }
     };
     for part in ["files", "info"] {
-        own(&trash.join(part)).map_err(|error| failed(error.to_string()))?;
+        own(&trash.join(part)).map_err(|error| none(error.to_string()))?;
     }
-    let name = path.file_name().ok_or_else(|| failed("It has no name"))?.to_string_lossy().into_owned();
+    let name = path.file_name().ok_or_else(|| refused("It has no name"))?.to_string_lossy().into_owned();
     let written = relative.as_deref().and_then(|top| path.strip_prefix(top).ok()).unwrap_or(path);
     let info = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", escaped(written), local_time());
     for number in 1..10_000 {
@@ -86,7 +130,7 @@ fn place(path: &Path) -> Result<PathBuf> {
         // Whoever makes this file owns the name.
         match fs::File::create_new(&note).and_then(|mut file| std::io::Write::write_all(&mut file, info.as_bytes())) {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(failed(error.to_string())),
+            Err(error) => return Err(none(error.to_string())),
             Ok(()) => {}
         }
         let to = trash.join("files").join(&name);
@@ -98,11 +142,11 @@ fn place(path: &Path) -> Result<PathBuf> {
             Ok(()) => Ok(to),
             Err(error) => {
                 let _ = fs::remove_file(&note);
-                Err(failed(error.to_string()))
+                Err(refused(error.to_string()))
             }
         };
     }
-    Err(failed("The Trash is full of things with this name"))
+    Err(refused("The Trash is full of things with this name"))
 }
 
 #[cfg(not(target_os = "macos"))]

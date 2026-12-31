@@ -7,7 +7,7 @@ use std::fs;
 use std::process::Command;
 use std::time::Instant;
 
-use common::{Lab, write};
+use common::{Lab, install, write};
 use serde_json::{Value, json};
 
 #[test]
@@ -53,12 +53,14 @@ fn a_thread_has_its_folder() {
 
 #[test]
 fn what_an_earlier_run_left_is_finished_at_the_start() {
-    let lab = Lab::new();
+    let mut lab = Lab::new();
     let mut ended = Command::new("true").spawn().unwrap();
     ended.wait().unwrap();
     for name in [
         format!("work/gone/gone-{}-1-0/deep/file", ended.id()),
         format!("work/servers/server-{}-0/HEAD", ended.id()),
+        // Another DeepSeek Harness is at work with this one.
+        format!("work/servers/server-{}-0/HEAD", std::process::id()),
         "tmp/squeaky-0a1b2c/keep/file".into(),
     ] {
         write(&lab.root, &name, "x");
@@ -70,7 +72,7 @@ fn what_an_earlier_run_left_is_finished_at_the_start() {
         .stdin(std::process::Stdio::null());
     assert!(again.status().unwrap().success());
     let count = |name: &str| fs::read_dir(lab.root.join(name)).unwrap().count();
-    assert_eq!((count("work/gone"), count("work/servers"), count("tmp/squeaky-0a1b2c")), (0, 0, 1));
+    assert_eq!((count("work/gone"), count("work/servers"), count("tmp/squeaky-0a1b2c")), (0, 1, 1));
     assert!(lab.end());
 }
 
@@ -83,12 +85,38 @@ fn without_its_folders_it_does_not_start() {
 
 #[test]
 fn a_removal_is_finished_when_the_input_ends() {
-    let lab = Lab::new();
-    let project = lab.project("solar");
+    let mut lab = Lab::new();
+    let (solar, wind) = (lab.project("solar"), lab.project("wind"));
     for number in 0..500 {
-        write(&project, &format!("node_modules/x/{number}/index.js"), "x");
+        install(&solar, &format!("node_modules/x{number}"), 1);
     }
-    lab.send("clear", json!({ "path": project }));
+    let seen = lab.check(&wind)["seen"].clone();
+    lab.send("clear", json!({ "path": solar }));
+    lab.send("remove", json!({ "path": wind, "seen": seen, "projects": [solar, wind] }));
     assert!(lab.end());
-    assert!(!project.join("node_modules").exists());
+    assert!(solar.exists() && !solar.join("node_modules").exists() && !wind.exists());
+}
+
+#[test]
+fn what_became_of_a_removal_is_known_after_a_crash() {
+    let mut lab = Lab::new();
+    let project = lab.project("solar");
+    for number in 0..2000 {
+        install(&project, &format!("node_modules/x{number}"), 1);
+    }
+    let outcome = |lab: &Lab, name: &str| lab.call("outcome", json!({ "receipt": name }));
+    assert_eq!(outcome(&lab, "0b5e-1").unwrap(), Value::Null);
+    assert_eq!(outcome(&lab, "../../home").unwrap_err()["code"], "invalid");
+    lab.send("remove", json!({ "path": project, "seen": lab.check(&project)["seen"], "receipt": "0b5e-1" }));
+    // While it still deletes packages.
+    while !lab.root.join("work/receipts/0b5e-1.json").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    lab.crash();
+    lab.start_again();
+    let removed = outcome(&lab, "0b5e-1").unwrap();
+    assert_eq!(removed["report"]["server"]["project"], "alex/solar");
+    assert_eq!(fs::read_dir(lab.root.join("work/gone")).unwrap().count(), 0);
+    lab.call("restore", json!({ "from": removed["trash"], "to": project, "inode": removed["inode"] })).unwrap();
+    assert!(project.join("README.md").exists());
 }

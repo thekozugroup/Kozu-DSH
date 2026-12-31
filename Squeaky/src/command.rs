@@ -14,6 +14,8 @@ use rustix::process::{Pid, Signal, kill_process_group};
 const COMPLAINT: usize = 8 * 1024;
 /// How long a program that has said everything gets to end.
 const FAREWELL: Duration = Duration::from_secs(2);
+/// How long the end of its complaint is waited for.
+const COMPLAINING: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limit {
@@ -73,14 +75,14 @@ pub fn run(command: &mut Command, input: Option<Vec<u8>>, limit: Limit) -> io::R
     if code.is_none() {
         stop(&mut child);
     }
-    // Not to its end: a shared `ssh` connection stays, and keeps this pipe open.
-    if code != Some(0) {
-        thread::sleep(Duration::from_millis(5));
-    }
-    let stderr = complaint
-        .map(|text| String::from_utf8_lossy(&text.lock().unwrap_or_else(PoisonError::into_inner)).trim().to_owned())
-        .unwrap_or_default();
-    Ok(Output { code, stdout, stderr, cut, late })
+    let stderr = complaint.map(|(text, end)| {
+        // Not for ever: a shared `ssh` connection stays, and keeps this pipe open.
+        if code != Some(0) {
+            let _ = end.recv_timeout(COMPLAINING);
+        }
+        String::from_utf8_lossy(&text.lock().unwrap_or_else(PoisonError::into_inner)).trim().to_owned()
+    });
+    Ok(Output { code, stdout, stderr: stderr.unwrap_or_default(), cut, late })
 }
 
 /// macOS cannot make a pipe that is private from the first moment on: a program
@@ -104,9 +106,11 @@ fn answer(pipe: impl Read + Send + 'static, most: usize) -> Receiver<(Vec<u8>, b
     answer
 }
 
-fn complaint(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Vec<u8>>> {
+/// What it says about a problem so far, and a message once that is all.
+fn complaint(mut pipe: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, Receiver<()>) {
     let text = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&text);
+    let (done, end) = channel();
     thread::spawn(move || {
         let mut chunk = [0; 1024];
         while let Ok(length @ 1..) = pipe.read(&mut chunk) {
@@ -114,8 +118,9 @@ fn complaint(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Vec<u8>>> {
             let room = COMPLAINT.saturating_sub(kept.len());
             kept.extend_from_slice(&chunk[..length.min(room)]);
         }
+        let _ = done.send(());
     });
-    text
+    (text, end)
 }
 
 fn ended(child: &mut Child, deadline: Instant) -> Option<i32> {
@@ -156,6 +161,19 @@ mod tests {
     }
 
     #[test]
+    fn a_complaint_is_heard_to_its_end_also_when_the_computer_is_busy() {
+        thread::scope(|scope| {
+            for _ in 0..40 {
+                scope.spawn(|| {
+                    let output =
+                        shell("printf 'fatal: ' >&2; printf 'no such thing' >&2; exit 128", Limit::new(20, 100));
+                    assert_eq!(output.stderr, "fatal: no such thing");
+                });
+            }
+        });
+    }
+
+    #[test]
     fn it_reads_its_input() {
         let output = run(&mut Command::new("cat"), Some(b"a\0b".to_vec()), Limit::new(5, 100)).unwrap();
         assert!(output.success());
@@ -188,6 +206,8 @@ mod tests {
         // As a shared `ssh` connection does: it keeps the pipe for problems open.
         let output = shell("(sleep 3 >/dev/null) & echo done", Limit::new(20, 100));
         assert_eq!(output.text(), "done");
+        let output = shell("(sleep 3 >/dev/null) & echo no >&2; exit 1", Limit::new(20, 100));
+        assert_eq!(output.stderr, "no");
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

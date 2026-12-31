@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fchmod, fstat, openat, statat, unlinkat};
 use rustix::io::Errno;
 
+use crate::command::{Limit, run};
+
 /// Folders in folders beyond this are nobody's cache.
 const DEEPEST: usize = 200;
 
@@ -93,17 +95,57 @@ fn remove(parent: BorrowedFd, name: &CString, on: u64, depth: usize) -> rustix::
     }
 }
 
-/// Move a folder out of the way in one step, then delete it. Nobody ever finds
-/// half of it: what a stop interrupts is found in `aside` the next time.
+/// A folder that was moved out of the way. What a stop interrupts is found there
+/// the next time, so nobody ever finds half of it in its place.
+#[derive(Debug)]
+pub struct Aside {
+    from: PathBuf,
+    now: PathBuf,
+}
+
+impl Aside {
+    /// Move a folder out of the way in one step. Fails when `aside` is on another disk.
+    pub fn put(folder: &Path, aside: &Path) -> io::Result<Self> {
+        fs::create_dir_all(aside)?;
+        let now = aside.join(unused_name());
+        unlocking(folder, || fs::rename(folder, &now))?;
+        Ok(Self { from: folder.to_owned(), now })
+    }
+
+    pub fn delete(&self) -> io::Result<()> {
+        unlocking(&self.now, || delete(&self.now))
+    }
+
+    pub fn put_back(&self) -> io::Result<()> {
+        fs::rename(&self.now, &self.from)
+    }
+}
+
+/// Delete a folder. If that does not work, what is left of it is in its place again.
 pub fn take_away(folder: &Path, aside: &Path) -> io::Result<()> {
-    fs::create_dir_all(aside)?;
-    let gone = aside.join(unused_name());
-    match fs::rename(folder, &gone) {
-        Ok(()) => delete(&gone),
+    match Aside::put(folder, aside) {
+        Ok(moved) => moved.delete().inspect_err(|_| {
+            let _ = moved.put_back();
+        }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        // `aside` can be on another disk. Then there is only one way.
-        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => delete(folder),
+        // Then there is only one way.
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => unlocking(folder, || delete(folder)),
         Err(error) => Err(error),
+    }
+}
+
+/// On a Mac a file can be locked, and then nobody can delete it or the folders around it.
+fn unlocking(folder: &Path, act: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    match act() {
+        Err(error) if cfg!(target_os = "macos") && error.kind() == io::ErrorKind::PermissionDenied => {
+            let mut unlock = std::process::Command::new("/usr/bin/chflags");
+            unlock.args(["-R", "nouchg,nouappnd"]).arg(folder);
+            match run(&mut unlock, None, Limit::new(60, 4096)) {
+                Ok(output) if output.success() => act(),
+                _ => Err(error),
+            }
+        }
+        done => done,
     }
 }
 
@@ -121,7 +163,7 @@ const GONE: &str = "gone-";
 pub fn unused_name() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    PathBuf::from(format!("{GONE}{}-{:x}-{number}", std::process::id(), crate::project::now()))
+    PathBuf::from(format!("{GONE}{}-{:x}-{number}", std::process::id(), crate::now()))
 }
 
 #[cfg(test)]
@@ -159,6 +201,31 @@ mod tests {
         symlink(&stays, top.path().join("link")).unwrap();
         delete(&top.path().join("link")).unwrap();
         assert!(stays.exists() && fs::symlink_metadata(top.path().join("link")).is_err());
+    }
+
+    #[test]
+    fn a_folder_that_was_put_aside_can_come_back() {
+        let top = tempfile::tempdir().unwrap();
+        let (folder, aside) = (top.path().join("cache"), top.path().join("aside"));
+        fs::create_dir_all(folder.join("deep")).unwrap();
+        let moved = Aside::put(&folder, &aside).unwrap();
+        assert!(!folder.exists());
+        moved.put_back().unwrap();
+        assert!(folder.join("deep").exists() && fs::read_dir(&aside).unwrap().next().is_none());
+        assert_eq!(Aside::put(&top.path().join("missing"), &aside).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_goes_with_its_folder() {
+        let top = tempfile::tempdir().unwrap();
+        let (folder, aside) = (top.path().join("cache"), top.path().join("aside"));
+        fs::create_dir_all(folder.join("deep")).unwrap();
+        fs::write(folder.join("deep/program"), "x").unwrap();
+        let lock = std::process::Command::new("chflags").arg("uchg").arg(folder.join("deep/program")).status();
+        assert!(lock.unwrap().success());
+        take_away(&folder, &aside).unwrap();
+        assert!(!folder.exists() && fs::read_dir(&aside).unwrap().next().is_none());
     }
 
     #[test]

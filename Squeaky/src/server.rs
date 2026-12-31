@@ -16,18 +16,28 @@ use crate::command::Output;
 use crate::git::{Git, QUICK, Remote, Setting, Spot, TRANSFER, complaint};
 use crate::{Failure, Result};
 
+/// Where Git keeps notes about commits. It sends them only when told to.
+pub const NOTES: &str = "refs/notes/";
+
 /// A commit that has to be on a server, and what leads to it here.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Tip {
-    /// The branch or tag, or nothing for a commit without either.
+    /// The branch, or the full name of anything else, or nothing for a commit without either.
     pub name: Option<String>,
     pub id: String,
+}
+
+impl Tip {
+    pub fn is_note(&self) -> bool {
+        self.name.as_deref().is_some_and(|name| name.starts_with(NOTES))
+    }
 }
 
 /// What one server has.
 #[derive(Debug)]
 pub struct Listed {
     pub remote: String,
+    pub host: String,
     /// Commit ids by full name, such as `refs/heads/main`.
     pub refs: BTreeMap<String, String>,
 }
@@ -120,7 +130,7 @@ impl<'a> Store<'a> {
         for ((name, _, host), output) in asked.into_iter().zip(outputs) {
             let output = output.map_err(|_| Failure::new("internal", "Asking a server stopped"))??;
             if output.success() {
-                answers.given.push(Listed { remote: name.clone(), refs: refs(&output) });
+                answers.given.push(Listed { remote: name.clone(), host: host.clone(), refs: refs(&output) });
             } else {
                 answers.missing.push(silent(host, &output));
             }
@@ -146,22 +156,41 @@ impl<'a> Store<'a> {
                 let Some(remote) = remotes.get(&answer.remote) else { continue };
                 let here = self.known(answer.refs.values())?;
                 if !answer.refs.values().all(|id| here.contains(id)) {
-                    unsure |= !self.fetch(&remote.address, number)?;
+                    unsure |= !self.fetch(&remote.address, number, &["heads", "tags"])?;
                 }
             }
             missing = self.missing(tips, &known)?;
         }
         if !missing.is_empty() {
             // A branch that became a pull request stays there, even after the branch is gone.
-            for remote in answers.given.iter().filter_map(|answer| remotes.get(&answer.remote)) {
+            for (number, answer) in answers.given.iter().enumerate() {
+                let Some(remote) = remotes.get(&answer.remote) else { continue };
                 let all = self.list(&remote.address, &["--refs"])?;
-                if all.success() {
-                    known.extend(refs(&all).into_values());
+                let there = refs(&all);
+                unsure |= !all.success();
+                if tips.iter().any(Tip::is_note) && there.keys().any(|name| name.starts_with(NOTES)) {
+                    unsure |= !self.fetch(&remote.address, number, &["notes"])?;
                 }
+                known.extend(there.into_values());
             }
             missing = self.missing(tips, &known)?;
         }
         Ok(Compared { missing, unsure })
+    }
+
+    /// The servers that have all of these commits: each of them, or else all together.
+    pub fn holders(&self, tips: &[Tip], answers: &Answers) -> Result<Vec<String>> {
+        let all: BTreeSet<_> = answers.given.iter().map(|answer| answer.host.clone()).collect();
+        if all.len() < 2 {
+            return Ok(all.into_iter().collect());
+        }
+        let mut alone = BTreeSet::new();
+        for answer in &answers.given {
+            if self.missing(tips, &answer.refs.values().cloned().collect())?.is_empty() {
+                alone.insert(answer.host.clone());
+            }
+        }
+        Ok(if alone.is_empty() { all } else { alone }.into_iter().collect())
     }
 
     /// How a branch here and its branch on the server differ, as the number of
@@ -204,11 +233,8 @@ impl<'a> Store<'a> {
 
     /// Get the commits of a server, without the files in them where it can leave
     /// those out. Tells whether that worked.
-    fn fetch(&self, address: &str, number: usize) -> Result<bool> {
-        let (branches, tags) = (
-            format!("+refs/heads/*:refs/server/{number}/heads/*"),
-            format!("+refs/tags/*:refs/server/{number}/tags/*"),
-        );
+    fn fetch(&self, address: &str, number: usize, which: &[&str]) -> Result<bool> {
+        let which: Vec<_> = which.iter().map(|kind| format!("+refs/{kind}/*:refs/server/{number}/{kind}/*")).collect();
         let question = [
             "--git-dir=.",
             "fetch",
@@ -219,9 +245,8 @@ impl<'a> Store<'a> {
             "--filter=tree:0",
             "--",
             address,
-            &branches,
-            &tags,
         ];
+        let question = question.into_iter().chain(which.iter().map(String::as_str));
         Ok(self.git.fetch(&self.spot, question, &self.ssh, TRANSFER)?.success())
     }
 }

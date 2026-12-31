@@ -18,11 +18,11 @@ This page is for developers. To install, set up and use Squeaky, see [its guide]
 
 The folder and every repository in it have to pass all of these checks. What Squeaky cannot find out never counts as backed up.
 
-1. Every commit of every branch, tag and linked worktree is on a server, and nothing is stashed. The server itself has to say so. What Git remembers of it from the last fetch is no proof.
+1. Every commit of every branch, tag, note and linked worktree is on a server other than this computer, and nothing is stashed. The server itself has to say so. What Git remembers of it from the last fetch is no proof.
 2. Nothing is changed, half merged or new. That includes files Git was told not to look at, with `assume-unchanged` or `skip-worktree`.
 3. If there are Git LFS files, the server is one that refuses commits without them, such as GitHub.
 
-What `.gitignore` leaves out does not count. Neither do files that never belong in Git: keys, `.env` files, exports with personal data, and names the user adds. The page lists them, because they exist nowhere else.
+What `.gitignore` leaves out does not count. Neither do files that never belong in Git: keys, `.env` files, exports with personal data, and names the user adds. Nor does a tag that was not pushed, if its commit was. The page lists all of these, because they exist nowhere else.
 
 A server is only asked about commits it was not asked about before, when the user wants to check again, and before a project is removed. A folder is measured once a day.
 

@@ -70,28 +70,43 @@ fn working() -> Option<Vec<(String, PathBuf)>> {
     let user = rustix::process::geteuid().as_raw().to_string();
     let mut list = std::process::Command::new("/usr/sbin/lsof");
     list.args(["-n", "-P", "-w", "-a", "-d", "cwd", "-u", &user, "-F", "pcn"]);
+    // An app that Finder started has no language, and then every other letter is written as a number.
+    list.env("LC_ALL", "en_US.UTF-8");
     let output = run(&mut list, None, Limit::new(15, 16 << 20)).ok()?;
     // Its exit code says nothing: it is 1 as soon as one program could not be asked.
     if output.cut || output.late || output.stdout.is_empty() {
         return None;
     }
-    Some(parse(&output.text()))
+    parse(&output.text())
 }
 
 /// The answer of `lsof`: a line starting with `c` names a program, and the one
-/// starting with `n` after it is its folder.
+/// starting with `n` after it is its folder. Nothing when a folder cannot be read
+/// from it: that could be the one that matters.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
-fn parse(text: &str) -> Vec<(String, PathBuf)> {
+fn parse(text: &str) -> Option<Vec<(String, PathBuf)>> {
     let mut name = "";
     let mut programs = Vec::new();
     for line in text.lines() {
         if let Some(command) = line.strip_prefix('c') {
             name = command;
         } else if let Some(place) = line.strip_prefix('n') {
-            programs.push((name.to_owned(), PathBuf::from(place)));
+            programs.push((name.to_owned(), PathBuf::from(plain(place)?)));
         }
     }
-    programs
+    Some(programs)
+}
+
+/// `lsof` writes a byte that it takes for no letter as `\x` and two digits.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn plain(place: &str) -> Option<String> {
+    let mut parts = place.split("\\x");
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        bytes.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+        bytes.extend_from_slice(&part.as_bytes()[2..]);
+    }
+    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]
@@ -130,7 +145,13 @@ mod tests {
 
     #[test]
     fn it_reads_what_lsof_says() {
+        let programs = |text| parse(text).unwrap().into_iter().map(|(name, at)| format!("{name} {}", at.display()));
         let text = "p501\ncnode\nfcwd\nn/Users/alex/dev/solar\np502\ncXcode\nfcwd\nn/";
-        assert_eq!(parse(text), [("node".into(), "/Users/alex/dev/solar".into()), ("Xcode".into(), "/".into())]);
+        assert_eq!(programs(text).collect::<Vec<_>>(), ["node /Users/alex/dev/solar", "Xcode /"]);
+        let text = "p1\ncnode\nn/Users/alex/\\xc3\\xbcbung/\\xe9\\xa1\\xb9\\xe7\\x9b\\xae/shop";
+        assert_eq!(programs(text).collect::<Vec<_>>(), ["node /Users/alex/übung/项目/shop"]);
+        for odd in ["cnode\nn/dev/\\xc3", "cnode\nn/dev/\\xz1", "cnode\nn/dev/\\x"] {
+            assert!(parse(odd).is_none(), "{odd}");
+        }
     }
 }

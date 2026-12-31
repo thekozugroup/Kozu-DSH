@@ -6,11 +6,43 @@ on:
 permissions:
   contents: read
 jobs:
-  engine:
+  # A commit whose message says so checks what is published, and nothing else.
+  published:
+    if: contains(github.event.head_commit.message, '[published]')
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Get DSH
+        run: |
+          mkdir "$HOME/dsh" "$RUNNER_TEMP/pictures" && cd "$HOME/dsh" && npm init -y > /dev/null
+          npm install --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2 playwright && npm install --global --no-audit --no-fund pnpm
+          echo "DSH_COMMAND=$HOME/dsh/node_modules/.bin/dsh" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT=$HOME/dsh/package.json" >> "$GITHUB_ENV"
+          echo "LAB_PICTURES=$RUNNER_TEMP/pictures" >> "$GITHUB_ENV"
+      - name: Ask the installer of the README for Squeaky
+        run: |
+          # In place of the app: it only writes down what it is told to install.
+          app="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin"
+          sudo mkdir -p "$app" && printf '#!/bin/sh\nfor last; do :; done\necho "$last" > "$RUNNER_TEMP/address"\n' | sudo tee "$app/dsh" > /dev/null && sudo chmod +x "$app/dsh"
+          curl -fsSL https://raw.githubusercontent.com/thekozugroup/Kozu-DSH/plugins/install.sh | sh -s squeaky
+          cat "$RUNNER_TEMP/address"
+          echo "SQUEAKY_PACKAGE=$(cat "$RUNNER_TEMP/address")" >> "$GITHUB_ENV"
+      - name: A day of use
+        run: node --test --test-reporter=spec Squeaky/tests/e2e/*.test.mjs
+  engine:
+    if: ${{ !contains(github.event.head_commit.message, '[published]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, macos-14]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -27,6 +59,7 @@ jobs:
           file Squeaky/plugin/bin/*
           tar -tzf Squeaky/dist/*.tgz
   pack:
+    if: ${{ !contains(github.event.head_commit.message, '[published]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

@@ -156,4 +156,4 @@ To build or publish a plugin, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Third-party code
 
-Kozu-DSH is not made by DeepSeek. Quota adapts parts of other open source projects, named in its [notices](Quota/THIRD_PARTY_NOTICES.md). Headline includes the DeepSeek logo under [its notice](Headline/DEEPSEEK-LICENSE.txt).
+Kozu-DSH is not made by DeepSeek. Quota adapts parts of other open source projects, named in its [notices](Quota/THIRD_PARTY_NOTICES.md). Squeaky contains the libraries in [its notices](Squeaky/THIRD_PARTY_NOTICES.md). Headline includes the DeepSeek logo under [its notice](Headline/DEEPSEEK-LICENSE.txt).

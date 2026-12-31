@@ -203,7 +203,7 @@ function More({ say, squeaky, project, busy, onRemove }: Pick<Shared, 'say' | 's
 const Commit = ({ id }: { id: string }) => <code>{id.slice(0, 7)}</code>
 
 function Details({ id, say, squeaky, project, report, now }: Pick<Shared, 'say' | 'squeaky'> & { id: string, project: Project, report: Report, now: number }) {
-  const { commit, push, server, reasons, private: secrets, onlyHere, onlyHereCount, exposed, scratch, caches } = report
+  const { commit, push, server, reasons, private: secrets, onlyHere, onlyHereCount, tags, exposed, scratch, caches } = report
   const files = (items: readonly Item[], total = items.length) => say.names(items.map(nameOf), total, 6)
   const fact = (key: Key, what: ReactNode, note?: ReactNode, action?: ReactNode) => (
     <div className="ksq-fact">
@@ -229,6 +229,7 @@ function Details({ id, say, squeaky, project, report, now }: Pick<Shared, 'say' 
       {secrets.length > 0 && fact('fact.private', files(secrets), say('privateNote'))}
       {exposed.length > 0 && fact('fact.exposed', say.names(exposed, exposed.length, 6), say('exposedNote'))}
       {onlyHereCount > 0 && fact('fact.others', files(onlyHere, onlyHereCount))}
+      {tags.length > 0 && fact('fact.tags', say.names(tags, tags.length, 6), say('tagsNote'))}
       {scratch.length > 0 && fact('fact.scratch', files(scratch), say('scratchNote'), (
         <Button variant="outline" size="sm" disabled={busy} onClick={() => { void tidy(squeaky, say, project, 'discard', scratch.map(({ path }) => path)) }}>{say('discard')}</Button>
       ))}
@@ -259,7 +260,7 @@ function RemoveQuestion({ say, projects, onConfirm, onClose }: Pick<Shared, 'say
           <p>{say('removeLose')}</p>
           <ul>
             {lost.map(({ title, report }) => (
-              <li key={report.path}>{projects.length > 1 && <strong>{title}: </strong>}{say.names(loses(report).map(nameOf), losesCount(report), 8)}</li>
+              <li key={report.path}>{projects.length > 1 && <strong>{title}: </strong>}{say.names(loses(say, report), losesCount(report), 8)}</li>
             ))}
           </ul>
         </Caution>

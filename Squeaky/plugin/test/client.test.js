@@ -67,7 +67,8 @@ test('there are words for all that can be found or go wrong', () => {
 test('one line says how a project is', () => {
   assert.equal(statement(mac, { report: null }), 'Waiting to be checked…')
   assert.equal(statement(mac, state('backedUp')), 'Everything committed is on github.com.')
-  assert.equal(statement(mac, state('backedUp', [], { private: [{ path: '.env' }], onlyHereCount: 2 })), 'Everything committed is on github.com. 1 private file is only on this Mac. 2 ignored files are only on this Mac.')
+  assert.equal(statement(mac, state('backedUp', [], { private: [{ path: '.env' }] })), 'Everything committed is on github.com. 1 private file is only on this Mac.')
+  assert.equal(statement(mac, state('backedUp', [], { private: [{ path: '.env' }], onlyHereCount: 2, tags: ['v1'] })), 'Everything committed is on github.com. 1 private file, 2 ignored files and 1 tag are only on this Mac.')
   assert.equal(statement(mac, state('notBackedUp', [reason('changed')])), '1 changed file is only on this Mac.')
   assert.equal(statement(pc, state('notBackedUp', [reason('untracked', 3), reason('commits', 1200), reason('stash')])), '1,200 commits, 3 new files and 1 stash are only on this computer.')
   assert.equal(statement(mac, state('notBackedUp', [reason('commits', 2), reason('noServer', 0)])), 'It is not connected to a server like GitHub. 2 commits are only on this Mac.')

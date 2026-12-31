@@ -55,7 +55,7 @@ done
 chmod 755 "$program"*
 
 (cd plugin && bun build.mjs)
-cp LICENSE plugin/
+cp LICENSE THIRD_PARTY_NOTICES.md plugin/
 (cd plugin && npm pack --silent --pack-destination ../dist)
-rm -f plugin/LICENSE
+rm -f plugin/LICENSE plugin/THIRD_PARTY_NOTICES.md
 ls -lh dist/*.tgz

@@ -238,6 +238,6 @@ function keeps(report) {
   if (report.state === 'unknown') return 'unknown'
   if (report.state !== 'backedUp') return 'notBackedUp'
   if (report.stays !== null) return 'stays'
-  if (report.private.length + report.onlyHereCount > 0) return 'private'
+  if (report.private.length + report.onlyHereCount + report.tags.length > 0) return 'private'
   return undefined
 }

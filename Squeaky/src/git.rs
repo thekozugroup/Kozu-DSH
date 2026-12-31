@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::net::IpAddr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -93,13 +93,16 @@ impl Spot {
 #[derive(Clone, Debug)]
 pub struct Git {
     program: PathBuf,
+    /// Where it finds `ssh`, and helpers such as `git-lfs`.
+    path: OsString,
 }
 
 impl Git {
     pub fn find() -> Result<Self> {
         let named = env::var_os("SQUEAKY_GIT").map(PathBuf::from).filter(|path| path.is_absolute());
         let program = named.or_else(installed).ok_or_else(|| Failure::new("no_git", "Git is not installed"))?;
-        Ok(Self { program })
+        let path = path_beside(&program, &env::var_os("PATH").unwrap_or_default());
+        Ok(Self { program, path })
     }
 
     /// Ask about what is in a folder. Fails only when Git cannot be started.
@@ -169,6 +172,7 @@ impl Git {
             command.env(format!("GIT_CONFIG_KEY_{number}"), name).env(format!("GIT_CONFIG_VALUE_{number}"), value);
         }
         command
+            .env("PATH", &self.path)
             // Its messages are recognised below, so they have to be in English.
             .env("LC_ALL", "C")
             // Else asking for the status writes to the index.
@@ -246,6 +250,10 @@ impl Settings {
     /// Turns off the programs that a project wants to run on its files.
     pub fn without_filters(&self) -> Vec<Setting> {
         let named = self.0.iter().filter(|(whose, ..)| *whose == Whose::Project).filter_map(|(_, name, value)| {
+            // Git LFS starts these by itself.
+            if name.starts_with("lfs.extension.") {
+                return Some("lfs");
+            }
             let (filter, what) = name.strip_prefix("filter.")?.rsplit_once('.')?;
             (what != "required" && !KNOWN_FILTERS.contains(&value.as_str())).then_some(filter)
         });
@@ -255,6 +263,15 @@ impl Settings {
             .into_iter()
             .flat_map(|filter| off.map(|(what, value)| (format!("filter.{filter}.{what}"), value.to_owned())))
             .collect()
+    }
+
+    /// Whether Git LFS sends large files somewhere else than Git sends the rest.
+    pub fn has_place_for_large_files(&self) -> bool {
+        let place = |name: &str| {
+            matches!(name, "lfs.url" | "lfs.pushurl")
+                || name.starts_with("remote.") && (name.ends_with(".lfsurl") || name.ends_with(".lfspushurl"))
+        };
+        self.0.iter().any(|(_, name, _)| place(name))
     }
 
     /// What the user has set, also where it only counts for some projects.
@@ -326,6 +343,17 @@ impl Remote {
         let (host, project) = place(address);
         Self { address: address.to_owned(), host: host.filter(|host| !is_here(host)), project }
     }
+
+    /// The address for everybody to see: a password stays out, and so does the
+    /// name that goes with it. `ssh` needs the name, and never has the password there.
+    pub fn public_address(&self) -> String {
+        let Some((scheme, rest)) = self.address.split_once("://") else { return self.address.clone() };
+        let (server, project) = rest.split_once('/').unwrap_or((rest, ""));
+        let (user, server) = server.rsplit_once('@').map_or((None, server), |(user, server)| (Some(user), server));
+        let user = user.filter(|_| scheme.contains("ssh")).map(|user| user.split(':').next().unwrap_or(user));
+        let user = user.map(|user| format!("{user}@")).unwrap_or_default();
+        format!("{scheme}://{user}{server}/{project}")
+    }
 }
 
 /// Whether the name of a server stands for this computer.
@@ -368,22 +396,35 @@ fn without_port(server: &str) -> &str {
     }
 }
 
-/// The Git that a terminal would find. An app started from the Finder does not
-/// get the terminal's PATH, so the usual places come after it.
+/// Where people install programs themselves.
+const INSTALLED: &[&str] = if cfg!(target_os = "macos") {
+    &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]
+} else {
+    &["/usr/local/bin"]
+};
+
+/// The folders of `path`, and after them the one with this program and the usual
+/// ones: an app that Finder started does not get the terminal's PATH.
+fn path_beside(program: &Path, path: &OsStr) -> OsString {
+    let mut folders: Vec<_> = env::split_paths(path).filter(|folder| folder.is_absolute()).collect();
+    for more in program.parent().into_iter().chain(INSTALLED.iter().map(Path::new)) {
+        if !folders.iter().any(|folder| folder == more) {
+            folders.push(more.to_owned());
+        }
+    }
+    env::join_paths(folders).unwrap_or_else(|_| path.to_owned())
+}
+
+/// The Git that a terminal would find.
 fn installed() -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     let named = env::split_paths(&path).filter(|folder| folder.is_absolute()).map(|folder| folder.join("git"));
     // Without Apple's developer tools this one opens a window that offers to install them.
     let trap = Path::new("/usr/bin/git");
     let mac = cfg!(target_os = "macos");
-    let usual: &[&str] = if mac {
-        &["/opt/homebrew/bin/git", "/usr/local/bin/git", "/opt/local/bin/git"]
-    } else {
-        &["/usr/local/bin/git"]
-    };
     named
         .filter(|program| !(mac && program == trap))
-        .chain(usual.iter().map(PathBuf::from))
+        .chain(INSTALLED.iter().map(|folder| Path::new(folder).join("git")))
         .find(|program| runs(program))
         .or_else(|| {
             if mac {
@@ -457,6 +498,18 @@ mod tests {
     }
 
     #[test]
+    fn an_address_can_be_shown() {
+        for (address, shown) in [
+            ("https://alex:secret@git.example.com:8443/alex/solar.git", "https://git.example.com:8443/alex/solar.git"),
+            ("https://secret@github.com/alex/solar", "https://github.com/alex/solar"),
+            ("ssh://git:secret@example.com:22/alex/solar.git", "ssh://git@example.com:22/alex/solar.git"),
+            ("git@github.com:alex/solar.git", "git@github.com:alex/solar.git"),
+        ] {
+            assert_eq!(Remote::at(address).public_address(), shown);
+        }
+    }
+
+    #[test]
     fn a_server_on_this_computer_is_none() {
         let own = rustix::system::uname().nodename().to_string_lossy().into_owned();
         for address in [
@@ -485,6 +538,22 @@ mod tests {
             late: false,
         };
         assert_eq!(complaint(&output), "unable to access example.com Could not resolve host");
+    }
+
+    #[test]
+    fn what_git_starts_is_found_beside_it() {
+        let path = path_beside(Path::new("/opt/git/bin/git"), OsStr::new("/usr/bin:relative:/bin"));
+        let path = path.into_string().unwrap();
+        assert!(path.starts_with("/usr/bin:/bin:/opt/git/bin:"), "{path}");
+        assert!(path.split(':').any(|folder| folder == "/usr/local/bin"));
+        assert_eq!(
+            path_beside(Path::new("/usr/bin/git"), OsStr::new("/usr/bin"))
+                .to_str()
+                .unwrap()
+                .matches("/usr/bin")
+                .count(),
+            1
+        );
     }
 
     #[test]

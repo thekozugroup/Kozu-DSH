@@ -5,8 +5,9 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use common::{Lab, paths, reasons, write};
+use common::{Lab, install, paths, reasons, write};
 use serde_json::{Value, json};
 
 #[track_caller]
@@ -40,8 +41,8 @@ fn a_project_on_its_server_is_backed_up() {
     assert_eq!(report["branch"], "main");
     assert_eq!((&report["commit"]["id"], &report["commit"]["subject"]), (&json!(id), &json!("First")));
     assert_eq!((&report["push"]["id"], report["push"]["at"].as_i64().unwrap() > 1_600_000_000_000), (&json!(id), true));
-    let server = json!({ "host": "git.example", "project": "alex/solar", "branch": "main", "id": id, "match": "same", "ahead": 0, "behind": 0 });
-    assert_eq!(report["server"], server);
+    let server = json!({ "host": "git.example", "project": "alex/solar", "address": Lab::address("solar"), "branch": "main", "id": id, "match": "same", "ahead": 0, "behind": 0 });
+    assert_eq!((&report["server"], &report["hosts"]), (&server, &json!(["git.example"])));
     assert_eq!(
         (&report["asked"], &report["stays"], &report["partOf"], &report["checkoutOf"]),
         (&json!(true), &Value::Null, &Value::Null, &Value::Null)
@@ -101,6 +102,22 @@ fn settings_of_a_project_cannot_hide_files() {
     lab.git(&project, &["config", "status.showUntrackedFiles", "no"]);
     write(&project, "novel.txt", "Once upon a time");
     only_here(&lab.check(&project), &[("untracked", 1)]);
+}
+
+#[test]
+fn a_change_with_the_old_date_is_noticed_whatever_the_project_says() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["config", "core.trustctime", "false"]);
+    lab.git(&project, &["config", "core.checkStat", "minimal"]);
+    let readme = project.join("README.md");
+    let before = fs::metadata(&readme).unwrap().modified().unwrap();
+    // Git only trusts dates that are older than its own list.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    lab.git(&project, &["update-index", "--refresh"]);
+    fs::write(&readme, "A novel..\n").unwrap();
+    fs::File::options().write(true).open(&readme).unwrap().set_modified(before).unwrap();
+    only_here(&lab.check(&project), &[("changed", 1)]);
 }
 
 #[test]
@@ -179,6 +196,16 @@ fn stashed_changes_are_noticed() {
 }
 
 #[test]
+fn a_rebase_that_stopped_halfway_is_noticed() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    fs::create_dir(project.join(".git/rebase-merge")).unwrap();
+    let report = lab.check(&project);
+    only_here(&report, &[("unfinished", 1)]);
+    assert_eq!(report["reasons"][0]["names"], json!(["rebase"]));
+}
+
+#[test]
 fn an_unfinished_merge_is_noticed() {
     let lab = Lab::new();
     let project = lab.project("solar");
@@ -221,6 +248,46 @@ fn a_server_that_went_on_still_has_everything() {
             "{report:#}"
         );
     }
+}
+
+#[test]
+fn a_server_whose_history_cannot_be_had_leaves_a_doubt() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let other = lab.elsewhere("solar");
+    lab.save(&other, "theirs.txt");
+    lab.git(&other, &["push", "--quiet"]);
+    lab.save(&project, "ours.txt");
+    lab.git(&project, &["push", "--quiet", "origin", "HEAD:refs/heads/side"]);
+    lab.git(&project, &["push", "--quiet", "origin", ":refs/heads/side"]);
+    // It tells its branches, and then no more.
+    let once = "#!/bin/sh\nif [ -e \"$SERVER/told\" ]; then echo odd >&2; exit 1; fi\n: > \"$SERVER/told\"\n";
+    let ssh = fs::read_to_string(lab.root.join("bin/ssh")).unwrap().replace("#!/bin/sh\n", once);
+    fs::write(lab.root.join("bin/ssh"), ssh).unwrap();
+    let report = lab.check(&project);
+    assert_eq!(reasons(&report).last().unwrap().0, "unanswered", "{report:#}");
+}
+
+#[test]
+fn several_servers_are_named_when_each_has_everything() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.serve("mirror");
+    let mirror = Lab::address("mirror").replace("git.example", "mirror.example");
+    lab.git(&project, &["remote", "add", "mirror", &mirror]);
+    assert_eq!(lab.check(&project)["hosts"], json!(["git.example"]));
+    lab.git(&project, &["push", "--quiet", "mirror", "main"]);
+    assert_eq!(lab.check(&project)["hosts"], json!(["git.example", "mirror.example"]));
+    // Now each of them has something that the other does not have.
+    lab.git(&project, &["checkout", "--quiet", "-b", "side"]);
+    lab.save(&project, "side.txt");
+    lab.git(&project, &["push", "--quiet", "mirror", "side"]);
+    lab.git(&project, &["checkout", "--quiet", "main"]);
+    lab.save(&project, "main.txt");
+    lab.git(&project, &["push", "--quiet", "origin", "main"]);
+    let report = lab.check(&project);
+    backed_up(&report);
+    assert_eq!(report["hosts"], json!(["git.example", "mirror.example"]));
 }
 
 #[test]
@@ -270,13 +337,55 @@ fn an_old_version_of_a_commit_does_not_count() {
 }
 
 #[test]
-fn notes_and_what_other_tools_keep_do_not_count() {
+fn what_other_tools_keep_is_told() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.save(&project, "draft.txt");
+    lab.git(&project, &["update-ref", "refs/wip/wtree/refs/heads/main", "HEAD"]);
+    lab.git(&project, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    // It came from the server, so nobody would miss it.
+    lab.git(&project, &["update-ref", "refs/pull/7/head", "refs/wip/wtree/refs/heads/main"]);
+    let report = lab.check(&project);
+    backed_up(&report);
+    assert_eq!(report["snapshots"], json!({ "count": 1, "bytes": 0, "names": ["refs/wip"] }));
+    lab.git(&project, &["update-ref", "refs/wip/wtree/refs/heads/main", "HEAD"]);
+    assert_eq!(lab.check(&project)["snapshots"]["count"], 0);
+}
+
+#[test]
+fn what_other_tools_keep_does_not_count() {
     let lab = Lab::new();
     let project = lab.project("solar");
     let id = lab.git(&project, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "keep"]);
     lab.git(&project, &["update-ref", &format!("refs/jj/keep/{id}"), &id]);
     lab.git(&project, &["update-ref", "refs/prefetch/remotes/origin/main", &id]);
-    lab.git(&project, &["notes", "add", "--message", "note", "HEAD"]);
+    backed_up(&lab.check(&project));
+}
+
+#[test]
+fn notes_have_to_be_on_the_server_too() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.git(&project, &["notes", "add", "--message", "Measured on the roof", "HEAD"]);
+    let report = lab.check(&project);
+    only_here(&report, &[("commits", 1)]);
+    assert_eq!(report["reasons"][0]["names"], json!(["notes/commits"]));
+    lab.git(&project, &["push", "--quiet", "origin", "refs/notes/*"]);
+    let sent = lab.check(&project);
+    backed_up(&sent);
+
+    // Git itself forgets that it has sent them, so the server has to be asked again.
+    lab.save(&project, "panel.txt");
+    lab.git(&project, &["push", "--quiet"]);
+    let later = lab.call("check", json!({ "path": project, "answers": sent["answers"] })).unwrap();
+    backed_up(&later);
+    assert_eq!(later["asked"], true);
+
+    // Somebody else wrote more of them.
+    let elsewhere = lab.elsewhere("solar");
+    lab.git(&elsewhere, &["fetch", "--quiet", "origin", "refs/notes/*:refs/notes/*"]);
+    lab.git(&elsewhere, &["notes", "append", "--message", "And in the garden", "HEAD"]);
+    lab.git(&elsewhere, &["push", "--quiet", "origin", "refs/notes/*"]);
     backed_up(&lab.check(&project));
 }
 
@@ -355,10 +464,22 @@ fn a_server_that_did_not_answer_is_left_alone_until_something_changes() {
 }
 
 #[test]
+fn how_large_things_are_is_no_question_for_a_server() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    install(&project, "node_modules/x", 9000);
+    let asked = lab.log();
+    let report = lab.call("check", json!({ "path": project, "local": true })).unwrap();
+    assert!(report["caches"][0]["bytes"].as_u64().unwrap() >= 9000);
+    unknown(&report, &["unanswered"]);
+    assert_eq!(lab.log(), asked);
+}
+
+#[test]
 fn a_quick_look_says_the_same() {
     let lab = Lab::new();
     let project = lab.project("solar");
-    write(&project, "node_modules/deep/inside/x.js", &"x".repeat(50_000));
+    install(&project, "node_modules/deep", 50_000);
     write(&project, ".env", "KEY=1");
     write(&project, "data/large.bin", &"x".repeat(50_000));
     let whole = lab.check(&project);
@@ -419,6 +540,35 @@ fn a_history_in_the_home_folder_says_nothing_about_a_project_in_it() {
     let folder = lab.home.join("dev/scans");
     write(&folder, "scan.jpg", "x");
     assert_eq!(lab.check(&folder)["state"], "noGit");
+}
+
+#[test]
+fn an_index_that_git_cannot_read_is_no_sign_of_a_clean_project() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    fs::write(project.join(".git/index"), "garbage").unwrap();
+    unknown(&lab.check(&project), &["unanswered"]);
+}
+
+#[test]
+fn what_nobody_may_look_into_is_not_taken_for_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let close = |folder: &Path, mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    write(&project, "data/deep/x", "x");
+    close(&project.join("data/deep"), 0);
+    if fs::read_dir(project.join("data/deep")).is_ok() {
+        // Nothing is closed to the administrator.
+        return;
+    }
+    let report = lab.check(&project);
+    close(&project.join("data/deep"), 0o755);
+    unknown(&report, &["unreadable"]);
+    close(&project, 0);
+    let report = lab.check(&project);
+    close(&project, 0o755);
+    unknown(&report, &["closed"]);
 }
 
 #[test]
@@ -499,6 +649,43 @@ fn nothing_that_a_project_names_is_started() {
     assert_ne!(fs::read_to_string(&log).unwrap_or_default(), "");
 }
 
+/// Git LFS is the user's own, and starts more programs when a project says so.
+#[test]
+fn what_a_project_wants_to_add_to_git_lfs_is_not_started() {
+    if !Command::new("git-lfs").arg("version").output().is_ok_and(|output| output.status.success()) {
+        return;
+    }
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let own = "[filter \"lfs\"]\n\tprocess = git-lfs filter-process\n\trequired = true\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n";
+    let settings = fs::read_to_string(lab.home.join(".gitconfig")).unwrap();
+    fs::write(lab.home.join(".gitconfig"), settings + own).unwrap();
+    write(&project, ".gitattributes", "*.psd filter=lfs diff=lfs merge=lfs -text\n");
+    write(&project, "logo.psd", "a large picture");
+    lab.commit(&project, "Logo");
+    // The large file itself has nowhere to go here.
+    lab.git(&project, &["push", "--quiet", "--no-verify"]);
+    // It has another date, so Git reads it again and has to ask Git LFS.
+    let touched = fs::File::options().write(true).open(project.join("logo.psd")).unwrap();
+    touched.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+    unknown(&lab.check(&project), &["largeFiles"]);
+
+    let ran = lab.root.join("ran");
+    let program = lab.root.join("bin/mark");
+    fs::write(&program, format!("#!/bin/sh\n: > '{}'\nexec cat\n", ran.display())).unwrap();
+    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for what in ["clean", "smudge"] {
+        lab.git(&project, &["config", &format!("lfs.extension.mark.{what}"), &format!("{} %f", program.display())]);
+    }
+    lab.git(&project, &["config", "lfs.extension.mark.priority", "0"]);
+    let report = lab.check(&project);
+    assert_ne!(report["state"], "backedUp", "{report:#}");
+    assert!(!ran.exists());
+    // Else this would prove nothing.
+    lab.try_git(&project, &["status"]);
+    assert!(ran.exists());
+}
+
 #[test]
 fn what_the_user_has_set_for_some_projects_counts_for_the_server() {
     let lab = Lab::new();
@@ -544,6 +731,53 @@ fn work_in_a_submodule_is_noticed() {
     let report = lab.check(&project);
     only_here(&report, &[("inside", 1)]);
     assert_eq!(report["reasons"][0]["names"], json!(["lib"]));
+}
+
+#[test]
+fn files_where_another_repository_should_be_are_noticed() {
+    let lab = Lab::new();
+    lab.project("library");
+    let project = lab.project("solar");
+    lab.git(&project, &["submodule", "--quiet", "add", &Lab::address("library"), "lib"]);
+    write(&project, "engine/main.rs", "x");
+    lab.git(&project.join("engine"), &["init", "--quiet"]);
+    lab.commit(&project.join("engine"), "Engine");
+    // Git only takes note of the commit that a repository in this one is on.
+    lab.commit(&project, "Library and engine");
+    lab.git(&project, &["push", "--quiet"]);
+    fs::remove_dir_all(project.join("engine/.git")).unwrap();
+    let report = lab.check(&project);
+    only_here(&report, &[("loose", 1)]);
+    assert_eq!(report["reasons"][0]["names"], json!(["engine"]));
+
+    // On another computer nobody has fetched the submodule, and somebody writes there all the same.
+    let other = lab.elsewhere("solar");
+    fs::remove_dir_all(other.join("engine")).unwrap();
+    fs::create_dir(other.join("engine")).unwrap();
+    write(&other, "lib/.DS_Store", "x");
+    backed_up(&lab.check(&other));
+    write(&other, "lib/notes/novel.txt", "Once upon a time");
+    write(&other, ".git/info/exclude", "lib/\n");
+    assert_eq!(lab.git(&other, &["status", "--short"]), "");
+    only_here(&lab.check(&other), &[("loose", 1)]);
+}
+
+#[test]
+fn what_is_too_deep_inside_is_not_judged() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let mut folder = project.clone();
+    for name in ["data/one", "data/two", "data/three"] {
+        let inner = lab.elsewhere("solar");
+        fs::create_dir_all(folder.join("data")).unwrap();
+        fs::rename(inner, folder.join(name)).unwrap();
+        folder = folder.join(name);
+    }
+    backed_up(&lab.check(&project));
+    let deepest = lab.elsewhere("solar");
+    fs::create_dir_all(folder.join("data")).unwrap();
+    fs::rename(deepest, folder.join("data/four")).unwrap();
+    unknown(&lab.check(&project), &["insideUnknown"]);
 }
 
 #[test]
@@ -639,6 +873,38 @@ fn a_project_that_another_one_borrows_from_is_needed() {
 }
 
 #[test]
+fn large_files_count_only_on_a_server_that_insists_on_them() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let strict = Lab::address("solar").replace("git.example", "github.com");
+    let large =
+        |yes| if yes { unknown(&lab.check(&project), &["largeFiles"]) } else { backed_up(&lab.check(&project)) };
+    write(&project, ".git/lfs/objects/aa/bb/aabb", "a large file");
+    large(true);
+    lab.git(&project, &["remote", "set-url", "origin", &strict]);
+    large(false);
+    // It sends them to a server of their own.
+    lab.git(&project, &["config", "lfs.url", "https://large.example/alex/solar"]);
+    large(true);
+    lab.git(&project, &["config", "--unset", "lfs.url"]);
+    fs::remove_dir_all(project.join(".git/lfs")).unwrap();
+
+    // Or it keeps them somewhere else.
+    write(&project, ".gitattributes", "*.psd filter=lfs diff=lfs merge=lfs -text\n");
+    write(&project, "logo.psd", "version https://git-lfs.github.com/spec/v1\n");
+    lab.commit(&project, "Logo");
+    lab.git(&project, &["push", "--quiet"]);
+    large(false);
+    lab.git(&project, &["remote", "set-url", "origin", &Lab::address("solar")]);
+    large(true);
+
+    // Another tool for them asks nobody.
+    lab.git(&project, &["remote", "set-url", "origin", &strict]);
+    write(&project, ".git/annex/objects/a/b/c", "a large file");
+    large(true);
+}
+
+#[test]
 fn a_part_of_the_history_is_enough() {
     let lab = Lab::new();
     let project = lab.project("solar");
@@ -724,9 +990,12 @@ fn private_files_do_not_count_as_missing_and_are_named() {
     write(&project, "target/thesis.docx", "x");
     write(&project, "data/big.db", &"x".repeat(9000));
     write(&project, "npm.log", "x");
-    write(&project, "node_modules/left-pad/index.js", &"x".repeat(20_000));
+    install(&project, "node_modules/left-pad", 20_000);
+    // What DeepSeek Harness leaves after a thread had a checkout of its own.
+    write(&project, ".agents/worktrees/.gitignore", "*\n");
     let report = lab.check(&project);
     backed_up(&report);
+    assert_eq!(report["traces"], json!({ "count": 1, "bytes": 1, "names": ["npm.log"] }));
     assert_eq!(paths(&report["private"]), [".env", "certs/server.pem"]);
     assert_eq!((&report["private"][0]["why"], &report["private"][0]["ignored"]), (&json!("environment"), &json!(true)));
     assert_eq!((&report["private"][1]["why"], &report["private"][1]["ignored"]), (&json!("key"), &json!(false)));
@@ -766,12 +1035,12 @@ fn a_changed_file_in_git_counts_whatever_its_name() {
 fn a_cache_with_something_from_git_in_it_is_not_offered() {
     let lab = Lab::new();
     let project = lab.project("solar");
-    write(&project, "node_modules/patched/index.js", "x");
+    install(&project, "node_modules/patched", 1);
     lab.git(&project, &["add", "--force", "node_modules/patched/index.js"]);
     lab.commit(&project, "Patched");
     lab.git(&project, &["push", "--quiet"]);
     write(&project, "web/package.json", "{}");
-    write(&project, "web/node_modules/x/index.js", "x");
+    install(&project, "web/node_modules/x", 1);
     lab.commit(&project, "Web");
     lab.git(&project, &["push", "--quiet"]);
     let report = lab.check(&project);
@@ -789,9 +1058,143 @@ fn an_environment_that_ignores_itself_is_a_cache() {
     write(&project, ".venv/pyvenv.cfg", "");
     write(&project, ".venv/.gitignore", "*\n");
     write(&project, ".venv/lib/x.py", "x");
+    fs::create_dir(project.join(".venv/include")).unwrap();
     let report = lab.check(&project);
     backed_up(&report);
     assert_eq!((paths(&report["caches"]), paths(&report["onlyHere"])), (vec![".venv"], Vec::new()));
+}
+
+#[test]
+fn a_cache_of_which_git_ignores_only_a_part_is_not_offered() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, ".gitignore", "Pods/*\n!Pods/Own/\n");
+    write(&project, "Podfile.lock", "");
+    lab.commit(&project, "Pods");
+    lab.git(&project, &["push", "--quiet"]);
+    write(&project, "Pods/Kit/Kit.m", &"x".repeat(9000));
+    write(&project, "Pods/Manifest.lock", "x");
+    let report = lab.check(&project);
+    backed_up(&report);
+    assert_eq!((paths(&report["caches"]), paths(&report["onlyHere"])), (vec!["Pods"], Vec::new()));
+    write(&project, "Pods/Own/patch.m", "x");
+    let report = lab.check(&project);
+    only_here(&report, &[("untracked", 1)]);
+    assert_eq!(
+        (paths(&report["caches"]), paths(&report["onlyHere"])),
+        (Vec::new(), vec!["Pods/Kit", "Pods/Manifest.lock"])
+    );
+    assert!(report["onlyHere"][0]["bytes"].as_u64().unwrap() >= 9000);
+}
+
+#[test]
+fn a_cache_with_somebodys_files_in_it_is_not_offered() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "api/requirements.txt", "");
+    write(&project, "api/.gitignore", "venv/\n");
+    lab.commit(&project, "API");
+    lab.git(&project, &["push", "--quiet"]);
+    write(&project, "api/venv/pyvenv.cfg", "");
+    write(&project, "api/venv/bin/python", "x");
+    assert_eq!(paths(&lab.check(&project)["caches"]), ["api/venv"]);
+    write(&project, "api/venv/orders.db", "x");
+    for quick in [false, true] {
+        let report = lab.call("check", json!({ "path": project, "quick": quick })).unwrap();
+        backed_up(&report);
+        assert_eq!((paths(&report["caches"]), paths(&report["onlyHere"])), (Vec::new(), vec!["api/venv"]));
+    }
+    assert_eq!(lab.call("clear", json!({ "path": project })).unwrap()["gone"], json!([]));
+    assert!(project.join("api/venv/orders.db").exists());
+}
+
+#[test]
+fn a_repository_between_the_packages_is_noticed_at_a_glance() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "node_modules/left-pad/package.json", "{}");
+    let mine = project.join("node_modules/@alex/mine");
+    write(&mine, "package.json", "{}");
+    lab.git(&mine, &["init", "--quiet"]);
+    lab.commit(&mine, "Never sent");
+    for quick in [false, true] {
+        let report = lab.call("check", json!({ "path": project, "quick": quick })).unwrap();
+        only_here(&report, &[("inside", 1)]);
+        assert_eq!(report["reasons"][0]["names"], json!(["node_modules/@alex/mine"]));
+    }
+}
+
+#[test]
+fn a_tag_of_a_repository_inside_is_told_too() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    lab.project("library");
+    let library = project.join("data/library");
+    fs::create_dir_all(library.parent().unwrap()).unwrap();
+    fs::rename(lab.elsewhere("library"), &library).unwrap();
+    lab.git(&library, &["tag", "v1"]);
+    write(&library, "a.log", "x");
+    let report = lab.check(&project);
+    backed_up(&report);
+    assert_eq!(
+        (&report["tags"], &report["traces"]["names"]),
+        (&json!(["data/library/v1"]), &json!(["data/library/a.log"]))
+    );
+}
+
+/// As Finder writes it. Git on a Mac says it in the shorter way.
+const FOLDER: &str = "U\u{308}bung";
+
+/// In a folder with an accent: a cache, one with a file that Git has, and one
+/// with a file that Git does not ignore.
+fn accented(lab: &Lab) -> PathBuf {
+    let project = lab.project("solar");
+    for name in ["web/package.json", "ios/Podfile.lock", "ios/Pods/Kit/Kit.m", "new/Podfile.lock"] {
+        write(&project, &format!("{FOLDER}/{name}"), "x");
+    }
+    write(&project, "web/package.json", "{}");
+    lab.commit(&project, "Practice");
+    lab.git(&project, &["push", "--quiet"]);
+    install(&project, &format!("{FOLDER}/web/node_modules/x"), 9000);
+    install(&project, "web/node_modules/x", 9000);
+    write(&project, &format!("{FOLDER}/data/big.db"), &"x".repeat(9000));
+    write(&project, &format!("{FOLDER}/new/Pods/notes.md"), "mine");
+    project
+}
+
+fn is_whole(project: &Path) {
+    let kept = |name: &str| project.join(FOLDER).join(name).exists();
+    assert!(kept("ios/Pods/Kit/Kit.m") && kept("new/Pods/notes.md") && kept("data/big.db"));
+}
+
+#[test]
+fn a_name_with_an_accent_is_looked_up_like_any_other() {
+    let lab = Lab::new();
+    let project = accented(&lab);
+    let report = lab.check(&project);
+    only_here(&report, &[("untracked", 1)]);
+    assert_eq!(paths(&report["caches"]), [&format!("{FOLDER}/web/node_modules"), "web/node_modules"]);
+    let [data] = &report["onlyHere"].as_array().unwrap()[..] else { panic!("one folder: {}", report["onlyHere"]) };
+    assert!(data["path"].as_str().unwrap().ends_with("bung/data") && data["bytes"].as_u64().unwrap() >= 9000);
+    assert_eq!(lab.call("clear", json!({ "path": project })).unwrap()["gone"].as_array().unwrap().len(), 2);
+    is_whole(&project);
+}
+
+/// The disk of a Mac finds a folder by both names. Another one does not, and then nothing may be guessed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_git_calls_something_else_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let programs = tempfile::tempdir().unwrap();
+    let git = programs.path().join("git");
+    let script = "#!/bin/sh\nout=$(mktemp)\ngit \"$@\" > \"$out\"; code=$?\nsed 's/U\\xcc\\x88/\\xc3\\x9c/g' \"$out\"\nrm \"$out\"; exit $code\n";
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let lab = Lab::with(&[("SQUEAKY_GIT", git.to_str().unwrap())]);
+    let project = accented(&lab);
+    assert_eq!(paths(&lab.check(&project)["caches"]), ["web/node_modules"]);
+    assert_eq!(lab.call("clear", json!({ "path": project })).unwrap()["gone"], json!(["web/node_modules"]));
+    is_whole(&project);
 }
 
 #[test]

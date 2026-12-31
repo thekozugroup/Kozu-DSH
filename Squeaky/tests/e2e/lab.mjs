@@ -3,7 +3,7 @@
  * model. Everything lives in one temporary folder and only listens on 127.0.0.1.
  * On a Mac, what the tests remove goes to your own Trash, and is taken out again.
  *
- *   SQUEAKY_PACKAGE       the file pack.sh made, or
+ *   SQUEAKY_PACKAGE       the file pack.sh made, or the address DSH installs a published one from, or
  *   SQUEAKY_CORE_PROGRAM  the built `dsh-squeaky`, to use with the files of this folder
  *   DSH_COMMAND           the `dsh` command [default: the one in the installed app]
  *   LAB_KEEP=1            keep the folder, for a look at the logs
@@ -118,7 +118,7 @@ export class Lab {
 
     // DSH from npm needs a pnpm, and that may have to reach the registry.
     const network = Object.fromEntries(Object.entries(process.env).filter(([name]) => /proxy$|ca_?certs?$|^ssl_cert/i.test(name)))
-    await run(DSH, ['plugin', '--profile', 'web', 'add', PACKED === undefined ? await this.#plugin(at('plugin')) : resolve(PACKED)], { cwd: this.folder, env: { ...network, ...this.env, PATH: `${this.env.PATH}:${process.env.PATH}` }, timeout: 120_000 })
+    await run(DSH, ['plugin', '--profile', 'web', 'add', PACKED === undefined ? await this.#plugin(at('plugin')) : existsSync(PACKED) ? resolve(PACKED) : PACKED], { cwd: this.folder, env: { ...network, ...this.env, PATH: `${this.env.PATH}:${process.env.PATH}` }, timeout: 120_000 })
     this.patch = at('dsh', 'profiles', 'web', 'cordis.patch.yml')
     // DSH reads YAML, and JSON is YAML.
     await writeFile(this.patch, JSON.stringify([

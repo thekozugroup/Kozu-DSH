@@ -8,7 +8,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use common::{Lab, paths, write};
+use common::{Lab, install, paths, write};
 use serde_json::{Value, json};
 
 /// The project, looked at just before, as the page does it.
@@ -26,7 +26,7 @@ fn a_project_goes_to_the_trash_and_comes_back() {
     let lab = Lab::new();
     let project = lab.project("solar");
     write(&project, ".env", "KEY=1");
-    write(&project, "node_modules/x/index.js", &"x".repeat(50_000));
+    install(&project, "node_modules/x", 50_000);
     let removed = remove(&lab, &project, &seen(&lab, &project)).unwrap();
     assert!(!project.exists());
     let trash = PathBuf::from(removed["trash"].as_str().unwrap());
@@ -84,6 +84,82 @@ fn the_trash_is_the_one_that_file_managers_show() {
 }
 
 #[test]
+fn what_nobody_has_seen_stays() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let gone = |change: &dyn Fn()| {
+        let seen = seen(&lab, &project);
+        change();
+        assert_eq!(remove(&lab, &project, &seen).unwrap_err(), "changed");
+        seen
+    };
+    write(&project, "data/deep/a.csv", "1");
+    write(&project, ".env", "");
+    // Everything that is listed is still called the same.
+    gone(&|| write(&project, "data/deep/new-novel.txt", "Once upon a time"));
+    gone(&|| write(&project, ".env", "KEY=1"));
+    gone(&|| write(&project, "data/deep/a.csv", "2"));
+    gone(&|| write(&project, "crash.log", "x"));
+    let last = gone(&|| {
+        lab.git(&project, &["tag", "v1"]);
+    });
+    assert_ne!(last, seen(&lab, &project));
+    // A quick look has the same to show.
+    let quick = lab.call("check", json!({ "path": project, "quick": true })).unwrap();
+    assert!(remove(&lab, &project, quick["seen"].as_str().unwrap()).is_ok());
+}
+
+#[test]
+fn without_a_trash_everything_stays_as_it_was() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    install(&project, "node_modules/x", 1);
+    let seen = seen(&lab, &project);
+    if cfg!(target_os = "macos") {
+        assert!(Command::new("chflags").args(["uchg", project.to_str().unwrap()]).status().unwrap().success());
+    } else {
+        write(&lab.home, ".local/share", "no folder");
+    }
+    let refused = lab.call("remove", json!({ "path": project, "seen": seen })).unwrap_err();
+    let _ = Command::new("chflags").args(["nouchg", project.to_str().unwrap()]).status();
+    assert_eq!(refused["code"], if cfg!(target_os = "macos") { "trash_refused" } else { "no_trash" }, "{refused}");
+    assert!(refused["message"].as_str().unwrap().len() > 10, "{refused}");
+    assert!(project.join("README.md").exists() && project.join("node_modules/x/index.js").exists());
+    assert_eq!(fs::read_dir(lab.root.join("work/gone")).unwrap().count(), 0);
+}
+
+#[test]
+fn work_that_begins_meanwhile_stays() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    install(&project, "node_modules/x", 1);
+    let (seen, asked) = (seen(&lab, &project), lab.log());
+    lab.slow_server();
+    lab.send("remove", json!({ "path": project, "seen": seen }));
+    lab.is_asked(&asked);
+    write(&project, "novel.txt", "Once upon a time");
+    let answer = lab.next();
+    assert_eq!(answer["error"]["code"], "not_backed_up", "{answer}");
+    assert!(project.join("novel.txt").exists() && project.join("node_modules/x/index.js").exists());
+}
+
+#[test]
+fn a_program_that_starts_meanwhile_keeps_the_project() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let (seen, asked) = (seen(&lab, &project), lab.log());
+    lab.slow_server();
+    lab.send("remove", json!({ "path": project, "seen": seen }));
+    lab.is_asked(&asked);
+    let mut program = Command::new("sleep").arg("30").current_dir(&project).stdin(Stdio::null()).spawn().unwrap();
+    let answer = lab.next();
+    program.kill().unwrap();
+    program.wait().unwrap();
+    assert_eq!(answer["error"]["code"], "busy", "{answer}");
+    assert!(project.join("README.md").exists());
+}
+
+#[test]
 fn work_that_is_only_here_stays() {
     let lab = Lab::new();
     let project = lab.project("solar");
@@ -102,23 +178,29 @@ fn a_file_that_nobody_agreed_to_lose_stays() {
     let project = lab.project("solar");
     let seen = seen(&lab, &project);
     write(&project, ".env", "KEY=1");
+    install(&project, "node_modules/x", 1);
     assert_eq!(remove(&lab, &project, &seen).unwrap_err(), "changed");
-    assert!(project.join(".env").exists());
+    assert!(project.join(".env").exists() && project.join("node_modules/x/index.js").exists());
 }
 
 #[test]
 fn a_folder_in_use_stays() {
     let lab = Lab::new();
-    let project = lab.project("solar");
-    let seen = seen(&lab, &project);
-    let mut program = Command::new("sleep").arg("30").current_dir(&project).stdin(Stdio::null()).spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let refused = lab.call("remove", json!({ "path": project, "seen": seen })).unwrap_err();
-    assert_eq!((&refused["code"], &refused["message"]), (&json!("busy"), &json!("sleep")));
-    assert_eq!(lab.call("clear", json!({ "path": project })).unwrap_err()["code"], "busy");
-    program.kill().unwrap();
-    program.wait().unwrap();
-    remove(&lab, &project, &seen).unwrap();
+    // A Mac has the second one from Finder, and tells of them in numbers.
+    for name in ["solar", "U\u{308}bung", "Übung 2", "한글"] {
+        let project = lab.project(name);
+        let seen = seen(&lab, &project);
+        fs::create_dir(project.join(name)).unwrap();
+        let mut program = Command::new("sleep");
+        let mut program = program.arg("30").current_dir(project.join(name)).stdin(Stdio::null()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let refused = lab.call("remove", json!({ "path": project, "seen": seen })).unwrap_err();
+        assert_eq!((&refused["code"], &refused["message"]), (&json!("busy"), &json!("sleep")), "{name}");
+        assert_eq!(lab.call("clear", json!({ "path": project })).unwrap_err()["code"], "busy");
+        program.kill().unwrap();
+        program.wait().unwrap();
+        remove(&lab, &project, &seen).unwrap();
+    }
 }
 
 #[test]
@@ -148,6 +230,11 @@ fn some_folders_always_stay() {
     assert_eq!(refused(&lab.home.join("dev/gone"), &[], nowhere), "missing");
     assert_eq!(lab.check(&lab.home)["stays"], "home");
     assert!(project.join("README.md").exists() && inner.exists());
+    // Every account has this one, also when it is a project.
+    let documents = lab.home.join("Documents");
+    fs::remove_dir(&inner).unwrap();
+    fs::rename(&project, &documents).unwrap();
+    assert_eq!(remove(&lab, &documents, &seen(&lab, &documents)).unwrap_err(), "stays");
 }
 
 #[test]
@@ -155,8 +242,8 @@ fn caches_are_cleared_and_nothing_else() {
     let lab = Lab::new();
     let project = lab.project("solar");
     for (name, bytes) in [
-        ("node_modules/x/index.js", 40_000),
-        ("web/node_modules/y/index.js", 10_000),
+        ("node_modules/x/package.json", 40_000),
+        ("web/node_modules/y/package.json", 10_000),
         ("data/big.db", 10_000),
         ("web/package.json", 2),
     ] {
@@ -176,6 +263,29 @@ fn caches_are_cleared_and_nothing_else() {
     assert_eq!(fs::read_dir(lab.root.join("work/gone")).unwrap().count(), 0);
 }
 
+/// On a Mac a program cannot be started under another name so easily.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_xcode_built_stays_while_xcode_is_open() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let built = lab.home.join("Library/Developer/Xcode/DerivedData/Solar-abc");
+    let plist = format!("<key>WorkspacePath</key><string>{}</string>", project.join("Solar.xcodeproj").display());
+    write(&built, "info.plist", &plist);
+    install(&project, "node_modules/x", 1);
+    let xcode = lab.root.join("bin/Xcode");
+    symlink("/bin/sleep", &xcode).unwrap();
+    let mut xcode = Command::new(xcode).arg("30").stdin(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let cleared = lab.call("clear", json!({ "path": project })).unwrap();
+    assert_eq!((&cleared["gone"], &cleared["kept"][0]["code"]), (&json!(["node_modules"]), &json!("busy")));
+    let removed = remove(&lab, &project, &seen(&lab, &project)).unwrap();
+    assert_eq!((&removed["kept"][0]["path"], &removed["kept"][0]["message"]), (&json!(built), &json!("Xcode")));
+    assert!(!project.exists() && built.join("info.plist").exists());
+    xcode.kill().unwrap();
+    xcode.wait().unwrap();
+}
+
 #[test]
 fn a_cache_of_a_submodule_belongs_to_the_submodule() {
     let lab = Lab::new();
@@ -183,7 +293,7 @@ fn a_cache_of_a_submodule_belongs_to_the_submodule() {
     let project = lab.project("solar");
     lab.git(&project, &["submodule", "--quiet", "add", &Lab::address("library"), "lib"]);
     lab.commit(&project, "Library");
-    write(&project, "lib/node_modules/x/index.js", "x");
+    install(&project, "lib/node_modules/x", 1);
     assert_eq!(paths(&lab.check(&project)["caches"]), ["lib/node_modules"]);
     lab.git(&project.join("lib"), &["add", "--force", "node_modules"]);
     assert_eq!(lab.call("clear", json!({ "path": project })).unwrap()["gone"], json!([]));
@@ -211,4 +321,34 @@ fn throwaway_scripts_go_to_the_trash_when_they_still_are_some() {
             && project.join("tmp_used.py").exists()
             && project.join("report.md").exists()
     );
+}
+
+#[test]
+fn a_file_of_a_thread_goes_to_the_trash_when_it_is_still_the_same() {
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, SystemTime};
+
+    let lab = Lab::new();
+    let root = lab.root.join("tmp");
+    for name in ["tmp/same.py", "tmp/longer.py", "tmp/later.py", "outside.py"] {
+        write(&lab.root, name, "print(1)");
+    }
+    symlink(&lab.root, root.join("way-out")).unwrap();
+    let as_it_is = |path: PathBuf| {
+        let about = fs::metadata(&path).unwrap();
+        json!({ "path": path, "bytes": about.len(), "changedAt": about.mtime() * 1000 + about.mtime_nsec() / 1_000_000 })
+    };
+    let names = ["tmp/same.py", "tmp/longer.py", "tmp/later.py", "outside.py", "tmp/way-out/outside.py"];
+    let files: Vec<_> = names.into_iter().map(|name| as_it_is(lab.root.join(name))).collect();
+    fs::write(root.join("longer.py"), "print(12)").unwrap();
+    // As long as before, but somebody has saved it again.
+    let later = fs::File::options().write(true).open(root.join("later.py")).unwrap();
+    later.set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
+    let moved = lab.call("strays", json!({ "files": files, "roots": [root] })).unwrap();
+    assert_eq!(moved, json!({ "paths": [root.join("same.py")], "bytes": 8 }));
+    assert!(!root.join("same.py").exists());
+    assert!(["tmp/longer.py", "tmp/later.py", "outside.py"].iter().all(|name| lab.root.join(name).exists()));
+    if cfg!(target_os = "linux") {
+        assert!(lab.home.join(".local/share/Trash/files/same.py").exists());
+    }
 }

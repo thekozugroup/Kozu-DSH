@@ -46,20 +46,20 @@ const cache = bytes => ({ path: 'node_modules', folder: true, bytes, ignored: tr
 
 test('only what is old enough goes, and the rest is named', async (t) => {
   const { dsh, cleanup } = setup(t, {
-    ages: { 'old-1': 40, 'old-2': 31, 'young-1': 40, 'young-2': 29, 'half-1': 90, 'half-2': null, 'loses-1': 50, 'keys-1': 50, 'fixed-1': 50, 'gone-1': 50, 'odd-1': 50 },
+    ages: { 'old-1': 40, 'old-2': 31, 'young-1': 40, 'young-2': 29, 'half-1': 90, 'half-2': null, 'loses-1': 50, 'keys-1': 50, 'fixed-1': 50, 'gone-1': 50, 'odd-1': 50, 'tagged-1': 50 },
     reports: {
       loses: { state: 'notBackedUp' }, keys: { private: [{ path: '.env', folder: false, bytes: 1, ignored: true }] },
-      fixed: { stays: 'home' }, gone: { state: 'missing' }, odd: { state: 'unknown' },
+      fixed: { stays: 'home' }, gone: { state: 'missing' }, odd: { state: 'unknown' }, tagged: { tags: ['v1'] },
     },
   })
   const { ticket, ...shown } = await cleanup.preview()
   assert.deepEqual(shown.projects.map(({ title }) => title), ['old'])
-  assert.deepEqual(Object.fromEntries(shown.waiting.map(({ title, why }) => [title, why])), { loses: 'notBackedUp', keys: 'private', fixed: 'stays', odd: 'unknown' })
-  assert.deepEqual([shown.threads, shown.leftovers], [9, { count: 2, bytes: 30 }], 'a thread goes when it is old, whatever its project does')
+  assert.deepEqual(Object.fromEntries(shown.waiting.map(({ title, why }) => [title, why])), { loses: 'notBackedUp', keys: 'private', fixed: 'stays', odd: 'unknown', tagged: 'private' })
+  assert.deepEqual([shown.threads, shown.leftovers], [10, { count: 2, bytes: 30 }], 'a thread goes when it is old, whatever its project does')
   assert.deepEqual(dsh.changes, [], 'a look changes nothing')
 
   const last = await cleanup.use(ticket)
-  assert.deepEqual([last.projects.length, last.threads, last.bytes], [1, 9, 105 + 34])
+  assert.deepEqual([last.projects.length, last.threads, last.bytes], [1, 10, 105 + 34])
   assert.deepEqual([dsh.titles.includes('old'), dsh.archived], [false, ['young-2']])
   await assert.rejects(cleanup.use(ticket), { code: 'expired' })
 })

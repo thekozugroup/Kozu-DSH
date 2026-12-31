@@ -3,7 +3,9 @@
 //! and leaves other disks alone.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, Metadata};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -12,14 +14,27 @@ use std::time::Instant;
 
 use crate::caches;
 
+/// What a file or folder is, however its name is written. A Mac has two ways to
+/// write `Ü` and finds the same folder with both: Finder uses one, Git the other.
+pub type Id = (u64, u64);
+
+pub fn id(about: &Metadata) -> Id {
+    (about.dev(), about.ino())
+}
+
 /// A folder that counts as one thing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Part {
     /// From the top folder.
     pub path: PathBuf,
+    pub id: Id,
+    /// How many files and folders are right in it.
+    pub entries: usize,
     /// The project's own tools seem to make it again. Git has not been asked.
     pub rebuildable: bool,
     pub bytes: u64,
+    /// Stands for every file in it, as it is now.
+    pub print: u64,
     /// There is a repository in it, so it may hold somebody's work.
     pub repository: bool,
 }
@@ -30,13 +45,15 @@ pub struct Found {
     /// share their space with a copy elsewhere, which nothing here can see.
     pub bytes: u64,
     pub files: u64,
+    /// Stands for every file, as it is now.
+    pub print: u64,
     pub parts: Vec<Part>,
     /// Folders with a `.git` of their own, from the top folder.
     pub repositories: Vec<PathBuf>,
     /// Folders where another disk begins, from the top folder.
     pub disks: Vec<PathBuf>,
     pub unreadable: u64,
-    /// Folders whose content is only in the cloud. Looking into one would bring it here.
+    /// Files and folders whose content is only in the cloud. Looking into one would bring it here.
     pub away: u64,
     /// The first files that belong neither to `.git` nor to a part nor to another repository.
     pub loose: Vec<PathBuf>,
@@ -59,9 +76,20 @@ enum Place {
 struct Folder {
     path: PathBuf,
     place: Place,
-    /// The part begins with this folder.
-    first: bool,
+    /// How far down in its part this is. The part itself is at 0.
+    depth: usize,
 }
+
+/// What adds up in a part.
+#[derive(Default)]
+struct Sum {
+    bytes: u64,
+    print: u64,
+    /// Files and folders whose content is only in the cloud.
+    away: u64,
+}
+
+type Sums = HashMap<usize, Sum>;
 
 #[derive(Default)]
 struct Queue {
@@ -83,7 +111,7 @@ struct Walk<'a> {
     disk: u64,
     until: Instant,
     /// Folders that count as one thing whatever they are called.
-    apart: &'a HashSet<PathBuf>,
+    apart: &'a HashSet<Id>,
     quick: bool,
     queue: Mutex<Queue>,
     more: Condvar,
@@ -103,19 +131,19 @@ fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Look through `top`. The folders in `apart`, from the top folder, count as
-/// one thing each, as do folders that a project's tools make.
-pub fn look(top: &Path, apart: &HashSet<PathBuf>, until: Instant) -> std::io::Result<Found> {
+/// Look through `top`. The folders in `apart` count as one thing each, as do
+/// folders that a project's tools make.
+pub fn look(top: &Path, apart: &HashSet<Id>, until: Instant) -> std::io::Result<Found> {
     search(top, apart, until, false)
 }
 
 /// The same without going into what tools make again. That is where nearly all
 /// files are, so this is fast, but it does not tell how large anything is.
-pub fn glance(top: &Path, apart: &HashSet<PathBuf>, until: Instant) -> std::io::Result<Found> {
+pub fn glance(top: &Path, apart: &HashSet<Id>, until: Instant) -> std::io::Result<Found> {
     search(top, apart, until, true)
 }
 
-fn search(top: &Path, apart: &HashSet<PathBuf>, until: Instant, quick: bool) -> std::io::Result<Found> {
+fn search(top: &Path, apart: &HashSet<Id>, until: Instant, quick: bool) -> std::io::Result<Found> {
     let _turn = hold(&TURN);
     let disk = fs::symlink_metadata(top)?.dev();
     let walk = Walk {
@@ -125,7 +153,7 @@ fn search(top: &Path, apart: &HashSet<PathBuf>, until: Instant, quick: bool) -> 
         apart,
         quick,
         queue: Mutex::new(Queue {
-            folders: vec![Folder { path: top.to_owned(), place: Place::Project, first: false }],
+            folders: vec![Folder { path: top.to_owned(), place: Place::Project, depth: 0 }],
             ..Queue::default()
         }),
         more: Condvar::new(),
@@ -134,13 +162,16 @@ fn search(top: &Path, apart: &HashSet<PathBuf>, until: Instant, quick: bool) -> 
     };
     let helpers = thread::available_parallelism().map_or(2, |count| count.get().clamp(1, HELPERS));
     let mut found = Found::default();
-    let mut sizes = HashMap::new();
+    let mut sums = Sums::new();
     thread::scope(|scope| {
         let running: Vec<_> = (0..helpers).map(|_| scope.spawn(|| walk.help())).collect();
-        for (part, own_sizes) in running.into_iter().filter_map(|helper| helper.join().ok()) {
+        for (part, own) in running.into_iter().filter_map(|helper| helper.join().ok()) {
             found.add(part);
-            for (place, bytes) in own_sizes {
-                *sizes.entry(place).or_default() += bytes;
+            for (place, more) in own {
+                let sum = sums.entry(place).or_default();
+                sum.bytes += more.bytes;
+                sum.print = sum.print.wrapping_add(more.print);
+                sum.away += more.away;
             }
         }
     });
@@ -149,13 +180,15 @@ fn search(top: &Path, apart: &HashSet<PathBuf>, until: Instant, quick: bool) -> 
     for file in hold(&walk.linked).values().filter(|file| file.seen >= file.all) {
         found.bytes += file.bytes;
         if let Place::Part(part) = file.place {
-            *sizes.entry(part).or_default() += file.bytes;
+            sums.entry(part).or_default().bytes += file.bytes;
         }
     }
     found.parts = std::mem::take(&mut *hold(&walk.parts));
-    for (part, bytes) in sizes {
+    for (part, sum) in sums {
         if let Some(part) = found.parts.get_mut(part) {
-            part.bytes = bytes;
+            (part.bytes, part.print) = (sum.bytes, sum.print);
+            // Nobody would miss what a tool makes again.
+            found.away += if part.rebuildable { 0 } else { sum.away };
         }
     }
     found.parts.sort_by(|a, b| a.path.cmp(&b.path));
@@ -169,6 +202,7 @@ impl Found {
     fn add(&mut self, other: Self) {
         self.bytes += other.bytes;
         self.files += other.files;
+        self.print = self.print.wrapping_add(other.print);
         self.unreadable += other.unreadable;
         self.away += other.away;
         self.loose.extend(other.loose);
@@ -179,18 +213,18 @@ impl Found {
 }
 
 impl Walk<'_> {
-    fn help(&self) -> (Found, HashMap<usize, u64>) {
+    fn help(&self) -> (Found, Sums) {
         let mut found = Found::default();
-        let mut sizes = HashMap::new();
+        let mut sums = Sums::new();
         while let Some(folder) = self.next() {
-            let more = self.enter(folder, &mut found, &mut sizes);
+            let more = self.enter(folder, &mut found, &mut sums);
             let mut queue = hold(&self.queue);
             queue.folders.extend(more);
             queue.busy -= 1;
             drop(queue);
             self.more.notify_all();
         }
-        (found, sizes)
+        (found, sums)
     }
 
     fn next(&self) -> Option<Folder> {
@@ -215,8 +249,8 @@ impl Walk<'_> {
         }
     }
 
-    fn enter(&self, folder: Folder, found: &mut Found, sizes: &mut HashMap<usize, u64>) -> Vec<Folder> {
-        let Folder { path, mut place, mut first } = folder;
+    fn enter(&self, folder: Folder, found: &mut Found, sums: &mut Sums) -> Vec<Folder> {
+        let Folder { path, mut place, mut depth } = folder;
         let Ok(entries) = fs::read_dir(&path) else {
             found.unreadable += 1;
             return Vec::new();
@@ -244,15 +278,22 @@ impl Walk<'_> {
             && here.iter().any(|(name, _)| name == "CACHEDIR.TAG")
             && caches::tagged(&path)
         {
-            place = self.part(&path, true);
-            first = true;
+            let about = fs::symlink_metadata(&path);
+            place = self.part(&path, about.map_or((0, 0), |about| id(&about)), true);
+            depth = 0;
         }
-        if first && let Place::Part(part) = place {
-            let foreign = here.iter().any(|(name, about)| about.is_file() && caches::foreign(&name.to_string_lossy()));
-            let part = &mut hold(&self.parts)[part];
-            part.rebuildable &= !foreign;
-            if self.quick && part.rebuildable {
-                return Vec::new();
+        if let Place::Part(part) = place
+            && depth < 2
+        {
+            if depth == 0 {
+                hold(&self.parts)[part].entries = here.len();
+            }
+            if hold(&self.parts)[part].rebuildable {
+                if is_used(&path, depth, &here) || self.quick && self.peek(&path, &here, part, found) {
+                    hold(&self.parts)[part].rebuildable = false;
+                } else if self.quick {
+                    return Vec::new();
+                }
             }
         }
         let beside: HashSet<String> = if place == Place::Project
@@ -264,46 +305,87 @@ impl Walk<'_> {
         };
         let mut folders = Vec::new();
         for (name, about) in here {
+            let away = is_away(&about);
+            if away {
+                match place {
+                    Place::Part(part) => sums.entry(part).or_default().away += 1,
+                    _ => found.away += 1,
+                }
+            }
             if about.is_dir() {
                 let path = path.join(&name);
                 if about.dev() != self.disk {
                     found.disks.push(self.below_top(&path));
                     continue;
                 }
-                if is_away(&about) {
-                    found.away += 1;
+                if away {
                     continue;
                 }
-                let was = place;
-                let place = match place {
+                let inner = match place {
                     Place::Project if name == ".git" => Place::Aside,
                     Place::Project => {
                         let rebuildable =
                             !beside.is_empty() && caches::rebuildable(&name.to_string_lossy(), &path, &beside);
-                        if rebuildable || self.apart.contains(&self.below_top(&path)) {
-                            self.part(&path, rebuildable)
+                        if rebuildable || self.apart.contains(&id(&about)) {
+                            self.part(&path, id(&about), rebuildable)
                         } else {
                             Place::Project
                         }
                     }
                     place => place,
                 };
-                count(sizes, found, place, space(&about));
-                folders.push(Folder { path, place, first: place != was });
+                count(sums, found, inner, space(&about));
+                folders.push(Folder { path, place: inner, depth: if inner == place { depth + 1 } else { 0 } });
             } else {
                 if place == Place::Project && found.loose.len() < LOOSE {
                     found.loose.push(self.below_top(&path.join(&name)));
                 }
-                self.file(&about, place, found, sizes);
+                self.file(&about, place, found, sums);
             }
         }
         folders
     }
 
-    fn file(&self, about: &Metadata, place: Place, found: &mut Found, sizes: &mut HashMap<usize, u64>) {
+    /// What a quick look sees of a folder that tools make: just enough to notice
+    /// a repository or somebody's files right in one of the folders in it.
+    fn peek(&self, path: &Path, here: &Entries, part: usize, found: &mut Found) -> bool {
+        let packages = caches::has_packages(&last(path));
+        let is_folder = |(_, about): &&(OsString, Metadata)| about.is_dir() && about.dev() == self.disk;
+        let mut folders: Vec<_> = here.iter().filter(is_folder).map(|(name, _)| path.join(name)).collect();
+        let collections: Vec<_> =
+            folders.iter().filter(|folder| caches::is_collection(&last(path), &last(folder))).cloned().collect();
+        for folder in collections {
+            folders.extend(fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()));
+        }
+        let mut used = false;
+        for folder in folders {
+            if fs::symlink_metadata(folder.join(".git")).is_ok() {
+                found.repositories.push(self.below_top(&folder));
+                hold(&self.parts)[part].repository = true;
+            } else if folder.parent() == Some(path)
+                && !(packages && fs::symlink_metadata(folder.join("package.json")).is_ok())
+            {
+                let entries = fs::read_dir(&folder).into_iter().flatten().flatten();
+                let names: Vec<_> = entries
+                    .map(|entry| (entry.file_name().to_string_lossy().into_owned(), entry.file_type()))
+                    .map(|(name, kind)| (name, kind.is_ok_and(|kind| kind.is_file())))
+                    .collect();
+                used |= caches::used(&last(path), Some(&last(&folder)), names.iter().map(|(name, is)| (&**name, *is)));
+            }
+        }
+        used
+    }
+
+    fn file(&self, about: &Metadata, place: Place, found: &mut Found, sums: &mut Sums) {
+        let print = print(about);
         found.files += 1;
+        found.print = found.print.wrapping_add(print);
         if place == Place::Project && about.is_file() {
-            found.changed_at = found.changed_at.max(Some(about.mtime().saturating_mul(1000)));
+            found.changed_at = found.changed_at.max(Some(milliseconds(about)));
+        }
+        if let Place::Part(part) = place {
+            let sum = sums.entry(part).or_default();
+            sum.print = sum.print.wrapping_add(print);
         }
         if about.nlink() > 1 {
             let mut linked = hold(&self.linked);
@@ -315,13 +397,13 @@ impl Walk<'_> {
             });
             file.seen += 1;
         } else {
-            count(sizes, found, place, space(about));
+            count(sums, found, place, space(about));
         }
     }
 
-    fn part(&self, path: &Path, rebuildable: bool) -> Place {
+    fn part(&self, path: &Path, id: Id, rebuildable: bool) -> Place {
         let mut parts = hold(&self.parts);
-        parts.push(Part { path: self.below_top(path), rebuildable, ..Part::default() });
+        parts.push(Part { path: self.below_top(path), id, rebuildable, ..Part::default() });
         Place::Part(parts.len() - 1)
     }
 
@@ -330,16 +412,45 @@ impl Walk<'_> {
     }
 }
 
-fn count(sizes: &mut HashMap<usize, u64>, found: &mut Found, place: Place, bytes: u64) {
+fn count(sums: &mut Sums, found: &mut Found, place: Place, bytes: u64) {
     found.bytes += bytes;
     if let Place::Part(part) = place {
-        *sizes.entry(part).or_default() += bytes;
+        sums.entry(part).or_default().bytes += bytes;
     }
+}
+
+type Entries = Vec<(OsString, Metadata)>;
+
+/// Whether a person uses this folder that tools make, or, one step down, the one it is in.
+fn is_used(path: &Path, depth: usize, here: &Entries) -> bool {
+    let names: Vec<_> = here.iter().map(|(name, about)| (name.to_string_lossy(), about.is_file())).collect();
+    let names = names.iter().map(|(name, is_file)| (&**name, *is_file));
+    if depth == 0 {
+        return caches::used(&last(path), None, names);
+    }
+    caches::used(&path.parent().map(last).unwrap_or_default(), Some(&last(path)), names)
+}
+
+fn last(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Stands for one file as it is now. Whoever writes to it changes this, and so
+/// does another file in its place.
+pub fn print(about: &Metadata) -> u64 {
+    let mut print = DefaultHasher::new();
+    (about.ino(), about.len(), about.mtime(), about.mtime_nsec()).hash(&mut print);
+    print.finish()
+}
+
+/// When something last changed, in epoch milliseconds.
+pub fn milliseconds(about: &Metadata) -> i64 {
+    about.mtime().saturating_mul(1000).saturating_add(about.mtime_nsec() / 1_000_000)
 }
 
 /// Whether a folder is a repository: one with files next to its `.git`, or a
 /// bare one, which is what else would be in there.
-fn is_repository(here: &[(std::ffi::OsString, Metadata)]) -> bool {
+fn is_repository(here: &Entries) -> bool {
     let has = |name: &str, folder: bool| here.iter().any(|(other, about)| other == name && about.is_dir() == folder);
     here.iter().any(|(name, _)| name == ".git") || has("HEAD", false) && has("objects", true) && has("refs", true)
 }
@@ -383,6 +494,10 @@ mod tests {
         paths.iter().map(|path| path.display().to_string()).collect()
     }
 
+    fn apart(top: &Path, name: &str) -> HashSet<Id> {
+        HashSet::from([id(&fs::symlink_metadata(top.join(name)).unwrap())])
+    }
+
     #[test]
     fn it_finds_what_stands_out() {
         let folder = tempfile::tempdir().unwrap();
@@ -391,19 +506,21 @@ mod tests {
             ("package.json", 10),
             ("src/a.js", 10),
             ("node_modules/x/index.js", 300_000),
+            ("node_modules/x/package.json", 10),
             ("data/big.bin", 200_000),
             ("web/target/keep.txt", 10),
             ("lib/.git/HEAD", 10),
             ("lib/node_modules/y.js", 10),
             (".git/objects/pack", 100_000),
             ("node_modules/own/.git", 10),
+            ("node_modules/own/package.json", 10),
             ("mirror/HEAD", 10),
             ("mirror/objects/pack/x", 10),
             ("mirror/refs/heads/main", 10),
         ] {
             write(top, name, bytes);
         }
-        let found = look(top, &HashSet::from([PathBuf::from("data")]), soon()).unwrap();
+        let found = look(top, &apart(top, "data"), soon()).unwrap();
         assert_eq!(
             names(&found.parts.iter().map(|part| part.path.clone()).collect::<Vec<_>>()),
             ["data", "node_modules"]
@@ -411,9 +528,10 @@ mod tests {
         let [data, packages] = &found.parts[..] else { panic!("two parts") };
         assert!(!data.rebuildable && data.bytes >= 200_000 && data.bytes < 250_000);
         assert!(packages.rebuildable && packages.repository && packages.bytes >= 300_000 && packages.bytes < 350_000);
+        assert_eq!((data.entries, packages.entries), (1, 2));
         assert_eq!(names(&found.repositories), ["lib", "mirror", "node_modules/own"]);
         assert_eq!(names(&found.loose), ["package.json", "src/a.js", "web/target/keep.txt"]);
-        assert!(found.bytes >= 600_000 && found.files == 12 && found.unreadable == 0 && !found.cut);
+        assert!(found.bytes >= 600_000 && found.files == 14 && found.unreadable == 0 && !found.cut);
         assert!(found.changed_at.unwrap() > 1_600_000_000_000);
     }
 
@@ -423,26 +541,92 @@ mod tests {
         for name in [
             "package.json",
             "node_modules/x/tax.pdf",
+            "node_modules/x/package.json",
+            "node_modules/@scope/y/package.json",
             ".next/BUILD_ID",
             ".next/tax.pdf",
             "a/CACHEDIR.TAG",
             "a/AuthKey.p8",
+            "b/CACHEDIR.TAG",
+            "b/results/run-1.csv",
+            "web/package.json",
+            "web/node_modules/mine/index.js",
         ] {
             write(folder.path(), name, 10);
         }
-        fs::write(folder.path().join("a/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
-        let found = look(folder.path(), &HashSet::new(), soon()).unwrap();
-        let caches: Vec<_> = found.parts.iter().map(|part| (part.path.to_str().unwrap(), part.rebuildable)).collect();
-        assert_eq!(caches, [(".next", false), ("a", false), ("node_modules", true)]);
+        for name in ["a", "b"] {
+            let tag = folder.path().join(name).join("CACHEDIR.TAG");
+            fs::write(tag, "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        }
+        for search in [look, glance] {
+            let found = search(folder.path(), &HashSet::new(), soon()).unwrap();
+            let caches: Vec<_> =
+                found.parts.iter().map(|part| (part.path.to_str().unwrap(), part.rebuildable)).collect();
+            assert_eq!(
+                caches,
+                [(".next", false), ("a", false), ("b", false), ("node_modules", true), ("web/node_modules", false)]
+            );
+        }
+    }
+
+    #[test]
+    fn the_print_of_a_folder_changes_with_every_file_in_it() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["data/a", "data/deep/b", "data/deep/c"] {
+            write(folder.path(), name, 10);
+        }
+        let apart = apart(folder.path(), "data");
+        let print = || look(folder.path(), &apart, soon()).unwrap().parts[0].print;
+        let mut prints = vec![print()];
+        assert_eq!(print(), prints[0]);
+        assert_eq!(look(&folder.path().join("data"), &HashSet::new(), soon()).unwrap().print, prints[0]);
+        write(folder.path(), "data/deep/d", 10);
+        prints.push(print());
+        write(folder.path(), "data/a", 11);
+        prints.push(print());
+        fs::remove_file(folder.path().join("data/deep/b")).unwrap();
+        prints.push(print());
+        // Another file in the place of one, with the same size and date.
+        let old = fs::metadata(folder.path().join("data/deep/c")).unwrap().modified().unwrap();
+        write(folder.path(), "new", 10);
+        fs::File::options().write(true).open(folder.path().join("new")).unwrap().set_modified(old).unwrap();
+        fs::rename(folder.path().join("new"), folder.path().join("data/deep/c")).unwrap();
+        prints.push(print());
+        assert_eq!(prints.iter().collect::<HashSet<_>>().len(), 5);
+    }
+
+    #[test]
+    fn a_quick_look_finds_a_repository_between_the_packages() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in [
+            "package.json",
+            "node_modules/x/package.json",
+            "node_modules/mine/.git/HEAD",
+            "node_modules/@alex/lib/.git/HEAD",
+            "api/pyproject.toml",
+            "api/.venv/pyvenv.cfg",
+            "api/.venv/src/kit/.git/HEAD",
+        ] {
+            write(folder.path(), name, 10);
+        }
+        for search in [look, glance] {
+            let found = search(folder.path(), &HashSet::new(), soon()).unwrap();
+            assert_eq!(
+                names(&found.repositories),
+                ["api/.venv/src/kit", "node_modules/@alex/lib", "node_modules/mine"]
+            );
+            assert!(found.parts.len() == 2 && found.parts.iter().all(|part| part.repository));
+        }
     }
 
     #[test]
     fn a_glance_leaves_out_only_what_tools_make_again() {
         let folder = tempfile::tempdir().unwrap();
-        for name in ["package.json", "node_modules/a/b/c.js", "data/deep/x.bin", ".next/tax.pdf", ".next/deep/y"] {
+        for name in ["package.json", "node_modules/a/package.json", "data/deep/x.bin", ".next/tax.pdf", ".next/deep/y"]
+        {
             write(folder.path(), name, 5000);
         }
-        let apart = HashSet::from([PathBuf::from("data")]);
+        let apart = apart(folder.path(), "data");
         let whole = look(folder.path(), &apart, soon()).unwrap();
         let quick = glance(folder.path(), &apart, soon()).unwrap();
         let about = |found: &Found| -> Vec<_> {
@@ -482,6 +666,14 @@ mod tests {
         symlink(elsewhere.path(), folder.path().join("link")).unwrap();
         let found = look(folder.path(), &HashSet::new(), soon()).unwrap();
         assert!(found.bytes >= 400_000 && found.bytes < 500_000, "{}", found.bytes);
+    }
+
+    #[test]
+    fn where_another_disk_begins_it_stops() {
+        let top = Path::new(if cfg!(target_os = "macos") { "/System/Volumes" } else { "/dev" });
+        let found = glance(top, &HashSet::new(), soon()).unwrap();
+        assert!(!found.disks.is_empty());
+        assert!(found.disks.iter().all(|disk| top.join(disk).is_dir()));
     }
 
     #[test]

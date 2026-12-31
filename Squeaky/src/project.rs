@@ -4,252 +4,34 @@
 //! here, or it cannot be told. A question that nobody answered is never taken
 //! for a yes.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 use crate::caches;
 use crate::command::Output;
 use crate::git::{Git, QUICK, Remote, Settings, Spot, THOROUGH, complaint};
 use crate::guard::{self, Around, Stays};
-use crate::names::{self, Own, Secret};
-use crate::server::{AT_MOST, Answers, History, Store, Tip, counts};
-use crate::walk::{self, Found};
-use crate::{Failure, Result};
+use crate::names::{self, Own};
+use crate::report::{Answer, Commit, EXAMPLES, Item, Kind, Push, Reason, Report, State, There};
+use crate::server::{AT_MOST, Answers, History, NOTES, Store, Tip, counts};
+use crate::walk::{self, Found, Id, Part};
+use crate::{Failure, Result, now, text};
 
 /// How long looking through one folder may take.
 const WALK: Duration = Duration::from_secs(120);
-/// How many examples come with a reason.
-const EXAMPLES: usize = 12;
-/// How many files a list has at most.
-const LISTED: usize = 200;
 /// How many repositories inside a project are looked at.
 const INSIDE: usize = 60;
 /// Servers that take no commit whose large files they do not have.
 const STRICT_ABOUT_LARGE_FILES: &[&str] = &["github.com", "gitlab.com"];
 /// Other tools that keep a history, by the folder they keep it in.
 const OTHER_HISTORIES: &[&str] = &[".jj", ".hg", ".svn", ".sl", ".pijul", ".bzr", "_darcs", ".fslckout", "CVS"];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum State {
-    BackedUp,
-    NotBackedUp,
-    /// Somebody or something did not answer.
-    Unknown,
-    /// Nobody keeps its history, so everything in it is only here.
-    NoGit,
-    /// There is nothing in it.
-    Empty,
-    /// The folder is gone.
-    Missing,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Kind {
-    // Only here:
-    Changed,
-    Untracked,
-    /// Changed files that Git was told not to look at.
-    Hidden,
-    Stash,
-    Commits,
-    /// A merge or something like it that nobody finished.
-    Unfinished,
-    NoCommits,
-    NoServer,
-    /// Every remote is on this computer.
-    LocalServer,
-    /// Another repository in this one.
-    Inside,
-    /// Checkouts elsewhere that need this folder.
-    Checkouts,
-    // Not known:
-    Offline,
-    /// The server wants a sign-in, or does not know the project.
-    Refused,
-    /// A part of it is only in the cloud, and looking would bring it here.
-    Away,
-    Unreadable,
-    Unanswered,
-    TooLarge,
-    LargeFiles,
-    OtherHistory,
-    InsideUnknown,
-}
-
-impl Kind {
-    /// Whether this is known to be only here.
-    fn lost(self) -> bool {
-        use Kind::*;
-        matches!(
-            self,
-            Changed
-                | Untracked
-                | Hidden
-                | Stash
-                | Commits
-                | Unfinished
-                | NoCommits
-                | NoServer
-                | LocalServer
-                | Inside
-                | Checkouts
-        )
-    }
-}
-
-/// Why a project is not backed up, or why that cannot be told.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Reason {
-    pub kind: Kind,
-    pub count: u64,
-    /// Some of them.
-    pub names: Vec<String>,
-    /// What Git said about it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Commit {
-    pub id: String,
-    /// In epoch milliseconds.
-    pub at: i64,
-    pub subject: String,
-}
-
-/// The last push that Git remembers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Push {
-    pub id: String,
-    /// In epoch milliseconds.
-    pub at: i64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Match {
-    /// The same commit is here and there.
-    Same,
-    /// There are commits here that the server's branch does not have.
-    Ahead,
-    /// The server's branch has gone on.
-    Behind,
-    Diverged,
-    /// The branch is not on the server.
-    Missing,
-    /// The server did not answer.
-    Unknown,
-}
-
-/// The branch on the server that belongs to the one checked out here.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct There {
-    pub host: String,
-    /// Such as `alex/solar-tracker`.
-    pub project: String,
-    pub branch: String,
-    pub id: Option<String>,
-    #[serde(rename = "match")]
-    pub matches: Match,
-    pub ahead: u64,
-    pub behind: u64,
-}
-
-/// What came of comparing one repository with its servers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Answer {
-    /// Stands for every commit here and every address.
-    here: String,
-    /// Stands for what Git remembers of the servers. A push changes it.
-    there: String,
-    /// What is missing there, or who did not answer. Nothing: every commit is there.
-    reasons: Vec<Reason>,
-    server: Option<There>,
-    tags: Vec<String>,
-    /// When a server was asked, in epoch milliseconds. Nothing: that was not needed.
-    at: Option<i64>,
-}
-
-/// A file or folder that Git leaves out, so that it is only here.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Item {
-    pub path: String,
-    pub folder: bool,
-    pub bytes: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<Secret>,
-    /// Git was told to ignore it. Else the next `git add` takes it along.
-    pub ignored: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Report {
-    pub path: String,
-    pub state: State,
-    pub reasons: Vec<Reason>,
-    /// The whole project's folder, when this one is a part of it.
-    pub part_of: Option<String>,
-    /// The project's main folder, when this is one more checkout of it.
-    pub checkout_of: Option<String>,
-    pub branch: Option<String>,
-    pub commit: Option<Commit>,
-    pub push: Option<Push>,
-    pub server: Option<There>,
-    /// Files that must not go into Git.
-    pub private: Vec<Item>,
-    /// Private names that are in Git all the same.
-    pub exposed: Vec<String>,
-    /// Everything else that Git leaves out and no tool makes again. The largest first.
-    pub only_here: Vec<Item>,
-    /// How many of those there are, also the ones that are not listed.
-    pub only_here_count: u64,
-    /// Tags that no server has. Their commits are counted elsewhere.
-    pub tags: Vec<String>,
-    /// Files that look like somebody tried something out.
-    pub scratch: Vec<Item>,
-    /// Folders that the project's tools make again.
-    pub caches: Vec<Item>,
-    pub bytes: u64,
-    /// There is more than `bytes`.
-    pub partial: bool,
-    /// When a file of the project last changed, in epoch milliseconds.
-    pub changed_at: Option<i64>,
-    /// What copies this folder to other devices, such as iCloud Drive.
-    pub synced_by: Option<&'static str>,
-    /// Another disk begins somewhere in this folder.
-    pub disks: Vec<String>,
-    /// Why this folder cannot be removed, whatever is in it.
-    pub stays: Option<Stays>,
-    /// Stands for the names of everything that would be gone with the folder.
-    pub seen: String,
-    /// About this project and the ones in it. They hold until something is new here.
-    pub answers: Vec<Answer>,
-    /// The servers were asked this time.
-    pub asked: bool,
-    /// When they were asked about this project, in epoch milliseconds.
-    pub asked_at: Option<i64>,
-    /// What tools make again was left out of `bytes` and is not measured.
-    pub quick: bool,
-    /// In epoch milliseconds.
-    pub checked_at: i64,
-}
+/// DeepSeek Harness writes this once a thread works in a checkout of its own, and leaves it.
+const LEFT_BY_DSH: &str = ".agents/worktrees/.gitignore";
 
 /// Whether to ask the servers.
 #[derive(Clone, Debug, Default)]
@@ -288,7 +70,7 @@ pub fn check(git: &Git, folder: &Path, options: &Options) -> Result<Report> {
 }
 
 impl Options<'_> {
-    fn search(&self, folder: &Path, apart: &HashSet<PathBuf>) -> std::io::Result<Found> {
+    fn search(&self, folder: &Path, apart: &HashSet<Id>) -> std::io::Result<Found> {
         let until = Instant::now() + WALK;
         if self.quick { walk::glance(folder, apart, until) } else { walk::look(folder, apart, until) }
     }
@@ -313,23 +95,66 @@ struct Files {
     ignored: Vec<String>,
 }
 
+/// What Git ignores, by what it is on the disk.
+#[derive(Default)]
+struct Ignored<'a> {
+    list: Vec<(&'a str, Option<Id>)>,
+    folders: HashSet<Id>,
+    /// How many ignored things are right in a folder.
+    within: HashMap<Id, usize>,
+}
+
+impl<'a> Ignored<'a> {
+    fn new(top: &Path, paths: &'a [String]) -> Self {
+        let id = |path: &str| fs::symlink_metadata(top.join(path)).ok().map(|about| walk::id(&about));
+        let mut ignored = Self::default();
+        let mut known: HashMap<&str, Option<Id>> = HashMap::new();
+        for path in paths {
+            let name = path.trim_end_matches('/');
+            if name.len() < path.len() {
+                ignored.folders.extend(id(name));
+            }
+            let outer = name.rsplit_once('/').map_or("", |(outer, _)| outer);
+            let outer = *known.entry(outer).or_insert_with(|| id(outer));
+            if let Some(outer) = outer {
+                *ignored.within.entry(outer).or_default() += 1;
+            }
+            ignored.list.push((path, outer));
+        }
+        ignored
+    }
+
+    /// Whether Git ignores a whole folder: the folder itself, or all that is right in it.
+    fn has(&self, part: &Part) -> bool {
+        self.folders.contains(&part.id) || part.entries > 0 && self.within.get(&part.id) == Some(&part.entries)
+    }
+}
+
 impl Check<'_> {
     fn folder(&self, folder: &Path, depth: usize) -> Result<Report> {
-        let mut report = Report::new(folder);
-        match fs::symlink_metadata(folder) {
-            Err(error) if error.kind() == ErrorKind::NotFound => {
+        let mut report = Report::new(folder, synced_by(folder));
+        let about = match fs::symlink_metadata(folder) {
+            Ok(about) if about.is_dir() => fs::read_dir(folder).map(|_| ()),
+            Ok(_) => Err(ErrorKind::NotFound.into()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = about {
+            if error.kind() == ErrorKind::NotFound {
                 report.state = State::Missing;
                 return Ok(report);
             }
-            Err(_) => return Ok(report.unknown(Kind::Unreadable, None)),
-            Ok(about) if !about.is_dir() => {
-                report.state = State::Missing;
-                return Ok(report);
-            }
-            Ok(_) => {}
+            let refused = error.kind() == ErrorKind::PermissionDenied;
+            return Ok(report.unknown(if refused { Kind::Closed } else { Kind::Unreadable }, Some(error.to_string())));
         }
-        if let Err(error) = fs::read_dir(folder) {
-            return Ok(report.unknown(Kind::Unreadable, Some(error.to_string())));
+        // Git reads files whenever it is not sure about them, and that would bring them all here.
+        if cfg!(target_os = "macos") && report.synced_by.is_some() {
+            let found = self.options.search(folder, &HashSet::new())?;
+            if found.away > 0 {
+                report.measure(&found);
+                report.overlooked(&found);
+                report.judge();
+                return Ok(report);
+            }
         }
         let Some(place) = self.place(folder, &mut report)? else { return Ok(report) };
         self.repository(folder, &place, &mut report, depth)?;
@@ -456,10 +281,11 @@ impl Check<'_> {
             }
         }
 
-        let apart: HashSet<PathBuf> =
-            files.ignored.iter().filter_map(|path| path.strip_suffix('/')).map(PathBuf::from).collect();
+        self.large_files(place, &remotes, report)?;
+
+        let ignored = Ignored::new(top, &files.ignored);
         let (found, servers) = std::thread::scope(|scope| {
-            let looking = scope.spawn(|| self.options.search(folder, &apart));
+            let looking = scope.spawn(|| self.options.search(folder, &ignored.folders));
             let servers = self.servers(place, &tips, &refs, &remotes, report);
             (looking.join().unwrap_or_else(|_| Err(std::io::Error::other("the search stopped"))), servers)
         });
@@ -467,6 +293,7 @@ impl Check<'_> {
         match found {
             Ok(found) => {
                 report.measure(&found);
+                report.overlooked(&found);
                 // A part of a project is never removed, so what else is in it does not matter.
                 if place.bare && fs::symlink_metadata(top.join(".git")).is_ok() {
                     // Files next to the checkouts belong to none of them.
@@ -474,20 +301,11 @@ impl Check<'_> {
                     files.untracked.extend(loose.filter(|path| path != ".git"));
                 }
                 if !place.part {
-                    self.sort_out(place, &files, &found, report)?;
+                    self.sort_out(top, &ignored, &found, report);
                     self.inside(place, &found, report, depth)?;
                     if depth == 0 && !self.options.quick {
                         report.caches.extend(built_by_xcode(top));
                     }
-                }
-                if found.unreadable > 0 {
-                    report.add(Kind::Unreadable, found.unreadable, Vec::new(), None);
-                }
-                if found.away > 0 {
-                    report.add(Kind::Away, found.away, Vec::new(), None);
-                }
-                if found.cut {
-                    report.add(Kind::TooLarge, 1, Vec::new(), None);
                 }
             }
             Err(error) => report.add(Kind::Unreadable, 1, Vec::new(), Some(error.to_string())),
@@ -541,11 +359,10 @@ impl Check<'_> {
         Ok(files)
     }
 
-    /// The branches, tags and stashes that are here.
+    /// The branches, tags, notes, stashes and whatever else has a name here.
     fn refs(&self, place: &Place, report: &mut Report) -> Result<Vec<Ref>> {
         let format = "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(upstream:remotename)%00%(upstream:remoteref)";
-        let which = ["refs/heads", "refs/tags", "refs/stash", "refs/remotes"];
-        let output = place.ask(self.git, ["for-each-ref", format].into_iter().chain(which))?;
+        let output = place.ask(self.git, ["for-each-ref", format])?;
         report.doubt(&output);
         let text = output.text();
         let refs = text.lines().filter_map(|line| {
@@ -570,11 +387,12 @@ impl Check<'_> {
             if found.name == "refs/stash" {
                 let count = place.ask(self.git, ["rev-list", "--walk-reflogs", "--count", "refs/stash"])?;
                 report.add(Kind::Stash, count.text().parse().unwrap_or(1).max(1), Vec::new(), None);
-            } else if found.commit && !found.name.starts_with("refs/remotes/") {
+            } else if found.commit && ["refs/heads/", "refs/tags/", NOTES].iter().any(|at| found.name.starts_with(at)) {
                 let name = found.name.strip_prefix("refs/heads/").unwrap_or(&found.name);
                 tips.push(Tip { name: Some(name.to_owned()), id: found.id.clone() });
             }
         }
+        self.snapshots(place, refs, report)?;
         // Other checkouts can be on a commit that no branch has.
         let output = place.ask(self.git, ["worktree", "list", "--porcelain"])?;
         report.doubt(&output);
@@ -593,6 +411,69 @@ impl Check<'_> {
         tips.sort();
         tips.dedup();
         Ok(tips)
+    }
+
+    /// What other tools keep under names of their own. They take most of it by
+    /// themselves, over and over, so it is told and does not count as work.
+    fn snapshots(&self, place: &Place, refs: &[Ref], report: &mut Report) -> Result<()> {
+        // Those that Git itself makes, or that come from a server.
+        const KNOWN: &[&str] = &[
+            "heads",
+            "tags",
+            "notes",
+            "stash",
+            "remotes",
+            "bisect",
+            "rewritten",
+            "prefetch",
+            "pull",
+            "merge-requests",
+            "changes",
+        ];
+        let of = |found: &'_ Ref| Some(found.name.strip_prefix("refs/")?.split('/').next()?.to_owned());
+        let others: Vec<_> = refs
+            .iter()
+            .filter(|found| found.commit)
+            .filter_map(|found| Some((of(found)?, found)))
+            .filter(|(tool, _)| !KNOWN.contains(&tool.as_str()))
+            .collect();
+        if others.is_empty() {
+            return Ok(());
+        }
+        let list: String = others.iter().flat_map(|(_, found)| [found.id.as_str(), "\n"]).collect();
+        let question = ["rev-list", "--count", "--stdin", AT_MOST, "--not", "--branches", "--tags", "--remotes"];
+        let count = self.git.ask_about(&place.spot, question, Some(list.into_bytes()), QUICK)?;
+        report.snapshots.count = count.text().parse().unwrap_or(1);
+        if report.snapshots.count > 0 {
+            let tools: BTreeSet<_> = others.into_iter().map(|(tool, _)| format!("refs/{tool}")).collect();
+            report.snapshots.names.extend(tools);
+        }
+        Ok(())
+    }
+
+    /// Whether files that are kept outside of the history are on a server too.
+    fn large_files(&self, place: &Place, remotes: &BTreeMap<String, Remote>, report: &mut Report) -> Result<()> {
+        let has_some =
+            |folder: &str| fs::read_dir(place.common.join(folder)).is_ok_and(|mut objects| objects.next().is_some());
+        // Git annex keeps its own books about who has what.
+        let mut in_doubt = has_some("annex/objects");
+        let named = fs::read_to_string(place.top.join(".lfsconfig")).is_ok_and(|text| text.contains("url"));
+        let strict = |host: &str| STRICT_ABOUT_LARGE_FILES.contains(&host);
+        let unsure = named
+            || place.settings.has_place_for_large_files()
+            || remotes.values().filter_map(|remote| remote.host.as_deref()).any(|host| !strict(host));
+        if !in_doubt && unsure {
+            in_doubt = has_some("lfs/objects")
+                || !place.bare && {
+                    // They can also be kept elsewhere.
+                    let output = place.ask(self.git, ["ls-files", "-z", "--", ":(attr:filter=lfs)"])?;
+                    output.success() && !output.stdout.is_empty()
+                };
+        }
+        if in_doubt {
+            report.add(Kind::LargeFiles, 1, Vec::new(), None);
+        }
+        Ok(())
     }
 
     /// Other projects that use the history in here instead of a copy of it.
@@ -640,22 +521,31 @@ impl Check<'_> {
         }
     }
 
-    /// Changes that `git status` does not show, because somebody told Git not
-    /// to look; and private files that are in Git.
+    /// What `git status` does not show: changes in files that somebody told Git
+    /// not to look at, and files where another repository should be. And private
+    /// files that are in Git.
     fn hidden(&self, place: &Place, report: &mut Report) -> Result<()> {
         let output = place.ask(self.git, ["ls-files", "-v", "-s", "-z"])?;
         report.doubt(&output);
-        let mut changed = Vec::new();
+        let (mut changed, mut loose) = (Vec::new(), Vec::new());
         for record in records(&output) {
             let Some((about, path)) = record.split_once('\t') else { continue };
             let mut about = about.split(' ');
             let (mark, mode, id) =
                 (about.next().unwrap_or_default(), about.next().unwrap_or_default(), about.next().unwrap_or_default());
-            if mode != "160000" && names::exposed(path) {
+            if mode == "160000" {
+                // Git leaves everything in there to the other repository, also when there is none.
+                let folder = place.top.join(path);
+                if fs::symlink_metadata(folder.join(".git")).is_err() && folder.is_dir() && !holds_nothing(&folder) {
+                    loose.push(path.to_owned());
+                }
+                continue;
+            }
+            if names::exposed(path) {
                 report.exposed.push(path.to_owned());
             }
             let unwatched = mark.starts_with(|mark: char| mark == 'S' || mark.is_ascii_lowercase());
-            if !unwatched || mode == "160000" || fs::symlink_metadata(place.top.join(path)).is_err() {
+            if !unwatched || fs::symlink_metadata(place.top.join(path)).is_err() {
                 continue;
             }
             // The link itself is the content of a link, and `hash-object` would follow it.
@@ -667,6 +557,9 @@ impl Check<'_> {
         report.exposed.truncate(EXAMPLES);
         if !changed.is_empty() {
             report.add(Kind::Hidden, changed.len() as u64, changed, None);
+        }
+        if !loose.is_empty() {
+            report.add(Kind::Loose, loose.len() as u64, loose, None);
         }
         Ok(())
     }
@@ -690,14 +583,6 @@ impl Check<'_> {
         }
         let ours = counterpart(report.branch.as_deref(), refs, remotes);
         report.push = self.push(place, ours.as_ref())?;
-        if fs::read_dir(place.common.join("lfs/objects")).is_ok_and(|mut objects| objects.next().is_some())
-            && remotes
-                .values()
-                .filter_map(|remote| remote.host.as_deref())
-                .any(|host| !STRICT_ABOUT_LARGE_FILES.contains(&host))
-        {
-            report.add(Kind::LargeFiles, 1, Vec::new(), None);
-        }
         let known = match &self.options.ask {
             Ask::Always => None,
             Ask::Unless(known) => Some(known),
@@ -706,7 +591,8 @@ impl Check<'_> {
                 return Ok(());
             }
         };
-        let mut answer = Answer::about(tips, refs, remotes);
+        let there = refs.iter().filter(|found| found.name.starts_with("refs/remotes/"));
+        let mut answer = Answer::about(tips, there.map(|found| (&found.name, &found.id)), remotes);
         if let Some(earlier) = known.and_then(|known| known.iter().find(|earlier| earlier.holds_for(&answer))) {
             report.heard(earlier.clone());
             return Ok(());
@@ -743,15 +629,7 @@ impl Check<'_> {
         let Some((remote, branch)) = ours else { return Ok(None) };
         let Some(at) = remotes.get(remote) else { return Ok(None) };
         let Some(host) = at.host.clone() else { return Ok(None) };
-        let mut there = There {
-            host,
-            project: at.project.clone(),
-            branch: branch.clone(),
-            id: None,
-            matches: Match::Unknown,
-            ahead: 0,
-            behind: 0,
-        };
+        let mut there = There::at(at, host, branch);
         let name = format!("refs/remotes/{remote}/{branch}");
         let id = refs.iter().find(|found| found.name == name).map(|found| found.id.clone());
         there.is_at(id, head, |id, head| {
@@ -781,11 +659,12 @@ impl Check<'_> {
                 let id = given.refs.get(&format!("refs/heads/{}", there.branch)).cloned();
                 there.is_at(id, head, |id, head| store.differ(head, id))?;
             } else {
-                (there.id, there.matches, there.ahead, there.behind) = (None, Match::Unknown, 0, 0);
+                there.is_silent();
             }
         }
         let asked = !answers.given.is_empty();
         if compared.missing.is_empty() {
+            answer.hosts = store.holders(tips, &answers)?;
             let tags = tips.iter().filter_map(|tip| tip.name.as_deref()?.strip_prefix("refs/tags/"));
             answer.tags = tags.filter(|tag| !has_tag(&answers, tag)).map(str::to_owned).collect();
             return Ok(asked);
@@ -808,7 +687,11 @@ impl Check<'_> {
 
     /// The commits these lead to that Git does not remember from a server.
     fn never_sent(&self, place: &Place, tips: &[Tip]) -> Result<HashSet<String>> {
-        let list: String = tips.iter().flat_map(|tip| [tip.id.as_str(), "\n"]).collect();
+        // It does not keep in mind which notes it has sent.
+        let list: String = tips.iter().filter(|tip| !tip.is_note()).flat_map(|tip| [tip.id.as_str(), "\n"]).collect();
+        if list.is_empty() {
+            return Ok(HashSet::new());
+        }
         let question = ["rev-list", "--stdin", AT_MOST, "--not", "--remotes"];
         let output = self.git.ask_about(&place.spot, question, Some(list.into_bytes()), QUICK)?;
         if !output.success() {
@@ -833,69 +716,48 @@ impl Check<'_> {
 
     /// Sort what Git leaves out into what is private, what tools make again and
     /// what is neither.
-    fn sort_out(&self, place: &Place, files: &Files, found: &Found, report: &mut Report) -> Result<()> {
-        let candidates: Vec<_> = found
-            .parts
-            .iter()
-            .filter(|part| part.rebuildable && !part.repository && !part.path.as_os_str().is_empty())
-            .collect();
-        let mut kept = BTreeSet::new();
-        if !candidates.is_empty() {
-            // Anything it lists is in Git, or would be with the next `git add`.
-            let mut question: Vec<&OsStr> =
-                ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"].iter().map(OsStr::new).collect();
-            question.extend(candidates.iter().map(|part| part.path.as_os_str()));
-            let output = place.ask(self.git, question)?;
-            if !output.success() {
-                report.doubt(&output);
-                return Ok(());
-            }
-            kept.extend(records(&output));
-        }
+    fn sort_out(&self, top: &Path, ignored: &Ignored, found: &Found, report: &mut Report) {
+        // Only what Git says it ignores. Whatever it does not mention can be in Git,
+        // or is new and would go there with the next `git add`.
+        let caches = found.parts.iter().filter(|part| {
+            part.rebuildable && !part.repository && !part.path.as_os_str().is_empty() && ignored.has(part)
+        });
+        // A quick look does not go through what seemed to be a cache.
+        let whole = |part: &&Part| !(self.options.quick && part.rebuildable);
+        let known: HashMap<Id, _> =
+            found.parts.iter().filter(whole).map(|part| (part.id, (part.bytes, part.print))).collect();
         let mut again = HashSet::new();
-        for part in candidates {
-            let inside = format!("{}/", text(&part.path));
-            if kept.range(inside.clone()..).next().is_some_and(|path| path.starts_with(&inside)) {
-                continue;
-            }
-            again.insert(inside.clone());
-            report.caches.push(Item {
-                path: inside.trim_end_matches('/').to_owned(),
-                folder: true,
-                bytes: part.bytes,
-                why: None,
-                ignored: true,
-            });
+        for part in caches {
+            again.insert(part.id);
+            let item =
+                Item { path: text(&part.path), folder: true, bytes: part.bytes, ignored: true, ..Item::default() };
+            report.caches.push(item);
         }
-        for path in &files.ignored {
+        for (path, outer) in &ignored.list {
+            let name = path.trim_end_matches('/');
             // What tools make again can also be listed piece by piece.
-            if again.iter().any(|folder| path.starts_with(folder)) || names::debris(path.trim_end_matches('/')) {
+            if outer.is_some_and(|outer| again.contains(&outer)) || names::debris(name) || name == LEFT_BY_DSH {
                 continue;
             }
-            let item = self.item(&place.top, path, found, true);
+            let folder = name.len() < path.len();
+            let about = fs::symlink_metadata(top.join(name)).ok();
+            let id = about.as_ref().map(walk::id);
+            if folder && id.is_some_and(|id| again.contains(&id)) {
+                continue;
+            }
+            let (bytes, print) = match id {
+                Some(id) if folder => known.get(&id).copied().unwrap_or_else(|| measure(&top.join(name))),
+                _ => about.map_or((0, 0), |about| (about.len(), walk::print(&about))),
+            };
+            let why = names::secret(name, (!folder).then_some(bytes), self.options.own);
+            let item = Item { path: name.to_owned(), folder, bytes, print, why, ignored: true };
             if item.why.is_some() {
                 report.private.push(item);
-            } else if !names::trace(&item.path) {
+            } else if names::trace(name) {
+                report.traces.add(item.path, bytes);
+            } else {
                 report.only_here.push(item);
             }
-        }
-        Ok(())
-    }
-
-    fn item(&self, top: &Path, path: &str, found: &Found, ignored: bool) -> Item {
-        let folder = path.ends_with('/');
-        let path = path.trim_end_matches('/');
-        let bytes = if folder {
-            found.parts.iter().find(|part| part.path == Path::new(path)).map_or(0, |part| part.bytes)
-        } else {
-            fs::symlink_metadata(top.join(path)).map_or(0, |about| about.len())
-        };
-        Item {
-            path: path.to_owned(),
-            folder,
-            bytes,
-            why: names::secret(path, (!folder).then_some(bytes), self.options.own),
-            ignored,
         }
     }
 
@@ -910,7 +772,10 @@ impl Check<'_> {
             if path.ends_with('/') || names::debris(path) {
                 continue;
             }
-            let item = self.item(top, path, &Found::default(), false);
+            let about = fs::symlink_metadata(top.join(path)).ok();
+            let (bytes, print) = about.map_or((0, 0), |about| (about.len(), walk::print(&about)));
+            let why = names::secret(path, Some(bytes), self.options.own);
+            let item = Item { path: path.clone(), folder: false, bytes, print, why, ignored: false };
             if item.why.is_some() {
                 report.private.push(item);
                 continue;
@@ -953,12 +818,16 @@ impl Check<'_> {
             }
             report.asked |= inner.asked;
             report.answers.extend(inner.answers);
+            let below = |name: String| format!("{}/{name}", text(path));
+            report.tags.extend(inner.tags.into_iter().map(below));
+            report.traces.extend(inner.traces, below);
+            report.snapshots.extend(inner.snapshots, below);
             for (from, to) in [
                 (inner.private, &mut report.private),
                 (inner.only_here, &mut report.only_here),
                 (inner.caches, &mut report.caches),
             ] {
-                to.extend(from.into_iter().map(|item| Item { path: format!("{}/{}", text(path), item.path), ..item }));
+                to.extend(from.into_iter().map(|item| Item { path: below(item.path), ..item }));
             }
         }
         if !place.linked {
@@ -1004,7 +873,7 @@ impl Place {
     }
 }
 
-/// A branch, a tag or the stash.
+/// A branch, a tag, a collection of notes or the stash.
 struct Ref {
     name: String,
     id: String,
@@ -1029,200 +898,23 @@ fn counterpart(branch: Option<&str>, refs: &[Ref], remotes: &BTreeMap<String, Re
     Some((usual.to_owned(), branch.to_owned()))
 }
 
-impl There {
-    /// Note which commit the server's branch is on, and how far that is from here.
-    fn is_at(
-        &mut self,
-        id: Option<String>,
-        head: Option<&str>,
-        differ: impl FnOnce(&str, &str) -> Result<Option<(u64, u64)>>,
-    ) -> Result<()> {
-        (self.matches, self.ahead, self.behind) = match (&id, head) {
-            (None, _) => (Match::Missing, 0, 0),
-            (_, None) => (Match::Unknown, 0, 0),
-            (Some(id), Some(head)) if id == head => (Match::Same, 0, 0),
-            (Some(id), Some(head)) => match differ(id, head)? {
-                Some((0, behind)) => (Match::Behind, 0, behind),
-                Some((ahead, 0)) => (Match::Ahead, ahead, 0),
-                Some((ahead, behind)) => (Match::Diverged, ahead, behind),
-                None => (Match::Unknown, 0, 0),
-            },
-        };
-        self.id = id;
-        Ok(())
-    }
-}
-
-impl Answer {
-    /// About a repository as it is now. Nobody has said anything yet.
-    fn about(tips: &[Tip], refs: &[Ref], remotes: &BTreeMap<String, Remote>) -> Self {
-        let tips: Vec<_> = tips.iter().map(|tip| (&tip.name, &tip.id)).collect();
-        let addresses: Vec<_> = remotes.iter().map(|(name, remote)| (name, &remote.address)).collect();
-        let there: Vec<_> = refs
-            .iter()
-            .filter(|found| found.name.starts_with("refs/remotes/"))
-            .map(|found| (&found.name, &found.id))
-            .collect();
-        Self {
-            here: digest((tips, addresses)),
-            there: digest(there),
-            reasons: Vec::new(),
-            server: None,
-            tags: Vec::new(),
-            at: None,
-        }
-    }
-
-    /// Whether this can stand for the answer that a repository would get now.
-    /// Commits that a server has stay there. Missing ones can have been sent.
-    fn holds_for(&self, now: &Self) -> bool {
-        self.here == now.here && (self.reasons.is_empty() || self.there == now.there)
-    }
-
-    fn miss(&mut self, tips: &[Tip], commits: &HashSet<String>) {
-        if commits.is_empty() {
-            return;
-        }
-        let names = tips.iter().filter(|tip| commits.contains(&tip.id)).filter_map(|tip| tip.name.as_deref());
-        // The same commit can have several names. The branch says most to a person.
-        let (tags, mut names): (Vec<_>, Vec<_>) = names.partition(|name| name.starts_with("refs/tags/"));
-        if names.is_empty() {
-            names = tags.iter().filter_map(|name| name.strip_prefix("refs/tags/")).collect();
-        }
-        names.dedup();
-        let names = names.into_iter().take(EXAMPLES).map(str::to_owned).collect();
-        self.reasons.push(Reason { kind: Kind::Commits, count: commits.len() as u64, names, detail: None });
-    }
-
-    fn doubt(&mut self, kind: Kind, names: Vec<String>, detail: Option<String>) {
-        self.reasons.push(Reason { kind, count: 1, names, detail });
-    }
-}
-
-impl Report {
-    fn new(folder: &Path) -> Self {
-        Self {
-            path: text(folder),
-            state: State::Unknown,
-            reasons: Vec::new(),
-            part_of: None,
-            checkout_of: None,
-            branch: None,
-            commit: None,
-            push: None,
-            server: None,
-            private: Vec::new(),
-            exposed: Vec::new(),
-            only_here: Vec::new(),
-            only_here_count: 0,
-            tags: Vec::new(),
-            scratch: Vec::new(),
-            caches: Vec::new(),
-            bytes: 0,
-            partial: false,
-            changed_at: None,
-            synced_by: synced_by(folder),
-            disks: Vec::new(),
-            stays: None,
-            seen: String::new(),
-            answers: Vec::new(),
-            asked: false,
-            asked_at: None,
-            quick: false,
-            checked_at: now(),
-        }
-    }
-
-    fn add(&mut self, kind: Kind, count: u64, names: Vec<String>, detail: Option<String>) {
-        let detail = detail.filter(|detail| !detail.is_empty());
-        match self.reasons.iter_mut().find(|reason| reason.kind == kind) {
-            Some(reason) => {
-                reason.count += count;
-                reason.names.extend(names);
-                reason.names.truncate(EXAMPLES);
-                reason.detail = reason.detail.take().or(detail);
-            }
-            None => {
-                self.reasons.push(Reason { kind, count, names: names.into_iter().take(EXAMPLES).collect(), detail })
-            }
-        }
-    }
-
-    fn heard(&mut self, answer: Answer) {
-        for Reason { kind, count, names, detail } in answer.reasons.iter().cloned() {
-            self.add(kind, count, names, detail);
-        }
-        self.server.clone_from(&answer.server);
-        self.tags.clone_from(&answer.tags);
-        self.asked_at = answer.at;
-        self.answers.push(answer);
-    }
-
-    /// Note a question that Git did not answer.
-    fn doubt(&mut self, output: &Output) {
-        if output.cut || output.late {
-            self.add(Kind::TooLarge, 1, Vec::new(), None);
-        } else if !output.success() {
-            self.add(Kind::Unanswered, 1, Vec::new(), Some(complaint(output)));
-        }
-    }
-
-    fn unknown(mut self, kind: Kind, detail: Option<String>) -> Self {
-        self.add(kind, 1, Vec::new(), detail);
-        self.judge();
-        self
-    }
-
-    fn judge(&mut self) {
-        let lost = self.reasons.iter().any(|reason| reason.kind.lost());
-        self.state = if lost {
-            State::NotBackedUp
-        } else if self.reasons.is_empty() {
-            State::BackedUp
-        } else {
-            State::Unknown
-        };
-        self.reasons.sort_by_key(|reason| !reason.kind.lost());
-    }
-
-    /// Put the lists in order, and keep them short enough to send and to read.
-    fn finish(&mut self) {
-        let largest = |a: &Item, b: &Item| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path));
-        self.private.sort_by(|a, b| a.path.cmp(&b.path));
-        self.caches.sort_by(largest);
-        self.scratch.sort_by(|a, b| a.path.cmp(&b.path));
-        self.only_here.sort_by(largest);
-        self.only_here_count = self.only_here.len() as u64;
-        let mut names: Vec<_> = self
-            .private
-            .iter()
-            .chain(&self.only_here)
-            .map(|item| item.path.as_str())
-            .chain(self.tags.iter().map(String::as_str))
-            .collect();
-        names.sort_unstable();
-        self.seen = digest(names);
-        self.only_here.truncate(LISTED);
-        self.private.truncate(LISTED);
-        self.tags.truncate(LISTED);
-        self.scratch.truncate(LISTED);
-    }
-
-    fn measure(&mut self, found: &Found) {
-        self.bytes = found.bytes;
-        self.partial = found.cut || found.unreadable > 0;
-        self.changed_at = found.changed_at;
-        self.disks = found.disks.iter().map(|path| text(path)).collect();
-    }
+/// How large a folder is, and what stands for it as it is now.
+fn measure(folder: &Path) -> (u64, u64) {
+    let found = walk::look(folder, &HashSet::new(), Instant::now() + WALK);
+    found.map_or((0, 0), |found| (found.bytes, found.print))
 }
 
 /// What Xcode built for this project, which it keeps in a folder of its own.
 fn built_by_xcode(top: &Path) -> Vec<Item> {
-    let size =
-        |folder: &PathBuf| walk::look(folder, &HashSet::new(), Instant::now() + WALK).map_or(0, |found| found.bytes);
     caches::xcode(top)
         .into_iter()
-        .map(|folder| Item { path: text(&folder), folder: true, bytes: size(&folder), why: None, ignored: true })
+        .map(|folder| Item {
+            path: text(&folder),
+            folder: true,
+            bytes: measure(&folder).0,
+            ignored: true,
+            ..Item::default()
+        })
         .collect()
 }
 
@@ -1284,31 +976,10 @@ fn synced_by(folder: &Path) -> Option<&'static str> {
     .map(|(_, name)| name)
 }
 
-fn digest(of: impl Hash) -> String {
-    let mut digest = DefaultHasher::new();
-    of.hash(&mut digest);
-    format!("{:016x}", digest.finish())
-}
-
 fn records(output: &Output) -> impl Iterator<Item = String> {
     output
         .stdout
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty())
         .map(|record| String::from_utf8_lossy(record).into_owned())
-}
-
-pub fn text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-/// In epoch milliseconds.
-pub fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| i64::try_from(time.as_millis()).unwrap_or(i64::MAX))
-}
-
-impl From<std::io::Error> for Failure {
-    fn from(error: std::io::Error) -> Self {
-        Self::new("internal", error.to_string())
-    }
 }

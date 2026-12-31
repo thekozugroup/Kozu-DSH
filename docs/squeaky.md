@@ -62,7 +62,7 @@ Open the **Cleanup** tab, and choose how often under **Clean up**. It is set to 
 | Setting | What goes |
 | --- | --- |
 | **Delete archived threads** | Threads you archived that long ago. They are deleted for good |
-| **Remove archived projects** | Projects whose threads were all archived that long ago. They go to the Trash, but only if they are fully backed up and have no private files |
+| **Remove archived projects** | Projects whose threads were all archived that long ago. They go to the Trash, but only if they are fully backed up and no file is only on this Mac |
 | **Clear caches** | Caches of projects you have not used for that long, such as `node_modules`. Your tools make them again |
 
 **Clean up…** shows what would go now, and asks before it does anything.
@@ -82,7 +82,7 @@ Open the **Cleanup** tab, and choose how often under **Clean up**. It is set to 
 
 ## Good to know
 
-- **Save private files first.** Before a project goes, Squeaky names the files in it that are only on this Mac, such as `.env`. They go to the Trash with it.
+- **Save private files first.** Before a project goes, Squeaky names what is only on this Mac, such as `.env` files and tags you never pushed. It goes to the Trash with the project.
 - **Deleted threads do not come back.** Only regular cleanup deletes threads. Removing a project archives them.
 - **The space is free once you empty the Trash.** Squeaky never does that.
 - **macOS can keep the Trash to itself.** Then only Finder may take a project out again. Squeaky opens Finder and shows you the folder. Drag it back to where it was, and its threads return by themselves.

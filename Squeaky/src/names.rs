@@ -17,8 +17,8 @@ pub enum Secret {
 /// Longer than any key. A Keynote presentation also ends in `.key`.
 const LONGEST_KEY: u64 = 64 * 1024;
 
-/// Published on purpose, whatever the rest of the name says.
-const SAMPLES: &[&str] = &[
+/// Meant for others, whatever the rest of the name says.
+const HARMLESS: &[&str] = &[
     "*.example",
     "*.sample",
     "*.template",
@@ -28,9 +28,21 @@ const SAMPLES: &[&str] = &[
     "*.example.*",
     "*.sample.*",
     "*.template.*",
+    "*-example",
+    "*-sample",
+    "*-template",
+    "*_example",
+    "*_sample",
+    "*_template",
     "*.pub",
     "example.*",
     "sample.*",
+    // Nobody can read these without the key.
+    "*.enc",
+    "*.enc.*",
+    "*.sops.*",
+    "*.age",
+    "*.gpg",
 ];
 
 /// Code that deals with secrets is work like any other.
@@ -47,6 +59,8 @@ const SECRETS: &[(Secret, &[&str])] = &[
         &[
             ".env",
             ".env.*",
+            ".env-*",
+            ".env_*",
             "*.env",
             ".envrc",
             ".envrc.*",
@@ -100,7 +114,8 @@ const SECRETS: &[(Secret, &[&str])] = &[
             "service-account*.json",
             "service_account*.json",
             "serviceaccount*.json",
-            "*-firebase-adminsdk-*.json",
+            "firebase-adminsdk*.json",
+            "*-firebase-adminsdk*.json",
             "application_default_credentials.json",
             "token.json",
             "tokens.json",
@@ -146,10 +161,20 @@ const SECRETS: &[(Secret, &[&str])] = &[
         Secret::Personal,
         &[
             "*.vcf",
+            "*.vcard",
+            "*.abbu",
             "*.mbox",
             "*.pst",
             "*.ost",
+            "*.olm",
+            "*.eml",
+            "*.emlx",
             "*.har",
+            "pii.*",
+            "pii_*",
+            "pii-*",
+            "*_pii.*",
+            "*-pii.*",
             ".*_history",
             "*.dump",
             "dump.sql",
@@ -177,25 +202,22 @@ const DEBRIS: &[&str] = &[
     ".directory",
     ".fuse_hidden*",
     ".nfs*",
-    "*.swp",
-    "*.swo",
     "*~",
     ".#*",
 ];
 
 /// Written by a program about its own work, and written again the next time.
+/// Nobody has to keep these, but whoever removes them is told.
 const TRACES: &[&str] = &[
     "*.log",
     "*.log.*",
     "*.pid",
     "*.pid.lock",
-    "*.seed",
     "*.pyc",
     "*.pyo",
     "*$py.class",
     "*.class",
     "*.o",
-    "*.obj",
     "*.tsbuildinfo",
     "next-env.d.ts",
     ".eslintcache",
@@ -208,39 +230,48 @@ const TRACES: &[&str] = &[
     "*.tmp",
     "*.temp",
     ".cache",
+    ".ipynb_checkpoints",
     "xcuserdata",
     "*.xcuserstate",
 ];
 
-/// Names of files that people and agents write to try something out.
+/// Names of files that people and agents write to try something out. A part of a
+/// program is never called this: `temp_sensor.py` measures something, and
+/// `debug_panel.tsx` can be on every page.
 const SCRATCH: &[&str] = &[
     "tmp_*",
     "tmp-*",
     "tmp.*",
-    "temp_*",
-    "temp-*",
-    "temp.*",
     "_tmp*",
-    "_temp*",
-    "scratch*",
     "*_tmp.*",
     "*-tmp.*",
     "*.tmp",
-    "*_temp.*",
-    "*-temp.*",
+    "*.temp",
+    "temp.py",
+    "temp.js",
+    "temp.mjs",
+    "temp.ts",
+    "temp.sh",
+    "temp_test*",
+    "temp-test*",
+    "temp_check*",
+    "temp-check*",
+    "temp_script*",
+    "temp-script*",
+    "scratch.*",
+    "scratch?.*",
     "*_scratch.*",
-    "debug_*.*",
-    "debug-*.*",
-    "*_debug.*",
-    "quick_*.*",
+    "*-scratch.*",
     "throwaway*",
-    "playground.*",
+    "*_throwaway.*",
+    "*-throwaway.*",
+    "quick_test.*",
+    "quick-test.*",
+    "quick_check.*",
+    "quick-check.*",
+    "nohup.out",
     "*.orig",
     "*.rej",
-    "*.bak",
-    "nohup.out",
-    "output.txt",
-    "out.txt",
 ];
 
 /// The names a user added to the ones known here.
@@ -272,15 +303,16 @@ pub fn secret(path: &str, bytes: Option<u64>, own: &Own) -> Option<Secret> {
     }
     let known = |name: &str| {
         let code = name.rsplit_once('.').is_some_and(|(_, end)| CODE.contains(&end));
-        if code || SAMPLES.iter().any(|sample| fits(sample, name)) {
+        if code || HARMLESS.iter().any(|sample| fits(sample, name)) {
             return None;
         }
         SECRETS.iter().find(|(_, names)| names.iter().any(|pattern| fits(pattern, name))).map(|(why, _)| *why)
     };
     let name = last(&path);
-    // Everything inside a folder such as `.ssh` belongs to it.
-    let folder =
-        path.split('/').rev().skip(1).find_map(|folder| if folder.starts_with('.') { known(folder) } else { None });
+    // Everything inside a folder such as `.ssh` or `Login.keychain` belongs to it. A folder
+    // that is only called `credentials` has code in it, and a presentation can be a folder too.
+    let closed = |folder: &&str| folder.contains('.') && !folder.ends_with(".key");
+    let folder = path.split('/').rev().skip(1).filter(closed).find_map(known);
     let why = known(name).or(folder)?;
     let presentation = why == Secret::Key && name.ends_with(".key") && bytes.is_none_or(|bytes| bytes > LONGEST_KEY);
     (!presentation).then_some(why)
@@ -321,18 +353,22 @@ const EXPOSED: &[&str] = &[
     ".pgpass",
     "client_secret*.json",
     "service-account*.json",
-    "*-firebase-adminsdk-*.json",
+    "firebase-adminsdk*.json",
+    "*-firebase-adminsdk*.json",
     "*.tfstate",
     "*.kdbx",
 ];
 
+/// What the folder or the file is called that somebody practises with.
+const PRACTICE: &[&str] = &[
+    "test", "tests", "testing", "testdata", "fixture", "fixtures", "mock", "mocks", "spec", "specs", "example",
+    "examples", "sample", "samples", "doc", "docs", "demo", "demos", "dummy", "e2e", "stub", "stubs",
+];
+
 /// Whether something private seems to be in Git. A key for tests opens nothing.
 pub fn exposed(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    let practice = ["test", "fixture", "mock", "spec", "example", "sample", "docs", "demo", "dummy"]
-        .iter()
-        .any(|word| lower.contains(word));
-    !practice && any(EXPOSED, path)
+    any(EXPOSED, path)
+        && !path.to_lowercase().split(|part: char| !part.is_ascii_alphanumeric()).any(|word| PRACTICE.contains(&word))
 }
 
 fn any(patterns: &[&str], path: &str) -> bool {
@@ -384,7 +420,15 @@ mod tests {
 
     #[test]
     fn keys_and_environment_files_stay_out_of_git() {
-        for name in [".env", ".env.local", "apps/web/.env.production", "prod.env", "infra/main.tfvars"] {
+        for name in [
+            ".env",
+            ".env.local",
+            ".env-staging",
+            ".env_prod",
+            "apps/web/.env.production",
+            "prod.env",
+            "infra/main.tfvars",
+        ] {
             assert_eq!(why(name), Some(Secret::Environment), "{name}");
         }
         for name in ["server.pem", "certs/tls.key", "AuthKey_ABC.p8", "id_ed25519", "deploy_rsa", "app.KEYSTORE"] {
@@ -393,15 +437,21 @@ mod tests {
         for name in [
             "credentials.json",
             "client_secret_1.json",
+            "solar-firebase-adminsdk-x1y2.json",
+            "firebase-adminsdk.json",
             ".npmrc",
             ".aws/config",
             "terraform.tfstate.backup",
             "Vault.kdbx",
+            "Login.keychain/data",
         ] {
             assert_eq!(why(name), Some(Secret::SignIn), "{name}");
         }
-        assert_eq!(why("contacts.vcf"), Some(Secret::Personal));
-        assert_eq!(why(".zsh_history"), Some(Secret::Personal));
+        for name in
+            ["contacts.vcf", ".zsh_history", "export/customers_pii.csv", "re-invoice.eml", "Contacts.abbu/Info.plist"]
+        {
+            assert_eq!(why(name), Some(Secret::Personal), "{name}");
+        }
     }
 
     #[test]
@@ -410,7 +460,13 @@ mod tests {
             ".env.example",
             ".env.sample",
             ".env.template",
+            ".env-example",
+            ".env_sample",
             "id_rsa.pub",
+            // Rails, Ansible and others keep these in Git: nobody can read them.
+            "config/credentials.yml.enc",
+            "secrets.enc.yaml",
+            "secrets.sops.yaml",
             "terraform.example.tfvars",
             "src/environment.ts",
             "keys.rs",
@@ -420,16 +476,55 @@ mod tests {
             "secrets.py",
             "src/credentials.ts",
             "id_rsa_test.go",
+            "credentials/reader.txt",
+            "Pitch.key/Data/photo.jpg",
         ] {
             assert_eq!(why(name), None, "{name}");
         }
     }
 
     #[test]
+    fn only_what_nobody_would_name_so_is_throwaway() {
+        for name in ["tmp_check.py", "src/tmp.json", "_tmp1", "scratch.js", "scratch2.py", "temp-test.sh", "a.rs.orig"]
+        {
+            assert!(scratch(name), "{name}");
+        }
+        for name in [
+            "temp_sensor.py",
+            "temp-controller.ino",
+            "quick_start.md",
+            "quick_sort.py",
+            "scratch-card.tsx",
+            "scratch_card.dart",
+            "playground.tsx",
+            "debug_panel.tsx",
+            "debug_utils.py",
+            "output.txt",
+            "thesis.bak",
+            "template.html",
+            "attempt.md",
+        ] {
+            assert!(!scratch(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_may_be_somebodys_work_is_no_leftover() {
+        assert!(trace("npm-debug.log") && trace("web/.cache") && debris("a/.DS_Store") && debris("notes.md~"));
+        for name in ["ship.obj", "plants.seed", ".notes.md.swp", "catalog"] {
+            assert!(!trace(name) && !debris(name), "{name}");
+        }
+    }
+
+    #[test]
     fn only_what_is_surely_private_is_exposed() {
-        assert!(exposed("server/.env.production") && exposed("certs/live.pem"));
+        for name in ["server/.env.production", "certs/live.pem", "latest/.env", "inspector/id_rsa", "contest/a.p8"] {
+            assert!(exposed(name), "{name}");
+        }
         assert!(
             !exposed("tests/certs/live.pem")
+                && !exposed("certs/test-key.pem")
+                && !exposed("demo.example/live.pem")
                 && !exposed(".npmrc")
                 && !exposed(".env.development")
                 && !exposed("src/keys.rs")
