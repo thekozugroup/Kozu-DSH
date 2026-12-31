@@ -15,14 +15,12 @@ export const en = {
   done: 'Done',
   save: 'Save',
   and: '{names} and {count} more',
-  'mac.here': 'this Mac',
-  'mac.Here': 'This Mac',
-  'mac.finder': 'Finder',
-  'pc.here': 'this computer',
-  'pc.Here': 'This computer',
-  'pc.finder': 'the file manager',
-  'files.one': '1 file',
-  'files.other': '{count} files',
+  'here.mac': 'this Mac',
+  'here.pc': 'this computer',
+  'Here.mac': 'This Mac',
+  'Here.pc': 'This computer',
+  'finder.mac': 'Finder',
+  'finder.pc': 'the file manager',
   notSaved: 'The change was not saved. Try again.',
   readOnly: 'These settings cannot be changed from here.',
   stopped: 'Squeaky’s helper is not running, so nothing can be checked or removed. It tries again by itself.',
@@ -66,7 +64,6 @@ export const en = {
   'private.other': '{count} private files are only on {here}.',
   'others.one': '1 ignored file is only on {here}.',
   'others.other': '{count} ignored files are only on {here}.',
-  synced: 'It is in {service}.',
   used: 'used {time}',
 
   'changed.one': '1 changed file',
@@ -115,9 +112,6 @@ export const en = {
   details: 'Details of {name}',
   more: 'More actions for {name}',
   reveal: 'Show in {finder}',
-  revealMac: 'Show in Finder',
-  revealElse: 'Show in file manager',
-  clearCaches: 'Clear caches',
   clearCachesOf: 'Clear caches ({size})',
   moveToTrash: 'Move to Trash…',
   onlyBackedUp: 'Only projects that are fully backed up can be moved to the Trash.',
@@ -180,13 +174,18 @@ export const en = {
   undo: 'Undo',
   'restored.one': '“{name}” is back',
   'restored.other': '{count} projects are back',
-  notRestored: '“{name}” could not be put back. {why}',
+  'notRestored.one': '“{name}” could not be put back. {why}',
+  'notRestored.other': '{count} projects could not be put back. {why}',
 
   // What was removed
   recent: 'Recently removed',
   recentHint: 'Empty the Trash to free the space.',
   recentLine: 'removed {time}',
   recentServer: 'Its work is on {project}.',
+  recentGone: 'It is no longer in the Trash.',
+  'byHand.mac': 'macOS lets only Finder take it out of the Trash. Drag it from there back to {folder}. Its threads return then too.',
+  'byHand.pc': 'It has to be taken out of the Trash by hand. Move it from there back to {folder}. Its threads return then too.',
+  showAll: 'Show all {count}',
   putBack: 'Put back',
   putBackOf: 'Put back {name}',
   forget: 'Remove from this list',
@@ -287,7 +286,8 @@ export const en = {
 
   // What went wrong, and what to do about it
   invalid: 'That did not work. {message}',
-  unreadable_folder: '{Here} does not let Squeaky read the folder. Allow it in System Settings under Privacy & Security, Files and Folders.',
+  'unreadable_folder.mac': 'macOS does not let Squeaky read the folder. Allow DeepSeek Harness in System Settings under Privacy & Security, Files and Folders.',
+  'unreadable_folder.pc': 'Squeaky may not read the folder. Check its permissions.',
   no_git: 'Git is missing on {here}.',
   git: 'Git could not read the project. {message}',
   busy: 'It is in use by {message}. Quit that first.',
@@ -296,7 +296,8 @@ export const en = {
   changed: 'Its files have changed meanwhile. Look at it again first.',
   no_trash: 'There is no Trash for this disk.',
   exists: 'Something else is in its place now.',
-  refused_trash: 'It could not be moved. {message}',
+  'refused_trash.mac': 'macOS lets only Finder take it out of the Trash. Drag it back yourself.',
+  'refused_trash.pc': 'Take it out of the Trash yourself.',
   internal: 'Something went wrong in Squeaky. {message}',
   core_unavailable: 'Squeaky’s helper is not running. Restart DeepSeek Harness, then try again.',
   denied: 'Only the owner of this DeepSeek Harness can clean up here.',
@@ -313,3 +314,6 @@ export type Translate = (key: Key, params?: Record<string, string | number>) => 
 type StartOf<K> = K extends `${infer Start}.one` ? Start : never
 /** The start of keys that end in `.one` and `.other`. */
 export type Counted = StartOf<Key>
+type LocalOf<K> = K extends `${infer Start}.mac` ? Start : never
+/** The start of keys that end in `.mac` and `.pc`. */
+export type Local = LocalOf<Key>

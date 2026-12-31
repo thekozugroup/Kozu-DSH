@@ -28,6 +28,7 @@ const REMEMBERED = 50
  * @property {number} bytes
  * @property {{ host: string, project: string, branch: string } | null} server
  * @property {string | null} commit
+ * @property {boolean} [byHand] - somebody wants it back, and has to take it out of the Trash themselves.
  */
 
 /**
@@ -72,6 +73,14 @@ export class Removal {
   /** What was removed, the newest first. */
   async removed() {
     return (await this.stored.get()).filter(entry => entry.done)
+  }
+
+  /** The same for the page. @returns {Promise<import('../client/types.ts').Removed[]>} */
+  async shown() {
+    return Promise.all((await this.removed()).map(async ({ id, title, path, at, bytes, server, commit, trash, byHand = false }) => {
+      const gone = trash !== null && await exists(trash) === false && await exists(path) === false
+      return { id, title, path, at, bytes, server, commit, byHand: byHand && !gone, place: gone ? 'gone' : trash === null ? 'hidden' : 'trash' }
+    }))
   }
 
   /**
@@ -211,12 +220,32 @@ export class Removal {
   }
 
   /**
-   * Bring a project back, with its threads.
-   * @param {string} id
+   * Bring projects back, with their threads.
+   * @param {string[]} ids
+   * @returns {Promise<import('../client/types.ts').Outcome>}
    */
-  async restore(id) {
-    const entry = (await this.stored.get()).find(entry => entry.id === id && entry.done)
-    if (entry === undefined) throw squeakyError('missing', 'This project is not remembered any more')
+  async restore(ids) {
+    /** @type {import('../client/types.ts').Outcome} */
+    const outcome = { done: [], failed: [], bytes: 0 }
+    const entries = await this.removed()
+    for (const id of ids) {
+      const entry = entries.find(entry => entry.id === id)
+      try {
+        if (entry === undefined) throw squeakyError('missing', 'This project is not remembered any more')
+        await this.#restoreOne(entry)
+        outcome.done.push(id)
+      } catch (error) {
+        const why = reason(error)
+        // Once it is back in its place, the rest can be done.
+        if (entry !== undefined && why.code === 'refused') await this.#write({ ...entry, byHand: true })
+        outcome.failed.push({ id, title: entry?.title ?? '', ...why })
+      }
+    }
+    return outcome
+  }
+
+  /** @param {Entry} entry */
+  async #restoreOne(entry) {
     if (this.busy.has(entry.path)) throw squeakyError('busy', 'Squeaky')
     this.busy.set(entry.path, 'removing')
     try {
@@ -228,9 +257,16 @@ export class Removal {
       }
       // Else somebody put it back in Finder, and only DSH has to learn of it.
       await this.#remember(entry)
-      await this.stored.change(entries => entries.filter(other => other.id !== id))
+      await this.dismiss(entry.id)
     } finally {
       this.busy.delete(entry.path)
+    }
+  }
+
+  /** Finish with what somebody took out of the Trash because Squeaky may not. */
+  async returned() {
+    for (const { id, path, byHand } of await this.removed()) {
+      if (byHand === true && await exists(path) === true) await this.restore([id])
     }
   }
 

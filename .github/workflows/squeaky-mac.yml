@@ -6,75 +6,6 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - name: What a program without Full Disk Access may do with the Trash
-        run: |
-          set +e
-          csrutil status; sw_vers -productVersion
-          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service, client, auth_value from access where service like '%AllFiles%'"
-          cat > trash.js <<'JS'
-          ObjC.import('Foundation')
-          function run(argv) {
-            var out = $(), err = $()
-            var ok = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(argv[0]), out, err)
-            return ok ? out.path.js : 'failed ' + err.localizedDescription.js
-          }
-          JS
-          cat > probe.c <<'C'
-          #include <dirent.h>
-          #include <errno.h>
-          #include <fcntl.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <string.h>
-          #include <sys/stat.h>
-          #include <unistd.h>
-          static void say(const char *what, int bad) { printf("%-46s %s\n", what, bad ? strerror(errno) : "ok"); fflush(stdout); }
-          static void trash(const char *from, char *to, size_t most, const char *dir) {
-            char command[4096]; snprintf(command, sizeof command, "/usr/bin/osascript -l JavaScript '%s/trash.js' '%s'", dir, from);
-            FILE *pipe = popen(command, "r"); to[0] = 0; if (pipe) { if (fgets(to, (int)most, pipe)) to[strcspn(to, "\n")] = 0; pclose(pipe); }
-            printf("%-46s %s\n", "osascript moves it to the Trash", to);
-          }
-          static void make(const char *folder) { char file[2048]; mkdir(folder, 0755); snprintf(file, sizeof file, "%s/file", folder); int fd = open(file, O_CREAT | O_WRONLY, 0644); if (fd >= 0) { write(fd, "x", 1); close(fd); } }
-          int main(int argc, char **argv) {
-            const char *home = argv[1], *dir = argv[2]; char path[2048], from[2048], to[2048], file[4096]; struct stat about;
-            snprintf(path, sizeof path, "%s/.Trash", home);
-            DIR *list = opendir(path); say("list ~/.Trash", list == NULL); if (list) closedir(list);
-            say("stat ~/.Trash", stat(path, &about));
-            snprintf(from, sizeof from, "%s/dev", home); mkdir(from, 0755);
-            snprintf(from, sizeof from, "%s/dev/back-%d", home, getpid()); make(from);
-            trash(from, to, sizeof to, dir); say("it is gone from its place", stat(from, &about) == 0);
-            say("stat what is in the Trash", stat(to, &about));
-            snprintf(file, sizeof file, "%s/file", to); int fd = open(file, O_RDONLY); say("read a file of it", fd < 0); if (fd >= 0) close(fd);
-            list = opendir(to); say("list it", list == NULL); if (list) closedir(list);
-            int bad = rename(to, from); say("rename it back to its place", bad);
-            if (bad) { char command[8192]; snprintf(command, sizeof command, "/bin/mv '%s' '%s' 2>&1; /bin/cp -R '%s' '%s-copy' 2>&1; ls -la '%s/dev'", to, from, to, from, home); fflush(stdout); system(command);
-              snprintf(command, sizeof command, "/usr/bin/open -R '%s'; echo \"open -R says $?\"", to); system(command); }
-            make(from); char plain[2048]; snprintf(plain, sizeof plain, "%s/.Trash/plain-%d", home, getpid());
-            say("rename something into ~/.Trash by hand", rename(from, plain)); say("rename that back", rename(plain, from));
-            return 0;
-          }
-          C
-          cc -o probe probe.c; D=$PWD
-          echo "== from this shell"; ./probe "$HOME" "$D"
-          cat > "$HOME/Library/LaunchAgents/lab.probe.plist" <<XML
-          <?xml version="1.0" encoding="UTF-8"?>
-          <plist version="1.0"><dict><key>Label</key><string>lab.probe</string><key>RunAtLoad</key><true/>
-          <key>ProgramArguments</key><array><string>$HOME/lab-probe</string><string>$HOME</string><string>$D</string></array>
-          <key>StandardOutPath</key><string>$HOME/lab-probe.log</string><key>StandardErrorPath</key><string>$HOME/lab-probe.log</string></dict></plist>
-          XML
-          cp probe "$HOME/lab-probe"; cp trash.js "$HOME/"; sed -i '' "s#<string>$D</string>#<string>$HOME</string>#" "$HOME/Library/LaunchAgents/lab.probe.plist"
-          launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/lab.probe.plist"; echo "bootstrap: $?"
-          for i in $(seq 30); do sleep 1; grep -q "rename that back" "$HOME/lab-probe.log" 2>/dev/null && break; done
-          echo "== started by launchd"; cat "$HOME/lab-probe.log"
-          log show --last 2m --style compact --predicate 'subsystem == "com.apple.TCC" AND eventMessage CONTAINS "lab-probe"' 2>/dev/null | tail -20 | cut -c1-400
   engine:
     strategy:
       fail-fast: false
@@ -88,3 +19,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked -- --test-threads=4
+  whole:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build Squeaky, get DSH
+        run: |
+          (cd Squeaky && cargo build --release --locked) &
+          (cd Squeaky/plugin && npm ci --no-audit --no-fund && npm install --global --no-audit --no-fund bun pnpm && npm run typecheck && npm run build) &
+          (mkdir "$HOME/dsh" && cd "$HOME/dsh" && npm init -y > /dev/null && npm install --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2 playwright) &
+          wait
+          node --version; "$HOME/dsh/node_modules/.bin/dsh" --version
+          echo "SQUEAKY_CORE_PROGRAM=$PWD/Squeaky/target/release/dsh-squeaky" >> "$GITHUB_ENV"
+          echo "DSH_COMMAND=$HOME/dsh/node_modules/.bin/dsh" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT=$HOME/dsh/package.json" >> "$GITHUB_ENV"
+      - name: A day of use
+        run: node --test --test-reporter=spec Squeaky/tests/e2e/*.test.mjs
+      - name: Pictures
+        if: always()
+        run: |
+          node .github/lab/pictures.mjs "$RUNNER_TEMP/pictures"
+          ls -la "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.os }}
+          path: ${{ runner.temp }}/pictures
+          retention-days: 3

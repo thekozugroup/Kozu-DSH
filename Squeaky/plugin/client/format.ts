@@ -1,5 +1,5 @@
 /** Sizes, times and lists as the page shows them. */
-import type { Counted, Key, Translate } from './locales.ts'
+import type { Counted, Key, Local, Translate } from './locales.ts'
 
 const DAY = 86_400_000
 
@@ -55,9 +55,14 @@ export const listed = (parts: readonly string[]): string => new Intl.ListFormat(
 export const short = (path: string, home: string): string =>
   path === home ? '~' : path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
 
+/** The folder that something is in. */
+export const parent = (path: string): string => path.slice(0, path.lastIndexOf('/')) || '/'
+
 /** Says things that fit the computer DSH runs on. */
 export interface Say {
   (key: Key, params?: Record<string, string | number>): string
+  /** Where a Mac needs other words than Linux. */
+  here: (start: Local, params?: Record<string, string | number>) => string
   /** For one thing, or for several. */
   count: (start: Counted, count: number, params?: Record<string, string | number>) => string
   /** Some names, and how many more there are. */
@@ -66,9 +71,10 @@ export interface Say {
 
 export function sayFor(t: Translate, mac: boolean): Say {
   const kind = mac ? 'mac' : 'pc'
-  const place = { here: t(`${kind}.here`), Here: t(`${kind}.Here`), finder: t(`${kind}.finder`) }
+  const place = { here: t(`here.${kind}`), Here: t(`Here.${kind}`), finder: t(`finder.${kind}`) }
   const say = (key: Key, params?: Record<string, string | number>) => t(key, { ...place, ...params })
   return Object.assign(say, {
+    here: (start: Local, params?: Record<string, string | number>) => say(`${start}.${kind}`, params),
     count: (start: Counted, count: number, params?: Record<string, string | number>) =>
       say(`${start}.${count === 1 ? 'one' : 'other'}`, { count: new Intl.NumberFormat('en').format(count), ...params }),
     names: (names: readonly string[], total = names.length, most = 3) => {

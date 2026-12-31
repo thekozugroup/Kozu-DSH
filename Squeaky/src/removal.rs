@@ -140,15 +140,14 @@ pub fn restore(from: &Path, to: &Path) -> Result<()> {
     if std::fs::symlink_metadata(from).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
         return Err(Failure::new("missing", "It is not in the Trash any more"));
     }
-    let failed = |error: std::io::Error| {
-        // macOS only lets some apps look into the Trash.
-        let refused = error.kind() == std::io::ErrorKind::PermissionDenied;
-        Failure::new(if refused { "refused" } else { "no_trash" }, error.to_string())
-    };
     if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).map_err(failed)?;
+        std::fs::create_dir_all(parent).map_err(|error| Failure::new("internal", error.to_string()))?;
     }
-    std::fs::rename(from, to).map_err(failed)?;
+    std::fs::rename(from, to).map_err(|error| {
+        // macOS may let only Finder take something out of the Trash.
+        let refused = error.kind() == std::io::ErrorKind::PermissionDenied;
+        Failure::new(if refused { "refused" } else { "internal" }, error.to_string())
+    })?;
     if let Some(note) = note_of(from) {
         let _ = std::fs::remove_file(note);
     }

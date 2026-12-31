@@ -118,8 +118,10 @@ export interface Removed {
   bytes: number
   server: { host: string, project: string, branch: string } | null
   commit: string | null
-  /** Whether it is known where it is in the Trash. */
-  found: boolean
+  /** `hidden`: nobody knows where in the Trash it is. `gone`: the Trash was emptied. */
+  place: 'trash' | 'hidden' | 'gone'
+  /** Somebody wants it back, but has to take it out of the Trash themselves. */
+  byHand: boolean
 }
 
 export type Often = 'off' | 'daily' | 'weekly' | 'monthly'
@@ -198,7 +200,7 @@ export interface Methods {
   /** Ask the servers, no matter what is known. Without `ids`: for every project. */
   check: { params: { ids?: string[] }, value: null }
   remove: { params: { items: { id: string, seen: string }[] }, value: Outcome }
-  restore: { params: { id: string }, value: null }
+  restore: { params: { ids: string[] }, value: Outcome }
   dismiss: { params: { id: string }, value: null }
   clear: { params: { id: string, names?: string[] }, value: Cleared }
   discard: { params: { id: string, names: string[] }, value: Cleared }

@@ -5,7 +5,7 @@ import {
   IconRefreshOutlineRegular, IconSparkleRegular, IconTrashOutlineRegular, IconWarningOutlineRegular, isBehindModal, Menu, MenuItemButton, PathLabel, StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { quietly, remove, restore, tidy } from './actions.ts'
-import { ago, listed, short, size } from './format.ts'
+import { ago, listed, parent, short, size } from './format.ts'
 import type { Key } from './locales.ts'
 import { Caution, Group, openWithArrow, Question, Row, SwitchRow, useNow, type Shared } from './parts.tsx'
 import { cacheBytes, groupOf, loses, losesCount, matched, nameOf, removable, statement, stays, wrong, type Group as GroupName } from './says.ts'
@@ -269,26 +269,39 @@ function RemoveQuestion({ say, projects, onConfirm, onClose }: Pick<Shared, 'say
   )
 }
 
+/** More than these are only shown when somebody asks. */
+const SHOWN = 5
+
 /** Projects that went to the Trash. */
 function Recent({ say, squeaky, view }: Shared & { view: View }) {
   const now = useNow()
+  const [all, setAll] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
-  if (view.removed.length === 0) return null
+  const { removed, home } = view
+  if (removed.length === 0) return null
   // The entry leaves the page, and the whole group with the last one.
-  const leave = () => { (view.removed.length === 1 ? heading.current?.closest<HTMLElement>('[role=tabpanel]') : heading.current)?.focus() }
+  const leave = () => { (removed.length === 1 ? heading.current?.closest<HTMLElement>('[role=tabpanel]') : heading.current)?.focus() }
   return (
-    <Group title={say('recent')} hint={say('recentHint')} titleRef={heading}>
+    <Group title={say('recent')} hint={removed.some(({ place }) => place !== 'gone') ? say('recentHint') : undefined} titleRef={heading}
+      action={!all && removed.length > SHOWN && (
+        <button type="button" className="ksq-link" onClick={() => { heading.current?.focus(); setAll(true) }}>{say('showAll', { count: removed.length })}</button>
+      )}>
       <ul className="ksq-card" role="list">
-        {view.removed.map((entry) => {
-          const { id, title, path, at, bytes, server } = entry
+        {(all ? removed : removed.slice(0, SHOWN)).map((entry) => {
+          const { id, title, path, at, bytes, server, place, byHand } = entry
           return (
             <li key={id} className="ksq-item" data-plain="">
               <div className="ksq-item-main">
                 <span className="ksq-name"><span>{title}</span></span>
-                <div className="ksq-where"><PathLabel path={short(path, view.home)} /><span>{size(bytes)} · {say('recentLine', { time: ago(at, now) })}</span></div>
-                {server !== null && <p className="ksq-said">{say('recentServer', { project: `${server.host}/${server.project}` })}</p>}
+                <div className="ksq-where"><PathLabel path={short(path, home)} /><span>{place !== 'gone' && `${size(bytes)} · `}{say('recentLine', { time: ago(at, now) })}</span></div>
+                {byHand && <p className="ksq-error" role="alert">{say.here('byHand', { folder: short(parent(path), home) })}</p>}
+                {(place === 'gone' || server !== null) && (
+                  <p className="ksq-said">{[place === 'gone' && say('recentGone'), server !== null && say('recentServer', { project: `${server.host}/${server.project}` })].filter(Boolean).join(' ')}</p>
+                )}
               </div>
-              <Button variant="outline" size="sm" aria-label={say('putBackOf', { name: title })} onClick={() => { leave(); void restore(squeaky, say, [entry]) }}>{say('putBack')}</Button>
+              {place !== 'gone' && (byHand && place === 'trash'
+                ? <Button variant="outline" size="sm" onClick={() => { void quietly(squeaky, say, 'reveal.removed', { id }) }}>{say('reveal')}</Button>
+                : <Button variant="outline" size="sm" aria-label={say('putBackOf', { name: title })} onClick={() => { leave(); void restore(squeaky, say, [entry]) }}>{say('putBack')}</Button>)}
               <MoreRemoved say={say} squeaky={squeaky} entry={entry} onForget={leave} />
             </li>
           )
@@ -298,7 +311,7 @@ function Recent({ say, squeaky, view }: Shared & { view: View }) {
   )
 }
 
-function MoreRemoved({ say, squeaky, entry: { id, title, found }, onForget }: Pick<Shared, 'say' | 'squeaky'> & { entry: Removed, onForget: () => void }) {
+function MoreRemoved({ say, squeaky, entry: { id, title, place }, onForget }: Pick<Shared, 'say' | 'squeaky'> & { entry: Removed, onForget: () => void }) {
   const [open, setOpen] = useState(false)
   const then = (method: 'reveal.removed' | 'dismiss') => () => {
     setOpen(false)
@@ -310,7 +323,7 @@ function MoreRemoved({ say, squeaky, entry: { id, title, found }, onForget }: Pi
       <Button size="sm" className="ksq-icon" icon={<IconEllipsisOutlineRegular />} aria-label={say('more', { name: title })} aria-haspopup="menu" aria-expanded={open}
         onClick={() => { setOpen(!open) }} onKeyDown={openWithArrow(open, setOpen)} />
     }>
-      <MenuItemButton icon={<IconFolderCloseRegular size={16} />} disabled={!found} onSelect={then('reveal.removed')}>{say('reveal')}</MenuItemButton>
+      <MenuItemButton icon={<IconFolderCloseRegular size={16} />} disabled={place !== 'trash'} onSelect={then('reveal.removed')}>{say('reveal')}</MenuItemButton>
       <MenuItemButton separatorBefore onSelect={then('dismiss')}>{say('forget')}</MenuItemButton>
     </Menu>
   )

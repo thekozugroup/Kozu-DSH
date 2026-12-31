@@ -22,11 +22,12 @@ export async function remove(squeaky: Squeaky, say: Say, projects: readonly Proj
 }
 
 export async function restore(squeaky: Squeaky, say: Say, entries: readonly Pick<Removed, 'id' | 'title'>[]): Promise<void> {
-  for (const { id, title } of entries) {
-    const answer = await squeaky.act('restore', { id })
-    if (!answer.ok) return squeaky.tell({ text: say('notRestored', { name: title, why: wrong(say, answer.error) }), good: false })
-  }
-  squeaky.tell({ text: say.count('restored', entries.length, { name: entries[0]?.title ?? '' }), good: true })
+  const answer = await squeaky.act('restore', { ids: entries.map(({ id }) => id) })
+  if (!answer.ok) return squeaky.tell({ text: say.count('notRestored', entries.length, { name: entries[0]?.title ?? '', why: wrong(say, answer.error) }), good: false })
+  const { failed } = answer.value
+  const [first] = failed
+  if (first !== undefined) squeaky.tell({ text: say.count('notRestored', failed.length, { name: first.title, why: wrong(say, first) }), good: false })
+  else squeaky.tell({ text: say.count('restored', entries.length, { name: entries[0]?.title ?? '' }), good: true })
 }
 
 /** Caches, or files that somebody only tried something out with. */

@@ -74,6 +74,8 @@ export function apply(ctx, config) {
     const cleanup = new Cleanup(scope, { core, projects, checks, removal, scratch: () => threadFolders, settings, folder, log })
 
     const look = async () => {
+      await removal.returned()
+      if (!settings().scrubMode) return
       await checks.ready
       const { folders } = await projects.known()
       checks.look(folders.map(({ path }) => path).filter(path => !removal.busy.has(path)))
@@ -123,7 +125,7 @@ export function apply(ctx, config) {
     const begin = () => {
       quietly(() => removal.recover())
       cleanup.start()
-      if (settings().scrubMode) quietly(look)
+      quietly(look)
     }
     const ready = ctx.get('appReady')
     if (ready === undefined) begin()
@@ -156,7 +158,7 @@ export function apply(ctx, config) {
       const { folders, elsewhere } = await projects.known()
       checks.keep(new Set(folders.map(({ path }) => path)))
       const [removed, state, temporary, git] = await Promise.all([
-        removal.removed(), cleanup.state(),
+        removal.shown(), cleanup.state(),
         threadFolders?.usage().catch(() => undefined),
         core.request('about').then(({ git }) => git, () => true),
       ])
@@ -179,7 +181,7 @@ export function apply(ctx, config) {
         elsewhere,
         checking: checks.progress,
         temporary: temporary ?? { threads: 0, bytes: 0 },
-        removed: removed.map(({ id, title, path, at, bytes, server, commit, trash }) => ({ id, title, path, at, bytes, server, commit, found: trash !== null })),
+        removed,
         cleanup: state,
       }
     }
@@ -193,11 +195,16 @@ export function apply(ctx, config) {
       const { revealNativePath } = await import('@deepseek-ai/dsh-native-command')
       await revealNativePath(path, AbortSignal.timeout(10_000))
     }
+    const revealRemoved = async (/** @type {string} */ id) => {
+      const entry = (await removal.removed()).find(entry => entry.id === id)
+      if (entry?.trash == null) throw squeakyError('missing', 'It is not known where in the Trash it is')
+      await reveal(entry.trash)
+    }
 
     /** What the page may ask for. @type {Record<string, (params: any) => Promise<unknown>>} */
     const actions = {
       view: async ({ seen, looking }) => {
-        if (looking === true && settings().scrubMode) quietly(look)
+        if (looking === true) quietly(look)
         const now = await view()
         const revision = hash(JSON.stringify(now), 16)
         return revision === seen ? { revision } : { revision, ...now }
@@ -209,19 +216,18 @@ export function apply(ctx, config) {
         quietly(() => checks.check(chosen.map(({ path }) => path), { ask: true }))
       },
       remove: ({ items }) => removal.remove(records(items).map(({ id, seen }) => ({ id: text(id), seen: text(seen) }))),
-      restore: async ({ id }) => {
-        await removal.restore(text(id))
+      restore: async ({ ids }) => {
+        const outcome = await removal.restore(texts(ids))
+        const refused = outcome.failed.find(({ code }) => code === 'refused')
+        if (refused !== undefined) await revealRemoved(refused.id).catch(() => {})
         quietly(look)
+        return outcome
       },
       dismiss: ({ id }) => removal.dismiss(text(id)),
       clear: ({ id, names }) => removal.tidy(text(id), 'clear', names === undefined ? undefined : texts(names)),
       discard: ({ id, names }) => removal.tidy(text(id), 'discard', texts(names)),
       reveal: async ({ id }) => reveal((await folderOf(text(id))).path),
-      'reveal.removed': async ({ id }) => {
-        const entry = (await removal.removed()).find(entry => entry.id === id)
-        if (entry?.trash == null) throw squeakyError('missing', 'It is not known where in the Trash it is')
-        await reveal(entry.trash)
-      },
+      'reveal.removed': ({ id }) => revealRemoved(text(id)),
       'temporary.clear': async () => {
         const { threads } = await projects.known()
         return await threadFolders?.sweep(threads.values(), true) ?? { count: 0, bytes: 0 }

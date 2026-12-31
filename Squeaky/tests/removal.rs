@@ -47,6 +47,22 @@ fn a_project_goes_to_the_trash_and_comes_back() {
     assert_eq!(lab.call("restore", json!({ "from": trash, "to": project })).unwrap_err()["code"], "missing");
 }
 
+/// Nothing in here can make a Mac protect its Trash, but a locked folder is refused the same way.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refusal_to_give_something_back_is_told_apart() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let removed = remove(&lab, &project, &seen(&lab, &project)).unwrap();
+    let trash = removed["trash"].as_str().unwrap();
+    let lock = |flag: &str| assert!(Command::new("chflags").args([flag, trash]).status().unwrap().success());
+    lock("uchg");
+    assert_eq!(lab.call("restore", json!({ "from": trash, "to": project })).unwrap_err()["code"], "refused");
+    lock("nouchg");
+    lab.call("restore", json!({ "from": trash, "to": project })).unwrap();
+    assert!(project.join("README.md").exists());
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn the_trash_is_the_one_that_file_managers_show() {

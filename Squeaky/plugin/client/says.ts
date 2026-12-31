@@ -77,6 +77,8 @@ export function matched(say: Say, { match, ahead, behind }: There): string {
 }
 
 export function wrong(say: Say, { code, message }: Problem): string {
-  const key: Key = code === 'missing' ? 'gone' : code === 'unreadable' ? 'unreadable_folder' : code === 'refused' ? 'refused_trash' : code === 'stays' ? 'invalid' : code
+  if (code === 'unreadable') return say.here('unreadable_folder')
+  if (code === 'refused') return say.here('refused_trash')
+  const key: Key = code === 'missing' ? 'gone' : code === 'stays' ? 'invalid' : code
   return say(key, { message }).trim()
 }
