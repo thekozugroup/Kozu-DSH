@@ -84,6 +84,7 @@ struct Walk<'a> {
     until: Instant,
     /// Folders that count as one thing whatever they are called.
     apart: &'a HashSet<PathBuf>,
+    quick: bool,
     queue: Mutex<Queue>,
     more: Condvar,
     parts: Mutex<Vec<Part>>,
@@ -105,6 +106,16 @@ fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Look through `top`. The folders in `apart`, from the top folder, count as
 /// one thing each, as do folders that a project's tools make.
 pub fn look(top: &Path, apart: &HashSet<PathBuf>, until: Instant) -> std::io::Result<Found> {
+    search(top, apart, until, false)
+}
+
+/// The same without going into what tools make again. That is where nearly all
+/// files are, so this is fast, but it does not tell how large anything is.
+pub fn glance(top: &Path, apart: &HashSet<PathBuf>, until: Instant) -> std::io::Result<Found> {
+    search(top, apart, until, true)
+}
+
+fn search(top: &Path, apart: &HashSet<PathBuf>, until: Instant, quick: bool) -> std::io::Result<Found> {
     let _turn = hold(&TURN);
     let disk = fs::symlink_metadata(top)?.dev();
     let walk = Walk {
@@ -112,6 +123,7 @@ pub fn look(top: &Path, apart: &HashSet<PathBuf>, until: Instant) -> std::io::Re
         disk,
         until,
         apart,
+        quick,
         queue: Mutex::new(Queue {
             folders: vec![Folder { path: top.to_owned(), place: Place::Project, first: false }],
             ..Queue::default()
@@ -235,11 +247,13 @@ impl Walk<'_> {
             place = self.part(&path, true);
             first = true;
         }
-        if first
-            && let Place::Part(part) = place
-            && here.iter().any(|(name, about)| about.is_file() && caches::foreign(&name.to_string_lossy()))
-        {
-            hold(&self.parts)[part].rebuildable = false;
+        if first && let Place::Part(part) = place {
+            let foreign = here.iter().any(|(name, about)| about.is_file() && caches::foreign(&name.to_string_lossy()));
+            let part = &mut hold(&self.parts)[part];
+            part.rebuildable &= !foreign;
+            if self.quick && part.rebuildable {
+                return Vec::new();
+            }
         }
         let beside: HashSet<String> = if place == Place::Project
             && here.iter().any(|(name, about)| about.is_dir() && caches::named(&name.to_string_lossy()))
@@ -420,6 +434,23 @@ mod tests {
         let found = look(folder.path(), &HashSet::new(), soon()).unwrap();
         let caches: Vec<_> = found.parts.iter().map(|part| (part.path.to_str().unwrap(), part.rebuildable)).collect();
         assert_eq!(caches, [(".next", false), ("a", false), ("node_modules", true)]);
+    }
+
+    #[test]
+    fn a_glance_leaves_out_only_what_tools_make_again() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["package.json", "node_modules/a/b/c.js", "data/deep/x.bin", ".next/tax.pdf", ".next/deep/y"] {
+            write(folder.path(), name, 5000);
+        }
+        let apart = HashSet::from([PathBuf::from("data")]);
+        let whole = look(folder.path(), &apart, soon()).unwrap();
+        let quick = glance(folder.path(), &apart, soon()).unwrap();
+        let about = |found: &Found| -> Vec<_> {
+            found.parts.iter().map(|part| (part.path.clone(), part.rebuildable)).collect()
+        };
+        assert_eq!(about(&whole), about(&quick));
+        assert_eq!((whole.files, quick.files), (5, 4));
+        assert_eq!(whole.parts[1].bytes, quick.parts[1].bytes);
     }
 
     #[test]

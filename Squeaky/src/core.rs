@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::git::Git;
 use crate::guard::Around;
 use crate::names::Own;
-use crate::project::{Ask, Options, check};
+use crate::project::{Answer, Ask, Options, check};
 use crate::scratch::{self, Gone, Scratch, Stray};
 use crate::{Failure, Result, delete, removal};
 
@@ -46,7 +46,16 @@ struct About {
     #[serde(default)]
     projects: Vec<PathBuf>,
     dsh: Option<PathBuf>,
-    proof: Option<String>,
+    /// Those of the last report, unless the servers should be asked in any case.
+    answers: Option<Vec<Answer>>,
+}
+
+#[derive(Deserialize)]
+struct Look {
+    #[serde(flatten)]
+    about: About,
+    #[serde(default)]
+    quick: bool,
 }
 
 #[derive(Deserialize)]
@@ -144,9 +153,11 @@ impl Core {
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
         match method {
             "check" => {
-                let about: About = read(params)?;
+                let Look { about, quick } = read(params)?;
                 let _turn = self.looking.take();
-                about.with(&self.workshop(), |path, options| answer(check(self.git()?, path, options)?))
+                about.with(&self.workshop(), |path, options| {
+                    answer(check(self.git()?, path, &Options { quick, ask: options.ask.clone(), ..*options })?)
+                })
             }
             "remove" => {
                 let Remove { about, seen } = read(params)?;
@@ -207,8 +218,8 @@ impl About {
     fn with<T>(self, workshop: &Path, look: impl FnOnce(&Path, &Options) -> Result<T>) -> Result<T> {
         let own = Own::new(&self.own);
         let around = Around { dsh: self.dsh, projects: self.projects };
-        let ask = self.proof.map_or(Ask::Always, Ask::Unless);
-        look(&self.path, &Options { own: &own, ask, around: &around, workshop })
+        let ask = self.answers.map_or(Ask::Always, Ask::Unless);
+        look(&self.path, &Options { own: &own, ask, around: &around, quick: false, workshop })
     }
 }
 

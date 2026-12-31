@@ -24,9 +24,9 @@ pub struct Tip {
     pub id: String,
 }
 
-/// What one server said.
+/// What one server has.
 #[derive(Debug)]
-pub struct Answer {
+pub struct Listed {
     pub remote: String,
     /// Commit ids by full name, such as `refs/heads/main`.
     pub refs: BTreeMap<String, String>,
@@ -43,16 +43,17 @@ pub struct Silent {
 
 #[derive(Debug, Default)]
 pub struct Answers {
-    pub given: Vec<Answer>,
+    pub given: Vec<Listed>,
     pub missing: Vec<Silent>,
 }
 
-/// Commits here that no server has, by the tip that leads to them.
+/// More commits than this are not listed one by one.
+pub const AT_MOST: &str = "--max-count=20000";
+
 #[derive(Debug, Default)]
 pub struct Compared {
-    pub missing: Vec<(Tip, u64)>,
-    /// How many commits that is in total.
-    pub count: u64,
+    /// Commits here that no server has.
+    pub missing: HashSet<String>,
     /// The history of some server is not known, so `missing` can say too much.
     pub unsure: bool,
 }
@@ -119,7 +120,7 @@ impl<'a> Store<'a> {
         for ((name, _, host), output) in asked.into_iter().zip(outputs) {
             let output = output.map_err(|_| Failure::new("internal", "Asking a server stopped"))??;
             if output.success() {
-                answers.given.push(Answer { remote: name.clone(), refs: refs(&output) });
+                answers.given.push(Listed { remote: name.clone(), refs: refs(&output) });
             } else {
                 answers.missing.push(silent(host, &output));
             }
@@ -137,9 +138,9 @@ impl<'a> Store<'a> {
     pub fn compare(&self, tips: &[Tip], answers: &Answers, remotes: &BTreeMap<String, Remote>) -> Result<Compared> {
         let mut known: BTreeSet<String> =
             answers.given.iter().flat_map(|answer| answer.refs.values().cloned()).collect();
-        let mut count = self.count_missing(tips, &known)?;
+        let mut missing = self.missing(tips, &known)?;
         let mut unsure = false;
-        if count > 0 {
+        if !missing.is_empty() {
             // Perhaps a server has gone on from here. Its history tells.
             for (number, answer) in answers.given.iter().enumerate() {
                 let Some(remote) = remotes.get(&answer.remote) else { continue };
@@ -148,9 +149,9 @@ impl<'a> Store<'a> {
                     unsure |= !self.fetch(&remote.address, number)?;
                 }
             }
-            count = self.count_missing(tips, &known)?;
+            missing = self.missing(tips, &known)?;
         }
-        if count > 0 {
+        if !missing.is_empty() {
             // A branch that became a pull request stays there, even after the branch is gone.
             for remote in answers.given.iter().filter_map(|answer| remotes.get(&answer.remote)) {
                 let all = self.list(&remote.address, &["--refs"])?;
@@ -158,30 +159,16 @@ impl<'a> Store<'a> {
                     known.extend(refs(&all).into_values());
                 }
             }
-            count = self.count_missing(tips, &known)?;
+            missing = self.missing(tips, &known)?;
         }
-        let mut missing = Vec::new();
-        if count > 0 {
-            for tip in tips {
-                match self.count_missing(std::slice::from_ref(tip), &known)? {
-                    0 => {}
-                    count => missing.push((tip.clone(), count)),
-                }
-            }
-        }
-        Ok(Compared { missing, count, unsure })
+        Ok(Compared { missing, unsure })
     }
 
     /// How a branch here and its branch on the server differ, as the number of
     /// commits only here and only there. Nothing when that cannot be told.
     pub fn differ(&self, here: &str, there: &str) -> Result<Option<(u64, u64)>> {
-        let output = self.look(&["rev-list", "--left-right", "--count", &format!("{here}...{there}"), "--"], None)?;
-        let text = output.text();
-        let mut counts = text.split_whitespace().map(str::parse);
-        Ok(match (output.success(), counts.next(), counts.next()) {
-            (true, Some(Ok(ahead)), Some(Ok(behind))) => Some((ahead, behind)),
-            _ => None,
-        })
+        let between = format!("{here}...{there}");
+        Ok(counts(&self.look(&["rev-list", "--left-right", "--count", &between, "--"], None)?))
     }
 
     fn look(&self, question: &[&str], list: Option<Vec<u8>>) -> Result<Output> {
@@ -200,19 +187,19 @@ impl<'a> Store<'a> {
         Ok(kept.map(str::to_owned).collect())
     }
 
-    /// How many commits these lead to that the known ones do not.
-    fn count_missing(&self, tips: &[Tip], known: &BTreeSet<String>) -> Result<u64> {
+    /// The commits these lead to that the known ones do not.
+    fn missing(&self, tips: &[Tip], known: &BTreeSet<String>) -> Result<HashSet<String>> {
         // An id that is not here cannot rule anything out, and Git refuses it.
         let here = self.known(known)?;
         let mut list: String = tips.iter().flat_map(|tip| [tip.id.as_str(), "\n"]).collect();
         for id in &here {
             list.extend(["^", id, "\n"]);
         }
-        let output = self.look(&["rev-list", "--count", "--stdin"], Some(list.into_bytes()))?;
+        let output = self.look(&["rev-list", AT_MOST, "--stdin"], Some(list.into_bytes()))?;
         if !output.success() {
             return Err(Failure::new("git", complaint(&output)));
         }
-        output.text().parse().map_err(|_| Failure::new("git", "Git counted something else"))
+        Ok(output.text().lines().map(str::to_owned).collect())
     }
 
     /// Get the commits of a server, without the files in them where it can leave
@@ -242,6 +229,16 @@ impl<'a> Store<'a> {
 impl Drop for Store<'_> {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.spot.folder);
+    }
+}
+
+/// The two numbers of `rev-list --left-right --count`, if it could tell.
+pub fn counts(output: &Output) -> Option<(u64, u64)> {
+    let text = output.text();
+    let mut counts = text.split_whitespace().map(str::parse);
+    match (output.success(), counts.next(), counts.next()) {
+        (true, Some(Ok(left)), Some(Ok(right))) => Some((left, right)),
+        _ => None,
     }
 }
 

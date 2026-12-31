@@ -291,7 +291,7 @@ fn without_an_answer_from_the_server_nothing_is_claimed() {
         (&report["reasons"][0]["names"], &report["server"]["match"]),
         (&json!(["git.example"]), &json!("unknown"))
     );
-    assert_eq!((&report["asked"], &report["proof"]), (&json!(false), &Value::Null));
+    assert_eq!(report["asked"], false);
     // What was never sent is only here, whatever the server says.
     lab.save(&project, "new.txt");
     only_here(&lab.check(&project), &[("commits", 1), ("offline", 1)]);
@@ -302,20 +302,76 @@ fn without_an_answer_from_the_server_nothing_is_claimed() {
 }
 
 #[test]
-fn a_proof_saves_asking_until_something_changes() {
+fn a_server_is_asked_only_about_what_was_sent_since() {
+    let lab = Lab::new();
+    lab.project("library");
+    let project = lab.project("solar");
+    lab.git(&project, &["submodule", "--quiet", "add", &Lab::address("library"), "lib"]);
+    lab.commit(&project, "Library");
+    lab.git(&project, &["push", "--quiet"]);
+    // Tells how often a server was asked, and what came of it.
+    let look = |answers: &Value| {
+        let before = lab.log().lines().count();
+        let report = lab.call("check", json!({ "path": project, "answers": answers })).unwrap();
+        (lab.log().lines().count() - before, report)
+    };
+    let (asked, first) = look(&json!([]));
+    backed_up(&first);
+    assert_eq!((asked, &first["asked"], first["answers"].as_array().unwrap().len()), (2, &json!(true), 2));
+    let (asked, again) = look(&first["answers"]);
+    backed_up(&again);
+    assert_eq!((asked, &again["asked"], &again["askedAt"]), (0, &json!(false), &first["askedAt"]));
+    assert_eq!((&again["answers"], &again["server"]), (&first["answers"], &first["server"]));
+
+    lab.save(&project, "new.txt");
+    let (asked, ahead) = look(&again["answers"]);
+    only_here(&ahead, &[("commits", 1)]);
+    assert_eq!((asked, &ahead["askedAt"], &ahead["reasons"][0]["names"]), (0, &Value::Null, &json!(["main"])));
+    let server = &ahead["server"];
+    assert_eq!(
+        (&server["match"], &server["ahead"], &server["host"]),
+        (&json!("ahead"), &json!(1), &json!("git.example"))
+    );
+    // Unless somebody wants to know it exactly.
+    assert_eq!(lab.check(&project)["asked"], true);
+
+    lab.git(&project, &["push", "--quiet"]);
+    let (asked, sent) = look(&ahead["answers"]);
+    backed_up(&sent);
+    assert_eq!((asked, &sent["server"]["match"]), (1, &json!("same")));
+}
+
+#[test]
+fn a_server_that_did_not_answer_is_left_alone_until_something_changes() {
     let lab = Lab::new();
     let project = lab.project("solar");
-    let report = lab.check(&project);
-    let proof = report["proof"].as_str().unwrap().to_owned();
     lab.offline(true);
-    let again = lab.call("check", json!({ "path": project, "proof": proof })).unwrap();
-    backed_up(&again);
-    assert_eq!((&again["asked"], &again["proof"]), (&json!(false), &json!(proof)));
+    let first = lab.check(&project);
+    unknown(&first, &["offline"]);
+    let before = lab.log();
+    let again = lab.call("check", json!({ "path": project, "answers": first["answers"] })).unwrap();
+    unknown(&again, &["offline"]);
+    assert_eq!((lab.log(), &again["server"]["match"]), (before, &json!("unknown")));
+}
+
+#[test]
+fn a_quick_look_says_the_same() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    write(&project, "node_modules/deep/inside/x.js", &"x".repeat(50_000));
+    write(&project, ".env", "KEY=1");
+    write(&project, "data/large.bin", &"x".repeat(50_000));
+    let whole = lab.check(&project);
+    let quick = lab.call("check", json!({ "path": project, "quick": true })).unwrap();
+    backed_up(&quick);
+    assert_eq!((&whole["quick"], &quick["quick"]), (&json!(false), &json!(true)));
+    for list in ["private", "onlyHere", "seen", "commit", "server", "push", "changedAt"] {
+        assert_eq!(whole[list], quick[list], "{list}");
+    }
+    assert_eq!(paths(&quick["caches"]), ["node_modules"]);
+    assert!(quick["bytes"].as_u64().unwrap() + 40_000 < whole["bytes"].as_u64().unwrap());
     lab.save(&project, "new.txt");
-    only_here(
-        &lab.call("check", json!({ "path": project, "proof": proof })).unwrap(),
-        &[("commits", 1), ("offline", 1)],
-    );
+    only_here(&lab.call("check", json!({ "path": project, "quick": true })).unwrap(), &[("commits", 1)]);
 }
 
 #[test]

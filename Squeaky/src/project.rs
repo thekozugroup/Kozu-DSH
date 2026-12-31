@@ -13,14 +13,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::caches;
 use crate::command::Output;
 use crate::git::{Git, QUICK, Remote, Settings, Spot, THOROUGH, complaint};
 use crate::guard::{self, Around, Stays};
 use crate::names::{self, Own, Secret};
-use crate::server::{Answers, History, Store, Tip};
+use crate::server::{AT_MOST, Answers, History, Store, Tip, counts};
 use crate::walk::{self, Found};
 use crate::{Failure, Result};
 
@@ -52,7 +52,7 @@ pub enum State {
     Missing,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     // Only here:
@@ -108,7 +108,7 @@ impl Kind {
 }
 
 /// Why a project is not backed up, or why that cannot be told.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reason {
     pub kind: Kind,
@@ -116,7 +116,7 @@ pub struct Reason {
     /// Some of them.
     pub names: Vec<String>,
     /// What Git said about it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
@@ -138,7 +138,7 @@ pub struct Push {
     pub at: i64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Match {
     /// The same commit is here and there.
@@ -155,7 +155,7 @@ pub enum Match {
 }
 
 /// The branch on the server that belongs to the one checked out here.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct There {
     pub host: String,
@@ -167,6 +167,22 @@ pub struct There {
     pub matches: Match,
     pub ahead: u64,
     pub behind: u64,
+}
+
+/// What came of comparing one repository with its servers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Answer {
+    /// Stands for every commit here and every address.
+    here: String,
+    /// Stands for what Git remembers of the servers. A push changes it.
+    there: String,
+    /// What is missing there, or who did not answer. Nothing: every commit is there.
+    reasons: Vec<Reason>,
+    server: Option<There>,
+    tags: Vec<String>,
+    /// When a server was asked, in epoch milliseconds. Nothing: that was not needed.
+    at: Option<i64>,
 }
 
 /// A file or folder that Git leaves out, so that it is only here.
@@ -223,11 +239,14 @@ pub struct Report {
     pub stays: Option<Stays>,
     /// Stands for the names of everything that would be gone with the folder.
     pub seen: String,
-    /// Stands for every commit here and every address, once a server said that
-    /// it has them all. Its answer holds for as long as this stays the same.
-    pub proof: Option<String>,
+    /// About this project and the ones in it. They hold until something is new here.
+    pub answers: Vec<Answer>,
     /// The servers were asked this time.
     pub asked: bool,
+    /// When they were asked about this project, in epoch milliseconds.
+    pub asked_at: Option<i64>,
+    /// What tools make again was left out of `bytes` and is not measured.
+    pub quick: bool,
     /// In epoch milliseconds.
     pub checked_at: i64,
 }
@@ -237,8 +256,10 @@ pub struct Report {
 pub enum Ask {
     #[default]
     Always,
-    /// Not when this is still the proof that every commit is on a server.
-    Unless(String),
+    /// Only about commits that Git seems to have sent, and that none of these
+    /// answers is about. Signing in to a server can take a fingerprint, which
+    /// nobody wants to give over and over again.
+    Unless(Vec<Answer>),
     /// Only what is on this computer matters.
     Never,
 }
@@ -247,6 +268,8 @@ pub struct Options<'a> {
     pub own: &'a Own,
     pub ask: Ask,
     pub around: &'a Around,
+    /// Leave out what tools make again, and with it nearly all of the time this takes.
+    pub quick: bool,
     /// A folder for what is needed for a moment.
     pub workshop: &'a Path,
 }
@@ -255,12 +278,20 @@ pub struct Options<'a> {
 pub fn check(git: &Git, folder: &Path, options: &Options) -> Result<Report> {
     let whole = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
     let mut report = Check { git, options, whole }.folder(folder, 0)?;
+    report.quick = options.quick;
     report.stays = guard::stays(folder, options.around)
         .or(report.part_of.is_some().then_some(Stays::Part))
         .or(report.checkout_of.is_some().then_some(Stays::Checkout))
         .or((!report.disks.is_empty()).then_some(Stays::HoldsDisk));
     report.finish();
     Ok(report)
+}
+
+impl Options<'_> {
+    fn search(&self, folder: &Path, apart: &HashSet<PathBuf>) -> std::io::Result<Found> {
+        let until = Instant::now() + WALK;
+        if self.quick { walk::glance(folder, apart, until) } else { walk::look(folder, apart, until) }
+    }
 }
 
 struct Check<'a> {
@@ -388,7 +419,7 @@ impl Check<'_> {
     }
 
     fn without_git(&self, folder: &Path, report: &mut Report) {
-        match walk::look(folder, &HashSet::new(), Instant::now() + WALK) {
+        match self.options.search(folder, &HashSet::new()) {
             Ok(found) => {
                 // What the system leaves in a folder does not count.
                 let nothing = !found.cut && found.unreadable == 0 && found.files <= 3 && holds_nothing(folder);
@@ -428,7 +459,7 @@ impl Check<'_> {
         let apart: HashSet<PathBuf> =
             files.ignored.iter().filter_map(|path| path.strip_suffix('/')).map(PathBuf::from).collect();
         let (found, servers) = std::thread::scope(|scope| {
-            let looking = scope.spawn(|| walk::look(folder, &apart, Instant::now() + WALK));
+            let looking = scope.spawn(|| self.options.search(folder, &apart));
             let servers = self.servers(place, &tips, &refs, &remotes, report);
             (looking.join().unwrap_or_else(|_| Err(std::io::Error::other("the search stopped"))), servers)
         });
@@ -445,7 +476,7 @@ impl Check<'_> {
                 if !place.part {
                     self.sort_out(place, &files, &found, report)?;
                     self.inside(place, &found, report, depth)?;
-                    if depth == 0 {
+                    if depth == 0 && !self.options.quick {
                         report.caches.extend(built_by_xcode(top));
                     }
                 }
@@ -512,14 +543,17 @@ impl Check<'_> {
 
     /// The branches, tags and stashes that are here.
     fn refs(&self, place: &Place, report: &mut Report) -> Result<Vec<Ref>> {
-        let format = "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objecttype)%00%(upstream:remotename)%00%(upstream:remoteref)";
-        let output = place.ask(self.git, ["for-each-ref", format, "refs/heads", "refs/tags", "refs/stash"])?;
+        let format = "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(upstream:remotename)%00%(upstream:remoteref)";
+        let which = ["refs/heads", "refs/tags", "refs/stash", "refs/remotes"];
+        let output = place.ask(self.git, ["for-each-ref", format].into_iter().chain(which))?;
         report.doubt(&output);
         let text = output.text();
         let refs = text.lines().filter_map(|line| {
             let fields: Vec<_> = line.split('\0').map(str::to_owned).collect();
-            let [name, id, kind, points_at, remote, there] = <[String; 6]>::try_from(fields).ok()?;
-            Some(Ref { name, id, commit: kind == "commit" || points_at == "commit", remote, there })
+            let [name, id, kind, target, target_kind, remote, there] = <[String; 7]>::try_from(fields).ok()?;
+            // A tag with a message is something of its own, which leads to the commit.
+            let (id, kind) = if kind == "tag" { (target, target_kind) } else { (id, kind) };
+            Some(Ref { name, id, commit: kind == "commit", remote, there })
         });
         Ok(refs.collect())
     }
@@ -536,7 +570,7 @@ impl Check<'_> {
             if found.name == "refs/stash" {
                 let count = place.ask(self.git, ["rev-list", "--walk-reflogs", "--count", "refs/stash"])?;
                 report.add(Kind::Stash, count.text().parse().unwrap_or(1).max(1), Vec::new(), None);
-            } else if found.commit {
+            } else if found.commit && !found.name.starts_with("refs/remotes/") {
                 let name = found.name.strip_prefix("refs/heads/").unwrap_or(&found.name);
                 tips.push(Tip { name: Some(name.to_owned()), id: found.id.clone() });
             }
@@ -664,100 +698,123 @@ impl Check<'_> {
         {
             report.add(Kind::LargeFiles, 1, Vec::new(), None);
         }
-        let proof = proof(tips, remotes);
-        match &self.options.ask {
-            Ask::Unless(known) if *known == proof => {
-                report.proof = Some(proof);
-                return Ok(());
-            }
+        let known = match &self.options.ask {
+            Ask::Always => None,
+            Ask::Unless(known) => Some(known),
             Ask::Never => {
                 report.add(Kind::Unanswered, 1, Vec::new(), None);
                 return Ok(());
             }
-            _ => {}
+        };
+        let mut answer = Answer::about(tips, refs, remotes);
+        if let Some(earlier) = known.and_then(|known| known.iter().find(|earlier| earlier.holds_for(&answer))) {
+            report.heard(earlier.clone());
+            return Ok(());
         }
-        match self.ask_servers(place, tips, ours, remotes, report) {
-            Ok(true) => report.proof = Some(proof),
-            Ok(false) => {}
-            Err(failure) if failure.code == "git" => {
-                report.add(Kind::Unanswered, 1, Vec::new(), Some(failure.message));
+        let head = report.commit.as_ref().map(|commit| commit.id.clone());
+        answer.server = self.remembered(place, head.as_deref(), ours.as_ref(), refs, remotes)?;
+        // What was never sent is surely not there, and nobody has to be asked about it.
+        let unsent = if known.is_some() { self.never_sent(place, tips) } else { Ok(HashSet::new()) };
+        let told = unsent.and_then(|unsent| {
+            if unsent.is_empty() {
+                report.asked |= self.ask_servers(place, tips, head.as_deref(), ours.as_ref(), remotes, &mut answer)?;
+            } else {
+                answer.miss(tips, &unsent);
             }
-            Err(failure) => return Err(failure),
+            Ok(())
+        });
+        match told {
+            Err(failure) if failure.code == "git" => answer.doubt(Kind::Unanswered, Vec::new(), Some(failure.message)),
+            told => told?,
         }
+        report.heard(answer);
         Ok(())
     }
 
-    /// Ask the servers for all of these commits. Tells whether they have them.
+    /// The branch on the server as Git remembers it from the last push or fetch.
+    fn remembered(
+        &self,
+        place: &Place,
+        head: Option<&str>,
+        ours: Option<&(String, String)>,
+        refs: &[Ref],
+        remotes: &BTreeMap<String, Remote>,
+    ) -> Result<Option<There>> {
+        let Some((remote, branch)) = ours else { return Ok(None) };
+        let Some(at) = remotes.get(remote) else { return Ok(None) };
+        let Some(host) = at.host.clone() else { return Ok(None) };
+        let mut there = There {
+            host,
+            project: at.project.clone(),
+            branch: branch.clone(),
+            id: None,
+            matches: Match::Unknown,
+            ahead: 0,
+            behind: 0,
+        };
+        let name = format!("refs/remotes/{remote}/{branch}");
+        let id = refs.iter().find(|found| found.name == name).map(|found| found.id.clone());
+        there.is_at(id, head, |id, head| {
+            let between = format!("{head}...{id}");
+            Ok(counts(&place.ask(self.git, ["rev-list", "--left-right", "--count", &between, "--"])?))
+        })?;
+        Ok(Some(there))
+    }
+
+    /// Ask the servers for all of these commits. Tells whether one of them answered.
     fn ask_servers(
         &self,
         place: &Place,
         tips: &[Tip],
-        ours: Option<(String, String)>,
+        head: Option<&str>,
+        ours: Option<&(String, String)>,
         remotes: &BTreeMap<String, Remote>,
-        report: &mut Report,
+        answer: &mut Answer,
     ) -> Result<bool> {
+        answer.at = Some(now());
         let (settings, ssh) = (place.settings.of_user(), place.settings.ssh());
         let store = Store::new(self.git, &place.history, settings, ssh, self.options.workshop)?;
         let answers = store.ask_servers(remotes)?;
-        report.asked = !answers.given.is_empty();
         let compared = store.compare(tips, &answers, remotes)?;
-        if let Some((remote, branch)) = ours {
-            report.server = remotes.get(&remote).and_then(|at| Some((at, at.host.clone()?))).map(|(at, host)| There {
-                host,
-                project: at.project.clone(),
-                branch,
-                id: None,
-                matches: Match::Unknown,
-                ahead: 0,
-                behind: 0,
-            });
-            compare_branch(&store, &remote, &answers, report)?;
-        }
-        if compared.count == 0 {
-            report.tags = tips
-                .iter()
-                .filter_map(|tip| tip.name.as_deref()?.strip_prefix("refs/tags/"))
-                .filter(|tag| !has_tag(&answers, tag))
-                .map(str::to_owned)
-                .collect();
-            return Ok(true);
-        }
-        let (mut count, mut missing) = (compared.count, compared.missing);
-        if !answers.missing.is_empty() || compared.unsure {
-            // Commits that Git remembers sending may still be there. Only the rest is surely missing.
-            count = self.never_sent(place, tips)?;
-            for (tip, count) in &mut missing {
-                *count = self.never_sent(place, std::slice::from_ref(tip))?;
-            }
-            if answers.missing.is_empty() {
-                report.add(Kind::Unanswered, 1, Vec::new(), None);
-            }
-            for silent in answers.missing {
-                let kind = if silent.refused { Kind::Refused } else { Kind::Offline };
-                report.add(kind, 1, vec![silent.host], Some(silent.why));
+        if let (Some(there), Some((remote, _))) = (&mut answer.server, ours) {
+            if let Some(given) = answers.given.iter().find(|given| given.remote == *remote) {
+                let id = given.refs.get(&format!("refs/heads/{}", there.branch)).cloned();
+                there.is_at(id, head, |id, head| store.differ(head, id))?;
+            } else {
+                (there.id, there.matches, there.ahead, there.behind) = (None, Match::Unknown, 0, 0);
             }
         }
-        if count == 0 {
-            return Ok(false);
+        let asked = !answers.given.is_empty();
+        if compared.missing.is_empty() {
+            let tags = tips.iter().filter_map(|tip| tip.name.as_deref()?.strip_prefix("refs/tags/"));
+            answer.tags = tags.filter(|tag| !has_tag(&answers, tag)).map(str::to_owned).collect();
+            return Ok(asked);
         }
-        let missing = missing.iter().filter(|(_, count)| *count > 0).filter_map(|(tip, _)| tip.name.as_deref());
-        // The same commits can have several names. The branch says most to a person.
-        let (tags, mut names): (Vec<_>, Vec<_>) =
-            missing.map(str::to_owned).partition(|name| name.starts_with("refs/tags/"));
-        if names.is_empty() {
-            names = tags.iter().filter_map(|name| name.strip_prefix("refs/tags/")).map(str::to_owned).collect();
+        if answers.missing.is_empty() && !compared.unsure {
+            answer.miss(tips, &compared.missing);
+            return Ok(asked);
         }
-        names.dedup();
-        report.add(Kind::Commits, count, names, None);
-        Ok(false)
+        // Commits that Git remembers sending may still be there. Only the rest is surely missing.
+        answer.miss(tips, &self.never_sent(place, tips)?);
+        if answers.missing.is_empty() {
+            answer.doubt(Kind::Unanswered, Vec::new(), None);
+        }
+        for silent in answers.missing {
+            let kind = if silent.refused { Kind::Refused } else { Kind::Offline };
+            answer.doubt(kind, vec![silent.host], Some(silent.why));
+        }
+        Ok(asked)
     }
 
-    /// How many commits these lead to that Git does not remember from a server.
-    fn never_sent(&self, place: &Place, tips: &[Tip]) -> Result<u64> {
+    /// The commits these lead to that Git does not remember from a server.
+    fn never_sent(&self, place: &Place, tips: &[Tip]) -> Result<HashSet<String>> {
         let list: String = tips.iter().flat_map(|tip| [tip.id.as_str(), "\n"]).collect();
-        let question = ["rev-list", "--count", "--stdin", "--not", "--remotes"];
+        let question = ["rev-list", "--stdin", AT_MOST, "--not", "--remotes"];
         let output = self.git.ask_about(&place.spot, question, Some(list.into_bytes()), QUICK)?;
-        output.text().parse().ok().filter(|_| output.success()).ok_or_else(|| Failure::new("git", complaint(&output)))
+        if !output.success() {
+            return Err(Failure::new("git", complaint(&output)));
+        }
+        Ok(output.text().lines().map(str::to_owned).collect())
     }
 
     /// Git keeps a diary of the branches it knows on servers.
@@ -895,6 +952,7 @@ impl Check<'_> {
                 State::Unknown | State::Missing => unknown.push(text(path)),
             }
             report.asked |= inner.asked;
+            report.answers.extend(inner.answers);
             for (from, to) in [
                 (inner.private, &mut report.private),
                 (inner.only_here, &mut report.only_here),
@@ -971,27 +1029,74 @@ fn counterpart(branch: Option<&str>, refs: &[Ref], remotes: &BTreeMap<String, Re
     Some((usual.to_owned(), branch.to_owned()))
 }
 
-fn compare_branch(store: &Store, remote: &str, answers: &Answers, report: &mut Report) -> Result<()> {
-    let (Some(there), Some(commit)) = (&mut report.server, &report.commit) else { return Ok(()) };
-    let Some(answer) = answers.given.iter().find(|answer| answer.remote == remote) else { return Ok(()) };
-    there.id = answer.refs.get(&format!("refs/heads/{}", there.branch)).cloned();
-    let Some(id) = &there.id else {
-        there.matches = Match::Missing;
-        return Ok(());
-    };
-    if *id == commit.id {
-        there.matches = Match::Same;
-        return Ok(());
-    }
-    if let Some((ahead, behind)) = store.differ(&commit.id, id)? {
-        (there.ahead, there.behind) = (ahead, behind);
-        there.matches = match (ahead, behind) {
-            (0, _) => Match::Behind,
-            (_, 0) => Match::Ahead,
-            _ => Match::Diverged,
+impl There {
+    /// Note which commit the server's branch is on, and how far that is from here.
+    fn is_at(
+        &mut self,
+        id: Option<String>,
+        head: Option<&str>,
+        differ: impl FnOnce(&str, &str) -> Result<Option<(u64, u64)>>,
+    ) -> Result<()> {
+        (self.matches, self.ahead, self.behind) = match (&id, head) {
+            (None, _) => (Match::Missing, 0, 0),
+            (_, None) => (Match::Unknown, 0, 0),
+            (Some(id), Some(head)) if id == head => (Match::Same, 0, 0),
+            (Some(id), Some(head)) => match differ(id, head)? {
+                Some((0, behind)) => (Match::Behind, 0, behind),
+                Some((ahead, 0)) => (Match::Ahead, ahead, 0),
+                Some((ahead, behind)) => (Match::Diverged, ahead, behind),
+                None => (Match::Unknown, 0, 0),
+            },
         };
+        self.id = id;
+        Ok(())
     }
-    Ok(())
+}
+
+impl Answer {
+    /// About a repository as it is now. Nobody has said anything yet.
+    fn about(tips: &[Tip], refs: &[Ref], remotes: &BTreeMap<String, Remote>) -> Self {
+        let tips: Vec<_> = tips.iter().map(|tip| (&tip.name, &tip.id)).collect();
+        let addresses: Vec<_> = remotes.iter().map(|(name, remote)| (name, &remote.address)).collect();
+        let there: Vec<_> = refs
+            .iter()
+            .filter(|found| found.name.starts_with("refs/remotes/"))
+            .map(|found| (&found.name, &found.id))
+            .collect();
+        Self {
+            here: digest((tips, addresses)),
+            there: digest(there),
+            reasons: Vec::new(),
+            server: None,
+            tags: Vec::new(),
+            at: None,
+        }
+    }
+
+    /// Whether this can stand for the answer that a repository would get now.
+    /// Commits that a server has stay there. Missing ones can have been sent.
+    fn holds_for(&self, now: &Self) -> bool {
+        self.here == now.here && (self.reasons.is_empty() || self.there == now.there)
+    }
+
+    fn miss(&mut self, tips: &[Tip], commits: &HashSet<String>) {
+        if commits.is_empty() {
+            return;
+        }
+        let names = tips.iter().filter(|tip| commits.contains(&tip.id)).filter_map(|tip| tip.name.as_deref());
+        // The same commit can have several names. The branch says most to a person.
+        let (tags, mut names): (Vec<_>, Vec<_>) = names.partition(|name| name.starts_with("refs/tags/"));
+        if names.is_empty() {
+            names = tags.iter().filter_map(|name| name.strip_prefix("refs/tags/")).collect();
+        }
+        names.dedup();
+        let names = names.into_iter().take(EXAMPLES).map(str::to_owned).collect();
+        self.reasons.push(Reason { kind: Kind::Commits, count: commits.len() as u64, names, detail: None });
+    }
+
+    fn doubt(&mut self, kind: Kind, names: Vec<String>, detail: Option<String>) {
+        self.reasons.push(Reason { kind, count: 1, names, detail });
+    }
 }
 
 impl Report {
@@ -1020,8 +1125,10 @@ impl Report {
             disks: Vec::new(),
             stays: None,
             seen: String::new(),
-            proof: None,
+            answers: Vec::new(),
             asked: false,
+            asked_at: None,
+            quick: false,
             checked_at: now(),
         }
     }
@@ -1039,6 +1146,16 @@ impl Report {
                 self.reasons.push(Reason { kind, count, names: names.into_iter().take(EXAMPLES).collect(), detail })
             }
         }
+    }
+
+    fn heard(&mut self, answer: Answer) {
+        for Reason { kind, count, names, detail } in answer.reasons.iter().cloned() {
+            self.add(kind, count, names, detail);
+        }
+        self.server.clone_from(&answer.server);
+        self.tags.clone_from(&answer.tags);
+        self.asked_at = answer.at;
+        self.answers.push(answer);
     }
 
     /// Note a question that Git did not answer.
@@ -1084,9 +1201,7 @@ impl Report {
             .chain(self.tags.iter().map(String::as_str))
             .collect();
         names.sort_unstable();
-        let mut seen = DefaultHasher::new();
-        names.hash(&mut seen);
-        self.seen = format!("{:016x}", seen.finish());
+        self.seen = digest(names);
         self.only_here.truncate(LISTED);
         self.private.truncate(LISTED);
         self.tags.truncate(LISTED);
@@ -1169,15 +1284,10 @@ fn synced_by(folder: &Path) -> Option<&'static str> {
     .map(|(_, name)| name)
 }
 
-fn proof(tips: &[Tip], remotes: &BTreeMap<String, Remote>) -> String {
-    let mut proof = DefaultHasher::new();
-    for tip in tips {
-        (&tip.name, &tip.id).hash(&mut proof);
-    }
-    for (name, remote) in remotes {
-        (name, &remote.address).hash(&mut proof);
-    }
-    format!("{:016x}", proof.finish())
+fn digest(of: impl Hash) -> String {
+    let mut digest = DefaultHasher::new();
+    of.hash(&mut digest);
+    format!("{:016x}", digest.finish())
 }
 
 fn records(output: &Output) -> impl Iterator<Item = String> {

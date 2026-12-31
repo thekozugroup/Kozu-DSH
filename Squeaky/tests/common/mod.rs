@@ -2,7 +2,7 @@
 //! A computer of its own for each test: a home folder with projects, a server
 //! that Git reaches through a stand-in for `ssh`, and the engine.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -31,6 +31,8 @@ pub struct Lab {
     input: ChildStdin,
     answers: Receiver<Value>,
     last: Cell<u64>,
+    /// On a Mac that is the Trash of whoever runs the tests.
+    trashed: RefCell<Vec<PathBuf>>,
 }
 
 impl Lab {
@@ -63,7 +65,7 @@ impl Lab {
                 let _ = send.send(serde_json::from_str(&line).unwrap());
             }
         });
-        Self { _top: top, root, home, server, engine, input, answers, last: Cell::new(0) }
+        Self { _top: top, root, home, server, engine, input, answers, last: Cell::new(0), trashed: RefCell::default() }
     }
 
     /// Run Git, which has to work.
@@ -140,6 +142,7 @@ impl Lab {
         let id = self.send(method, params);
         let answer = self.answers.recv_timeout(Duration::from_secs(60)).unwrap();
         assert_eq!(answer["id"], id);
+        self.trashed.borrow_mut().extend(answer["value"]["trash"].as_str().map(PathBuf::from));
         if answer["ok"] == true { Ok(answer["value"].clone()) } else { Err(answer["error"].clone()) }
     }
 
@@ -177,6 +180,9 @@ impl Drop for Lab {
     fn drop(&mut self) {
         let _ = self.engine.kill();
         let _ = self.engine.wait();
+        for folder in self.trashed.get_mut() {
+            let _ = fs::remove_dir_all(folder);
+        }
     }
 }
 

@@ -44,8 +44,7 @@ pub fn remove(git: &Git, folder: &Path, seen: &str, options: &Options, aside: &P
     }
     // That took a while, and somebody may have gone on working meanwhile.
     allowed()?;
-    let again =
-        check(git, folder, &Options { ask: report.proof.clone().map_or(Ask::Always, Ask::Unless), ..*options })?;
+    let again = check(git, folder, &Options { ask: Ask::Unless(report.answers.clone()), ..*options })?;
     ready(&again, seen)?;
     let place = trash::discard(folder)?;
     let trash = place.map(|place| place.to_string_lossy().into_owned());
@@ -115,7 +114,7 @@ fn clear_one(folder: &Path, cache: &Item, aside: &Path) -> Result<()> {
 /// Move throwaway files of a project to the Trash. Only those that Git still
 /// does not know, and that still look like it.
 pub fn discard(git: &Git, folder: &Path, named: &[String], options: &Options) -> Result<Cleared> {
-    let report = check(git, folder, &Options { ask: Ask::Never, ..*options })?;
+    let report = check(git, folder, &Options { ask: Ask::Never, quick: true, ..*options })?;
     let mut cleared = Cleared::default();
     for name in named {
         let moved = match report.scratch.iter().find(|item| item.path == *name) {
