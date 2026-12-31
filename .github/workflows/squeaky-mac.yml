@@ -58,6 +58,22 @@ jobs:
           codesign --display --verbose=2 Squeaky/plugin/bin/dsh-squeaky
           file Squeaky/plugin/bin/*
           tar -tzf Squeaky/dist/*.tgz
+  plugin:
+    if: ${{ !contains(github.event.head_commit.message, '[published]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: cd Squeaky/plugin && npm ci --no-audit --no-fund && npm run typecheck && npm test
+      - name: Whatever fails, in another order
+        run: cd Squeaky/plugin/test && SEEDS=200-230 node --test --test-timeout=60000 host-random.test.js
   pack:
     if: ${{ !contains(github.event.head_commit.message, '[published]') }}
     runs-on: ubuntu-latest
@@ -68,10 +84,10 @@ jobs:
         with:
           node-version: 24
       - run: |
-          (cd Squeaky/plugin && npm ci --no-audit --no-fund && npm run typecheck && npm test) &
-          (npm install --global --no-audit --no-fund bun && python3 -m venv "$RUNNER_TEMP/zig" && "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1) &
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl &
-          wait
+          (cd Squeaky/plugin && npm ci --no-audit --no-fund) & packages=$!
+          (npm install --global --no-audit --no-fund bun && python3 -m venv "$RUNNER_TEMP/zig" && "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1) & tools=$!
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl & targets=$!
+          wait $packages; wait $tools; wait $targets
           PATH="$RUNNER_TEMP/zig/bin:$PATH" Squeaky/pack.sh
       - uses: actions/upload-artifact@v4
         with:
