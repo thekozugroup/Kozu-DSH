@@ -9,7 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -132,9 +132,7 @@ impl Lab {
 
     /// Wait until the server is asked again.
     pub fn is_asked(&self, earlier: &str) {
-        while self.log() == earlier {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        until(|| self.log() != earlier);
     }
 
     pub fn offline(&self, offline: bool) {
@@ -251,6 +249,15 @@ pub fn write(folder: &Path, name: &str, text: &str) {
 pub fn install(folder: &Path, package: &str, bytes: usize) {
     write(folder, &format!("{package}/package.json"), "{}");
     write(folder, &format!("{package}/index.js"), &"x".repeat(bytes));
+}
+
+/// Wait until something is so.
+pub fn until(is_so: impl Fn() -> bool) {
+    let late = Instant::now() + Duration::from_secs(20);
+    while !is_so() {
+        assert!(Instant::now() < late, "it took too long");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// The kinds of reasons in a report, with how many there are.

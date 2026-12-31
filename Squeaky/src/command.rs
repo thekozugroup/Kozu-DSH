@@ -1,5 +1,6 @@
 //! Runs another program with a limit on its time and on what it may say.
 
+use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -8,7 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
 
 /// How much of what it says about a problem is kept.
 const COMPLAINT: usize = 8 * 1024;
@@ -60,7 +62,7 @@ pub fn run(command: &mut Command, input: Option<Vec<u8>>, limit: Limit) -> io::R
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let mut child = one_at_a_time(|| command.spawn())?;
+    let mut child = start(command)?;
     if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
         // A program that ends early closes this pipe, which is not a failure.
         thread::spawn(move || pipe.write_all(&input));
@@ -75,6 +77,9 @@ pub fn run(command: &mut Command, input: Option<Vec<u8>>, limit: Limit) -> io::R
     if code.is_none() {
         stop(&mut child);
     }
+    if let Some(running) = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        running.remove(&child.id());
+    }
     let stderr = complaint.map(|(text, end)| {
         // Not for ever: a shared `ssh` connection stays, and keeps this pipe open.
         if code != Some(0) {
@@ -85,13 +90,29 @@ pub fn run(command: &mut Command, input: Option<Vec<u8>>, limit: Limit) -> io::R
     Ok(Output { code, stdout, stderr: stderr.unwrap_or_default(), cut, late })
 }
 
-/// macOS cannot make a pipe that is private from the first moment on: a program
-/// that starts in this moment gets it too, and whoever reads from the pipe then
-/// waits for an end that does not come.
-fn one_at_a_time<T>(start: impl FnOnce() -> T) -> T {
-    static STARTING: Mutex<()> = Mutex::new(());
-    let _one = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-    start()
+/// The programs that run right now. Nothing once this one ends, because then no other may start.
+static RUNNING: Mutex<Option<BTreeSet<u32>>> = Mutex::new(Some(BTreeSet::new()));
+
+/// Only one at a time. macOS cannot make a pipe that is private from the first
+/// moment on: a program that starts in this moment gets it too, and whoever
+/// reads from the pipe then waits for an end that does not come.
+fn start(command: &mut Command) -> io::Result<Child> {
+    let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let running = running.as_mut().ok_or(io::ErrorKind::Interrupted)?;
+    let child = command.spawn()?;
+    running.insert(child.id());
+    Ok(child)
+}
+
+/// Stop every program that still runs. Nobody would wait for its answer any more.
+pub fn stop_all() {
+    let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).take();
+    running.into_iter().flatten().for_each(stop_group);
+}
+
+/// Whether the program with this number has ended.
+pub fn has_ended(program: i32) -> bool {
+    Pid::from_raw(program).is_some_and(|program| test_kill_process(program) == Err(Errno::SRCH))
 }
 
 fn answer(pipe: impl Read + Send + 'static, most: usize) -> Receiver<(Vec<u8>, bool)> {
@@ -135,11 +156,14 @@ fn ended(child: &mut Child, deadline: Instant) -> Option<i32> {
     }
 }
 
-fn stop(child: &mut Child) {
-    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
-    if let Some(group) = group {
+fn stop_group(program: u32) {
+    if let Some(group) = i32::try_from(program).ok().and_then(Pid::from_raw) {
         let _ = kill_process_group(group, Signal::KILL);
     }
+}
+
+fn stop(child: &mut Child) {
+    stop_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }

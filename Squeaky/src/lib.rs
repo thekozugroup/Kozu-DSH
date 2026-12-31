@@ -17,6 +17,7 @@ mod server;
 mod trash;
 mod walk;
 
+pub use command::stop_all;
 pub use core::{Core, Places};
 
 use std::path::Path;

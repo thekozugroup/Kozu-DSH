@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsh_squeaky::{Core, Failure, Places};
+use dsh_squeaky::{Core, Failure, Places, stop_all};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -41,6 +41,8 @@ fn place(name: &str) -> Result<PathBuf, String> {
 
 fn run() -> Result<(), String> {
     let places = Places { work: place("SQUEAKY_WORK_DIR")?, scratch: place("SQUEAKY_SCRATCH_DIR")? };
+    // Somebody works on this computer, and nearly everything in here can wait for that.
+    let _ = rustix::process::nice(10);
     let core = Arc::new(Core::open(places).map_err(|failure| failure.message)?);
     let removing = Arc::new(AtomicUsize::new(0));
     for line in std::io::stdin().lock().split(b'\n') {
@@ -61,9 +63,11 @@ fn run() -> Result<(), String> {
         });
     }
     let until = Instant::now() + FAREWELL;
-    while removing.load(Ordering::SeqCst) > 0 && Instant::now() < until {
+    while (removing.load(Ordering::SeqCst) > 0 || core.is_sweeping()) && Instant::now() < until {
         thread::sleep(Duration::from_millis(10));
     }
+    // What asks a server right now has a process group of its own, and would go on.
+    stop_all();
     Ok(())
 }
 

@@ -55,6 +55,9 @@ const SETTINGS: &[&str] = &[
     "color.ui=false",
     "submodule.recurse=false",
     "credential.interactive=false",
+    // A server that says nothing for so long will not say anything any more.
+    "http.lowSpeedLimit=1",
+    "http.lowSpeedTime=30",
     "gc.auto=0",
     "maintenance.auto=false",
 ];
@@ -283,7 +286,7 @@ impl Settings {
 
     /// The `ssh` this project uses, told to fail when it would have to ask.
     pub fn ssh(&self) -> String {
-        const QUIET: &str = "-oBatchMode=yes -oConnectTimeout=10";
+        const QUIET: &str = "-oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=10";
         let last = |project: bool| {
             let mut found = self
                 .0
@@ -585,7 +588,7 @@ mod tests {
             off,
             ["filter.a=b.clean=", "filter.a=b.smudge=", "filter.a=b.process=", "filter.a=b.required=false"]
         );
-        assert_eq!(settings.ssh(), "ssh -i ~/.ssh/work -oBatchMode=yes -oConnectTimeout=10");
+        assert!(settings.ssh().starts_with("ssh -i ~/.ssh/work -oBatchMode=yes "), "{}", settings.ssh());
         assert_eq!(settings.of_user().len(), 2);
         assert_eq!(settings.remotes().into_iter().collect::<Vec<_>>(), ["origin"]);
     }

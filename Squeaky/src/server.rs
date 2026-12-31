@@ -57,6 +57,8 @@ pub struct Answers {
     pub missing: Vec<Silent>,
 }
 
+const LATE: &str = "It did not answer in time";
+
 /// More commits than this are not listed one by one.
 pub const AT_MOST: &str = "--max-count=20000";
 
@@ -116,9 +118,12 @@ impl<'a> Store<'a> {
     }
 
     /// Ask every server of a project which branches and tags it has now.
-    pub fn ask_servers(&self, remotes: &BTreeMap<String, Remote>) -> Result<Answers> {
-        let asked: Vec<_> =
-            remotes.iter().filter_map(|(name, remote)| Some((name, remote, remote.host.as_ref()?))).collect();
+    /// `quiet`: hosts that did not answer a moment ago, and are not asked again.
+    pub fn ask_servers(&self, remotes: &BTreeMap<String, Remote>, quiet: &[String]) -> Result<Answers> {
+        let (quiet, asked): (Vec<_>, Vec<_>) = remotes
+            .iter()
+            .filter_map(|(name, remote)| Some((name, remote, remote.host.as_ref()?)))
+            .partition(|(_, _, host)| quiet.contains(host));
         let outputs: Vec<_> = std::thread::scope(|scope| {
             let running: Vec<_> = asked
                 .iter()
@@ -127,6 +132,9 @@ impl<'a> Store<'a> {
             running.into_iter().map(std::thread::ScopedJoinHandle::join).collect()
         });
         let mut answers = Answers::default();
+        for (_, _, host) in quiet {
+            answers.missing.push(Silent { host: host.clone(), refused: false, why: LATE.to_owned() });
+        }
         for ((name, _, host), output) in asked.into_iter().zip(outputs) {
             let output = output.map_err(|_| Failure::new("internal", "Asking a server stopped"))??;
             if output.success() {
@@ -290,7 +298,7 @@ fn silent(host: &str, output: &Output) -> Silent {
         "temporary failure",
     ];
     if output.late {
-        return Silent { host: host.to_owned(), refused: false, why: "It did not answer in time".to_owned() };
+        return Silent { host: host.to_owned(), refused: false, why: LATE.to_owned() };
     }
     let said = output.stderr.to_lowercase();
     let refused = !UNREACHABLE.iter().any(|words| said.contains(words));

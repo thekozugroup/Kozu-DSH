@@ -11,13 +11,14 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::delete::{self, Sweeper};
 use crate::git::Git;
 use crate::guard::Around;
 use crate::names::Own;
 use crate::project::{Ask, Options, check};
 use crate::report::Answer;
 use crate::scratch::{self, Gone, Scratch, Stray};
-use crate::{Failure, Result, delete, removal};
+use crate::{Failure, Result, removal};
 
 /// Nobody asks any more what became of a removal that is longer ago.
 const RECEIPTS: Duration = Duration::from_secs(30 * 86_400);
@@ -39,6 +40,7 @@ pub struct Core {
     looking: Turns,
     /// Two removals at once could get in each other's way.
     removing: Turns,
+    sweeper: Sweeper,
 }
 
 /// What a request about a project says.
@@ -55,6 +57,9 @@ struct About {
     dsh: Option<PathBuf>,
     /// Those of the last report, unless the servers should be asked in any case.
     answers: Option<Vec<Answer>>,
+    /// Servers that did not answer a moment ago, and are not asked again.
+    #[serde(default)]
+    quiet: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -148,28 +153,31 @@ impl Core {
             scratch: Scratch::at(scratch),
             looking: Turns::new(4),
             removing: Turns::new(1),
+            sweeper: Sweeper::start(),
         };
-        core.tidy();
+        // A large folder takes a while, and DSH waits for the first answer.
+        core.rest().into_iter().for_each(|path| core.sweeper.add(path));
         Ok(core)
     }
 
-    /// Delete what an earlier run could not finish.
-    fn tidy(&self) {
-        delete::finish(&self.aside());
-        self.scratch.finish();
-        for entry in fs::read_dir(self.workshop()).into_iter().flatten().flatten() {
-            // The number in the name is the program that made it.
-            let maker = entry.file_name().to_string_lossy().split('-').nth(1).and_then(|number| number.parse().ok());
-            if maker.is_some_and(scratch::ended) {
-                let _ = delete::delete(&entry.path());
-            }
-        }
-        for entry in fs::read_dir(self.work.join("receipts")).into_iter().flatten().flatten() {
+    /// Whether something is still being deleted that nobody waits for.
+    pub fn is_sweeping(&self) -> bool {
+        self.sweeper.is_busy()
+    }
+
+    /// What an earlier run could not finish, or is of no more use.
+    fn rest(&self) -> Vec<PathBuf> {
+        let in_folder = |folder: PathBuf| fs::read_dir(folder).into_iter().flatten().flatten();
+        let is_old = |entry: &fs::DirEntry| {
             let written = entry.metadata().and_then(|about| about.modified()).ok();
-            if written.and_then(|time| time.elapsed().ok()).is_some_and(|age| age > RECEIPTS) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
+            written.and_then(|time| time.elapsed().ok()).is_some_and(|age| age > RECEIPTS)
+        };
+        let servers = in_folder(self.workshop()).filter(delete::is_left);
+        let receipts = in_folder(self.work.join("receipts")).filter(is_old);
+        let mut rest: Vec<_> = servers.chain(receipts).map(|entry| entry.path()).collect();
+        rest.extend(delete::rest(&self.aside()));
+        rest.extend(self.scratch.rest());
+        rest
     }
 
     fn receipt(&self, name: &str) -> Result<PathBuf> {
@@ -214,11 +222,11 @@ impl Core {
                 let receipt = receipt.map(|name| self.receipt(&name)).transpose()?;
                 let _turn = self.removing.take();
                 about.with(&self.workshop(), |path, options| {
-                    let moved = |removed: &_| {
-                        // Without it, only the place in the Trash would be unknown after a crash.
-                        let _ = receipt.as_deref().map_or(Ok(()), |file| write(file, removed));
-                    };
-                    answer(removal::remove(self.git()?, path, &seen, options, &self.aside(), moved)?)
+                    let (removed, caches) = removal::remove(self.git()?, path, &seen, options, &self.aside())?;
+                    // Without it, only the place in the Trash would be unknown after a crash.
+                    let _ = receipt.map_or(Ok(()), |file| write(&file, &removed));
+                    caches.into_iter().for_each(|cache| self.sweeper.add(cache));
+                    answer(removed)
                 })
             }
             // What the answer to `remove` was. Nothing: it was not moved.
@@ -281,7 +289,7 @@ impl About {
         let own = Own::new(&self.own);
         let around = Around { dsh: self.dsh, projects: self.projects };
         let ask = self.answers.map_or(Ask::Always, Ask::Unless);
-        look(&self.path, &Options { own: &own, ask, around: &around, quick: false, workshop })
+        look(&self.path, &Options { own: &own, ask, quiet: &self.quiet, around: &around, quick: false, workshop })
     }
 }
 

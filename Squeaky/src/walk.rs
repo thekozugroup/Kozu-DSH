@@ -124,7 +124,7 @@ const HELPERS: usize = 6;
 /// How many loose files are named.
 const LOOSE: usize = 50;
 
-/// One walk at a time uses the disk best.
+/// One long walk at a time uses the disk best.
 static TURN: Mutex<()> = Mutex::new(());
 
 fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -144,7 +144,8 @@ pub fn glance(top: &Path, apart: &HashSet<Id>, until: Instant) -> std::io::Resul
 }
 
 fn search(top: &Path, apart: &HashSet<Id>, until: Instant, quick: bool) -> std::io::Result<Found> {
-    let _turn = hold(&TURN);
+    // Somebody waits for a quick one.
+    let _turn = (!quick).then(|| hold(&TURN));
     let disk = fs::symlink_metadata(top)?.dev();
     let walk = Walk {
         top,
@@ -496,6 +497,16 @@ mod tests {
 
     fn apart(top: &Path, name: &str) -> HashSet<Id> {
         HashSet::from([id(&fs::symlink_metadata(top.join(name)).unwrap())])
+    }
+
+    #[test]
+    fn a_glance_does_not_wait_for_a_long_look() {
+        let folder = tempfile::tempdir().unwrap();
+        let top = folder.path().to_owned();
+        let _turn = hold(&TURN);
+        let (done, end) = std::sync::mpsc::channel();
+        thread::spawn(move || done.send(glance(&top, &HashSet::new(), soon()).is_ok()));
+        assert!(end.recv_timeout(Duration::from_secs(20)).unwrap());
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::command::has_ended;
 use crate::delete::{self, take_away};
 use crate::walk::milliseconds;
 use crate::{Failure, Result, text, trash, walk};
@@ -115,11 +116,9 @@ impl Scratch {
         Ok(if found.files == 0 { Gone::default() } else { Gone { count: 1, bytes: found.bytes } })
     }
 
-    /// Delete what a stop interrupted.
-    pub fn finish(&self) {
-        if private(&self.base) {
-            delete::finish(&self.base);
-        }
+    /// What an earlier run could not delete to the end.
+    pub fn rest(&self) -> Vec<PathBuf> {
+        if private(&self.base) { delete::rest(&self.base) } else { Vec::new() }
     }
 
     fn folder(&self, name: &str) -> Result<PathBuf> {
@@ -182,7 +181,7 @@ pub fn leftovers(root: &Path, clear: bool) -> Gone {
         }
         let logs: Vec<_> = fs::read_dir(&path).into_iter().flatten().flatten().collect();
         let writers: Option<Vec<i32>> = logs.iter().map(|log| writer(log.file_name().to_str()?)).collect();
-        if logs.is_empty() || !writers.is_some_and(|writers| writers.into_iter().all(ended)) {
+        if logs.is_empty() || !writers.is_some_and(|writers| writers.into_iter().all(has_ended)) {
             continue;
         }
         let bytes: u64 = logs.iter().filter_map(|log| log.metadata().ok()).map(|about| walk::space(&about)).sum();
@@ -201,11 +200,6 @@ fn is_random(end: &str) -> bool {
 
 fn writer(log: &str) -> Option<i32> {
     log.strip_prefix("dsh-subprocess-")?.split_once('-')?.0.parse().ok()
-}
-
-pub fn ended(program: i32) -> bool {
-    let Some(program) = rustix::process::Pid::from_raw(program) else { return false };
-    rustix::process::test_kill_process(program) == Err(rustix::io::Errno::SRCH)
 }
 
 #[cfg(test)]

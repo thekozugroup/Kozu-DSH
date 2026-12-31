@@ -383,31 +383,25 @@ fn last(path: &str) -> &str {
 /// Whether a name fits a pattern, in which `*` stands for any characters and
 /// `?` for one.
 pub fn fits(pattern: &str, name: &str) -> bool {
-    let (pattern, name): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
-    let (mut at, mut of) = (0, 0);
+    let (mut wanted, mut rest) = (pattern.chars(), name.chars());
+    // Where to go on when the last star has to take one character more.
     let mut star = None;
-    while of < name.len() {
-        match pattern.get(at) {
+    loop {
+        let before = rest.clone();
+        let Some(here) = rest.next() else { return wanted.all(|more| more == '*') };
+        match wanted.next() {
             Some('*') => {
-                star = Some((at, of));
-                at += 1;
+                star = Some((wanted.clone(), before.clone()));
+                rest = before;
             }
-            Some(&wanted) if wanted == '?' || wanted == name[of] => {
-                at += 1;
-                of += 1;
+            Some(one) if one == '?' || one == here => {}
+            _ => {
+                let Some((after, taken)) = &mut star else { return false };
+                taken.next();
+                (wanted, rest) = (after.clone(), taken.clone());
             }
-            // Let the last star take one character more.
-            _ => match star {
-                Some((back, taken)) => {
-                    star = Some((back, taken + 1));
-                    at = back + 1;
-                    of = taken + 1;
-                }
-                None => return false,
-            },
         }
     }
-    pattern[at..].iter().all(|rest| *rest == '*')
 }
 
 #[cfg(test)]

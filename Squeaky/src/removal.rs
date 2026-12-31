@@ -20,7 +20,7 @@ pub struct Removed {
     pub trash: Option<String>,
     /// Tells it from another folder that has this name in the Trash later.
     pub inode: Option<String>,
-    /// What the disk got back at once, from caches.
+    /// What the disk gets back at once, from caches.
     pub freed: u64,
     /// What it gets back once the Trash is emptied.
     pub trashed: u64,
@@ -32,16 +32,15 @@ pub struct Removed {
 }
 
 /// Move a project to the Trash. `seen` stands for the list of files that the
-/// user agreed to lose, as [`Report::seen`] had it. `moved` is told as soon as it
-/// is in there, because deleting the caches takes longer.
+/// user agreed to lose, as [`Report::seen`] had it. Its caches are only out of
+/// the way then, and still have to be deleted: that can take much longer.
 pub fn remove(
     git: &Git,
     folder: &Path,
     seen: &str,
     options: &Options,
     aside: &Path,
-    moved: impl FnOnce(&Removed),
-) -> Result<Removed> {
+) -> Result<(Removed, Vec<PathBuf>)> {
     let allowed = || {
         guard::allow(folder, options.around)?;
         idle(folder)
@@ -49,7 +48,7 @@ pub fn remove(
     allowed()?;
     let report = check(git, folder, options)?;
     ready(&report, seen)?;
-    // Caches would only fill the Trash. They are deleted as soon as the rest is in there.
+    // Caches would only fill the Trash.
     let (mut caches, mut kept) = (Vec::new(), Vec::new());
     for cache in &report.caches {
         match put_aside(folder, cache, aside) {
@@ -76,10 +75,8 @@ pub fn remove(
     })?;
     let trash = place.map(|place| place.to_string_lossy().into_owned());
     let freed = caches.iter().map(|(_, bytes)| bytes).sum();
-    let mut removed = Removed { trash, inode, freed, trashed, kept, at: now(), report };
-    moved(&removed);
-    removed.freed = caches.iter().filter(|(cache, _)| cache.delete().is_ok()).map(|(_, bytes)| bytes).sum();
-    Ok(removed)
+    let removed = Removed { trash, inode, freed, trashed, kept, at: now(), report };
+    Ok((removed, caches.into_iter().map(|(cache, _)| cache.place()).collect()))
 }
 
 /// A folder keeps this number when it is moved. As text, because JavaScript

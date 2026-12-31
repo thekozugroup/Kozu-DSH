@@ -8,7 +8,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use common::{Lab, install, paths, write};
+use common::{Lab, install, paths, until, write};
 use serde_json::{Value, json};
 
 /// The project, looked at just before, as the page does it.
@@ -38,7 +38,7 @@ fn a_project_goes_to_the_trash_and_comes_back() {
         (&removed["report"]["server"]["project"], &removed["report"]["server"]["match"]),
         (&json!("alex/solar"), &json!("same"))
     );
-    assert_eq!(fs::read_dir(lab.root.join("work/gone")).unwrap().count(), 0);
+    until(|| fs::read_dir(lab.root.join("work/gone")).unwrap().count() == 0);
 
     let restore = |inode: &str| lab.call("restore", json!({ "from": trash, "to": project, "inode": inode }));
     assert_eq!(restore("1").unwrap_err()["code"], "missing", "another folder has its name in the Trash by now");

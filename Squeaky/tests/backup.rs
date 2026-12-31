@@ -118,6 +118,8 @@ fn a_change_with_the_old_date_is_noticed_whatever_the_project_says() {
     fs::write(&readme, "A novel..\n").unwrap();
     fs::File::options().write(true).open(&readme).unwrap().set_modified(before).unwrap();
     only_here(&lab.check(&project), &[("changed", 1)]);
+    // A glance only compares size and date. Else it would read all of a copied project each time.
+    backed_up(&lab.call("check", json!({ "path": project, "quick": true })).unwrap());
 }
 
 #[test]
@@ -130,6 +132,29 @@ fn changes_that_git_was_told_to_overlook_are_noticed() {
         write(&project, "README.md", "Changed\n");
         only_here(&lab.check(&project), &[("hidden", 1)]);
     }
+}
+
+#[test]
+fn many_files_that_git_overlooks_are_compared_at_once() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let names = ["a.txt", "b.txt", "c.txt", "\"quoted\".txt", "line\nbreak.txt"];
+    names.iter().for_each(|name| write(&project, name, name));
+    lab.commit(&project, "Files");
+    lab.git(&project, &["push", "--quiet"]);
+    lab.git(&project, &[&["update-index", "--assume-unchanged"], &names[..]].concat());
+    backed_up(&lab.check(&project));
+    for name in ["b.txt", "\"quoted\".txt", "line\nbreak.txt"] {
+        write(&project, name, "other");
+    }
+    let hidden = |report: &Value| report["reasons"][0]["names"].clone();
+    assert_eq!(hidden(&lab.check(&project)), json!(["b.txt", "\"quoted\".txt", "line\nbreak.txt"]));
+    // A folder cannot be compared, and then Git says nothing about the others either.
+    fs::remove_file(project.join("a.txt")).unwrap();
+    fs::create_dir(project.join("a.txt")).unwrap();
+    let mut changed: Vec<_> = hidden(&lab.check(&project)).as_array().unwrap().clone();
+    changed.sort_by_key(ToString::to_string);
+    assert_eq!(json!(changed), json!(["\"quoted\".txt", "a.txt", "b.txt", "line\nbreak.txt"]));
 }
 
 #[test]
@@ -464,6 +489,18 @@ fn a_server_that_did_not_answer_is_left_alone_until_something_changes() {
 }
 
 #[test]
+fn a_server_that_did_not_answer_is_not_asked_for_the_next_project() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    let asked = lab.log();
+    let look = |quiet: &str| lab.call("check", json!({ "path": project, "quiet": [quiet] })).unwrap();
+    let report = look("git.example");
+    unknown(&report, &["offline"]);
+    assert_eq!((lab.log(), &report["reasons"][0]["names"]), (asked, &json!(["git.example"])));
+    backed_up(&look("git.elsewhere"));
+}
+
+#[test]
 fn how_large_things_are_is_no_question_for_a_server() {
     let lab = Lab::new();
     let project = lab.project("solar");
@@ -531,6 +568,14 @@ fn a_folder_without_git_is_only_here() {
     let report = lab.check(&folder);
     assert_eq!((&report["state"], report["bytes"].as_u64().unwrap() > 50_000), (&json!("noGit"), true));
     assert_eq!(lab.check(&lab.home.join("dev/gone"))["state"], "missing");
+}
+
+#[test]
+fn a_home_folder_is_not_searched() {
+    let lab = Lab::new();
+    write(&lab.home, "novel.txt", "Once upon a time");
+    let report = lab.check(&lab.home);
+    assert_eq!((&report["state"], &report["stays"], &report["bytes"]), (&json!("noGit"), &json!("home"), &json!(0)));
 }
 
 #[test]

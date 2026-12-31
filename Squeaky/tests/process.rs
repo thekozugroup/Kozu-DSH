@@ -7,7 +7,7 @@ use std::fs;
 use std::process::Command;
 use std::time::Instant;
 
-use common::{Lab, install, write};
+use common::{Lab, install, until, write};
 use serde_json::{Value, json};
 
 #[test]
@@ -59,21 +59,51 @@ fn what_an_earlier_run_left_is_finished_at_the_start() {
     for name in [
         format!("work/gone/gone-{}-1-0/deep/file", ended.id()),
         format!("work/servers/server-{}-0/HEAD", ended.id()),
-        // Another DeepSeek Harness is at work with this one.
+        // Another DeepSeek Harness is at work with these.
+        format!("work/gone/gone-{}-1-0/file", std::process::id()),
         format!("work/servers/server-{}-0/HEAD", std::process::id()),
+        format!("tmp/squeaky-0a1b2c/gone-{}-1-0/file", ended.id()),
         "tmp/squeaky-0a1b2c/keep/file".into(),
     ] {
         write(&lab.root, &name, "x");
     }
-    let mut again = Command::new(env!("CARGO_BIN_EXE_dsh-squeaky"));
-    again
-        .env("SQUEAKY_WORK_DIR", lab.root.join("work"))
-        .env("SQUEAKY_SCRATCH_DIR", lab.root.join("tmp/squeaky-0a1b2c"))
-        .stdin(std::process::Stdio::null());
-    assert!(again.status().unwrap().success());
+    lab.crash();
+    lab.start_again();
     let count = |name: &str| fs::read_dir(lab.root.join(name)).unwrap().count();
-    assert_eq!((count("work/gone"), count("work/servers"), count("tmp/squeaky-0a1b2c")), (0, 1, 1));
+    until(|| (count("work/gone"), count("work/servers"), count("tmp/squeaky-0a1b2c")) == (1, 1, 1));
     assert!(lab.end());
+}
+
+#[test]
+fn nobody_waits_for_what_an_earlier_run_left() {
+    let mut lab = Lab::new();
+    lab.crash();
+    let left = lab.root.join("work/gone").join(format!("gone-{}-1-0", u32::MAX / 2));
+    for number in 0..10_000 {
+        write(&left, &format!("{}/{number}", number / 100), "");
+    }
+    lab.start_again();
+    lab.call("scratch.open", json!({ "names": ["0123456789ab"] })).unwrap();
+    assert!(left.exists());
+    until(|| !left.exists());
+}
+
+#[test]
+fn a_program_that_it_started_ends_with_it() {
+    let mut lab = Lab::new();
+    let project = lab.project("solar");
+    // A server that takes the connection and says nothing.
+    fs::write(lab.root.join("bin/ssh"), "#!/bin/sh\necho $$ > \"$SERVER/waiting\"\nexec sleep 300\n").unwrap();
+    lab.send("check", json!({ "path": project }));
+    let waiting = || fs::read_to_string(lab.server.join("waiting")).unwrap_or_default().trim().to_owned();
+    until(|| !waiting().is_empty());
+    let program = waiting();
+    assert!(lab.end());
+    // One that nobody has asked about yet is still listed, as `Z`.
+    until(|| {
+        let state = Command::new("ps").args(["-o", "stat=", "-p", &program]).output().unwrap().stdout;
+        matches!(state.first(), None | Some(b'Z'))
+    });
 }
 
 #[test]
@@ -90,11 +120,29 @@ fn a_removal_is_finished_when_the_input_ends() {
     for number in 0..500 {
         install(&solar, &format!("node_modules/x{number}"), 1);
     }
+    install(&wind, "node_modules/x", 1);
     let seen = lab.check(&wind)["seen"].clone();
     lab.send("clear", json!({ "path": solar }));
     lab.send("remove", json!({ "path": wind, "seen": seen, "projects": [solar, wind] }));
     assert!(lab.end());
     assert!(solar.exists() && !solar.join("node_modules").exists() && !wind.exists());
+    assert_eq!(fs::read_dir(lab.root.join("work/gone")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_project_goes_before_its_packages_are_deleted() {
+    let lab = Lab::new();
+    let project = lab.project("solar");
+    for number in 0..10_000 {
+        write(&project, &format!("node_modules/x{}/{number}.js", number / 100), "");
+    }
+    for number in 0..100 {
+        write(&project, &format!("node_modules/x{number}/package.json"), "{}");
+    }
+    lab.call("remove", json!({ "path": project, "seen": lab.check(&project)["seen"] })).unwrap();
+    let left = || fs::read_dir(lab.root.join("work/gone")).unwrap().count();
+    assert!(!project.exists() && left() == 1);
+    until(|| left() == 0);
 }
 
 #[test]
@@ -109,14 +157,12 @@ fn what_became_of_a_removal_is_known_after_a_crash() {
     assert_eq!(outcome(&lab, "../../home").unwrap_err()["code"], "invalid");
     lab.send("remove", json!({ "path": project, "seen": lab.check(&project)["seen"], "receipt": "0b5e-1" }));
     // While it still deletes packages.
-    while !lab.root.join("work/receipts/0b5e-1.json").exists() {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    until(|| lab.root.join("work/receipts/0b5e-1.json").exists());
     lab.crash();
     lab.start_again();
     let removed = outcome(&lab, "0b5e-1").unwrap();
     assert_eq!(removed["report"]["server"]["project"], "alex/solar");
-    assert_eq!(fs::read_dir(lab.root.join("work/gone")).unwrap().count(), 0);
+    until(|| fs::read_dir(lab.root.join("work/gone")).unwrap().count() == 0);
     lab.call("restore", json!({ "from": removed["trash"], "to": project, "inode": removed["inode"] })).unwrap();
     assert!(project.join("README.md").exists());
 }

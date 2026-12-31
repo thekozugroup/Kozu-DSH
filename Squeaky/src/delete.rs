@@ -6,12 +6,15 @@ use std::fs;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::thread;
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fchmod, fstat, openat, statat, unlinkat};
 use rustix::io::Errno;
 
-use crate::command::{Limit, run};
+use crate::command::{Limit, has_ended, run};
 
 /// Folders in folders beyond this are nobody's cache.
 const DEEPEST: usize = 200;
@@ -119,6 +122,44 @@ impl Aside {
     pub fn put_back(&self) -> io::Result<()> {
         fs::rename(&self.now, &self.from)
     }
+
+    /// Where it is now.
+    pub fn place(self) -> PathBuf {
+        self.now
+    }
+}
+
+/// Deletes what is out of the way, one folder after the other, while nobody
+/// waits for it. What it cannot finish is found at the next start.
+#[derive(Debug)]
+pub struct Sweeper {
+    queue: Sender<PathBuf>,
+    left: Arc<AtomicUsize>,
+}
+
+impl Sweeper {
+    pub fn start() -> Self {
+        let (queue, folders) = channel::<PathBuf>();
+        let left = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&left);
+        thread::spawn(move || {
+            for folder in folders {
+                let _ = unlocking(&folder, || delete(&folder));
+                count.fetch_sub(1, Ordering::SeqCst);
+            }
+        });
+        Self { queue, left }
+    }
+
+    pub fn add(&self, folder: PathBuf) {
+        self.left.fetch_add(1, Ordering::SeqCst);
+        // It listens for as long as this lives.
+        let _ = self.queue.send(folder);
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.left.load(Ordering::SeqCst) > 0
+    }
 }
 
 /// Delete a folder. If that does not work, what is left of it is in its place again.
@@ -149,13 +190,20 @@ fn unlocking(folder: &Path, act: impl Fn() -> io::Result<()>) -> io::Result<()> 
     }
 }
 
-/// Finish what was interrupted.
-pub fn finish(aside: &Path) {
-    for entry in fs::read_dir(aside).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(GONE) {
-            let _ = delete(&entry.path());
-        }
-    }
+/// What an earlier run put aside and could not delete to the end.
+pub fn rest(aside: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(aside).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(GONE) && is_left(entry))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Whether the program that made something for a moment has ended. The second
+/// part of the name is its number. This one has made nothing before it asks.
+pub fn is_left(entry: &fs::DirEntry) -> bool {
+    let maker = entry.file_name().to_string_lossy().split('-').nth(1).and_then(|number| number.parse().ok());
+    maker.is_some_and(|maker: i32| maker.unsigned_abs() == std::process::id() || has_ended(maker))
 }
 
 const GONE: &str = "gone-";
@@ -237,8 +285,14 @@ mod tests {
         assert!(!folder.exists() && fs::read_dir(&aside).unwrap().next().is_none());
         fs::create_dir_all(aside.join(unused_name()).join("rest")).unwrap();
         fs::create_dir_all(aside.join("else")).unwrap();
-        finish(&aside);
-        let left: Vec<_> = fs::read_dir(&aside).unwrap().map(|entry| entry.unwrap().file_name()).collect();
-        assert_eq!(left, ["else"]);
+        // Another one that runs is still at it.
+        let other = aside.join(format!("{GONE}1-0-0"));
+        fs::create_dir_all(&other).unwrap();
+        for path in rest(&aside) {
+            delete(&path).unwrap();
+        }
+        let mut left: Vec<_> = fs::read_dir(&aside).unwrap().map(|entry| entry.unwrap().path()).collect();
+        left.sort();
+        assert_eq!(left, [aside.join("else"), other]);
     }
 }

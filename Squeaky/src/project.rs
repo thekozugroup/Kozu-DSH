@@ -49,6 +49,8 @@ pub enum Ask {
 pub struct Options<'a> {
     pub own: &'a Own,
     pub ask: Ask,
+    /// Servers that did not answer a moment ago.
+    pub quiet: &'a [String],
     pub around: &'a Around,
     /// Leave out what tools make again, and with it nearly all of the time this takes.
     pub quick: bool,
@@ -244,6 +246,11 @@ impl Check<'_> {
     }
 
     fn without_git(&self, folder: &Path, report: &mut Report) {
+        // It can be a whole home folder, and will never go anyway.
+        if guard::stays(folder, self.options.around).is_some() {
+            report.state = State::NoGit;
+            return;
+        }
         match self.options.search(folder, &HashSet::new()) {
             Ok(found) => {
                 // What the system leaves in a folder does not count.
@@ -322,6 +329,10 @@ impl Check<'_> {
     }
 
     fn files(&self, place: &Place, report: &mut Report) -> Result<Files> {
+        // Without this, Git reads every file of a copied project each time, because it cannot
+        // write down that it did. Nothing is ever removed after a quick look alone.
+        let compare: &[&str] =
+            if self.options.quick { &["-c", "core.checkStat=minimal", "-c", "core.trustctime=false"] } else { &[] };
         // Each of these overrides a setting with which a project can hide something.
         let question = [
             "status",
@@ -335,7 +346,7 @@ impl Check<'_> {
             "--ignore-submodules=dirty",
             "--no-renames",
         ];
-        let output = self.git.ask(&place.spot, question, THOROUGH)?;
+        let output = self.git.ask(&place.spot, compare.iter().chain(&question), THOROUGH)?;
         report.doubt(&output);
         let mut files = Files::default();
         for record in records(&output) {
@@ -527,7 +538,7 @@ impl Check<'_> {
     fn hidden(&self, place: &Place, report: &mut Report) -> Result<()> {
         let output = place.ask(self.git, ["ls-files", "-v", "-s", "-z"])?;
         report.doubt(&output);
-        let (mut changed, mut loose) = (Vec::new(), Vec::new());
+        let (mut changed, mut loose, mut unwatched) = (Vec::new(), Vec::new(), Vec::new());
         for record in records(&output) {
             let Some((about, path)) = record.split_once('\t') else { continue };
             let mut about = about.split(' ');
@@ -544,16 +555,18 @@ impl Check<'_> {
             if names::exposed(path) {
                 report.exposed.push(path.to_owned());
             }
-            let unwatched = mark.starts_with(|mark: char| mark == 'S' || mark.is_ascii_lowercase());
-            if !unwatched || fs::symlink_metadata(place.top.join(path)).is_err() {
+            let watched = !mark.starts_with(|mark: char| mark == 'S' || mark.is_ascii_lowercase());
+            if watched || fs::symlink_metadata(place.top.join(path)).is_err() {
                 continue;
             }
             // The link itself is the content of a link, and `hash-object` would follow it.
-            let now = if mode == "120000" { None } else { Some(place.ask(self.git, ["hash-object", "--", path])?) };
-            if now.is_none_or(|now| !now.success() || now.text() != id) {
+            if mode == "120000" {
                 changed.push(path.to_owned());
+            } else {
+                unwatched.push((path.to_owned(), id.to_owned()));
             }
         }
+        changed.extend(self.differing(place, unwatched)?);
         report.exposed.truncate(EXAMPLES);
         if !changed.is_empty() {
             report.add(Kind::Hidden, changed.len() as u64, changed, None);
@@ -562,6 +575,34 @@ impl Check<'_> {
             report.add(Kind::Loose, loose.len() as u64, loose, None);
         }
         Ok(())
+    }
+
+    /// Which of these files have another content than the one with this number in Git.
+    fn differing(&self, place: &Place, files: Vec<(String, String)>) -> Result<Vec<String>> {
+        // Git takes a line that begins like this for something else.
+        let odd = |(path, _): &(String, String)| path.starts_with('"') || path.contains('\n');
+        let (mut alone, together): (Vec<_>, Vec<_>) = files.into_iter().partition(odd);
+        let mut differing = Vec::new();
+        if !together.is_empty() {
+            let list = together.iter().map(|(path, _)| format!("{path}\n")).collect::<String>().into_bytes();
+            let output = self.git.ask_about(&place.spot, ["hash-object", "--stdin-paths"], Some(list), THOROUGH)?;
+            let text = output.text();
+            let now: Vec<_> = text.lines().collect();
+            if output.success() && now.len() == together.len() {
+                let pairs = together.into_iter().zip(now);
+                differing.extend(pairs.filter(|((_, id), now)| id != now).map(|((path, _), _)| path));
+            } else {
+                // It stops at the first one that it cannot read.
+                alone.extend(together);
+            }
+        }
+        for (path, id) in alone {
+            let now = place.ask(self.git, ["hash-object", "--", &path])?;
+            if !now.success() || now.text() != id {
+                differing.push(path);
+            }
+        }
+        Ok(differing)
     }
 
     /// Compare what is here with what the servers have.
@@ -652,7 +693,7 @@ impl Check<'_> {
         answer.at = Some(now());
         let (settings, ssh) = (place.settings.of_user(), place.settings.ssh());
         let store = Store::new(self.git, &place.history, settings, ssh, self.options.workshop)?;
-        let answers = store.ask_servers(remotes)?;
+        let answers = store.ask_servers(remotes, self.options.quiet)?;
         let compared = store.compare(tips, &answers, remotes)?;
         if let (Some(there), Some((remote, _))) = (&mut answer.server, ours) {
             if let Some(given) = answers.given.iter().find(|given| given.remote == *remote) {
