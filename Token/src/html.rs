@@ -32,7 +32,8 @@ const ATTRIBUTES: [&str; 17] = [
 
 /// Only where there is no room for the whole page, as its markup may be the point.
 pub fn shorten(page: &mut Page) {
-    let (source, limited) = (page.source, page.room.is_limited());
+    // Of a page from the project's own server, the elements are what matters.
+    let (source, limited) = (page.source, page.room.is_limited() && !page.local);
     page.each(|lines| {
         let start = lines[0].text.trim_start().get(..14).unwrap_or(lines[0].text).to_ascii_lowercase();
         if !limited || !(start.starts_with("<!doctype html") || start.starts_with("<html")) {

@@ -19,6 +19,7 @@ pub mod messages;
 pub mod noise;
 pub mod page;
 pub mod paths;
+pub mod prefix;
 pub mod search;
 pub mod table;
 pub mod tokens;
@@ -44,16 +45,17 @@ const MOST: usize = 12_000;
 /// What leaving something out has to save. Naming it and the place of the
 /// complete output costs about a third of this.
 const WORTH: usize = 200;
-/// As much more than the budget may stay. Whoever misses something has to ask
-/// again, and that costs more than a small cut saves.
-const OVER: usize = 1500;
+/// So many times the budget may stay as it is. Whoever misses something has to
+/// ask again, and that costs more than a small cut saves.
+const ENOUGH: usize = 2;
 /// What a cut has to save that may take what was asked for.
 const CUT: usize = 1000;
 
 /// A shorter spelling of what a command printed, or `None` where there is
-/// none. What the passes know costs at most about `budget` tokens in it. Text
-/// they do not know is only cut where it is longer than anyone would read.
-/// Without a budget nothing at all is left out.
+/// none. An output that costs more than twice the budget is cut down to about
+/// the budget, as far as the passes know its form. Text they do not know is
+/// only cut where it is longer than anyone would read. Without a budget
+/// nothing at all is left out.
 pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Short> {
     let source = command::source(command);
     if source == Source::All {
@@ -62,20 +64,27 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
     let before = tokens::count(output);
     let plain = clean::clean(output);
     let ordered = [" -t", "sort", "%T"].iter().any(|word| command.contains(word)) || command.is_empty();
-    let spell = |room: Room, complete: bool| {
+    let local = command::is_local(command);
+    let spell = |room: Room, trouble: Room, complete: bool| {
         let mut page = Page::new(&plain, room);
-        (page.ordered, page.complete) = (ordered, complete);
-        run(&mut page, source);
+        (page.trouble, page.ordered, page.complete, page.local) = (trouble, ordered, complete, local);
+        run(&mut page, source, command);
         page
     };
-    let mut page = spell(Room::ALL, budget.is_none());
+    let mut page = spell(Room::ALL, Room::ALL, budget.is_none());
     if let Some(budget) = budget {
         let cost = tokens::count(&page.text());
-        if cost > budget + OVER {
-            let known = cost - spell(Room::new(budget, cost), false).open().min(cost);
-            let room = Room::new(budget, known);
-            let cut = spell(room, false);
-            if room.is_limited() && tokens::count(&cut.text()) + CUT < cost {
+        // Whoever asks for the last eighty lines has already chosen.
+        if cost > budget * ENOUGH && !command::is_measured(command) {
+            let all = Room::new(budget, cost);
+            let probe = spell(all, all, false);
+            let known = cost.saturating_sub(probe.open());
+            let wrong = probe.wrong.min(known);
+            // What went wrong gets its room first.
+            let first = wrong.min((budget * 3 / 5).max(budget.saturating_sub(known - wrong)));
+            // Reports are measured before lines that repeat are taken out.
+            let cut = spell(Room::new(budget - first, known - wrong), Room::new(first, probe.wrong), false);
+            if tokens::count(&cut.text()) + CUT < cost {
                 page = cut;
             }
         }
@@ -87,7 +96,7 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
     }
     let mut text = noise::shorten_rulers(&page.text());
     if !page.left_out.is_empty() && tokens::count(&text) + WORTH > before {
-        page = spell(Room::ALL, true);
+        page = spell(Room::ALL, Room::ALL, true);
         text = noise::shorten_rulers(&page.text());
     }
     let after = tokens::count(&text);
@@ -96,9 +105,12 @@ pub fn shorten(output: &str, command: &str, budget: Option<usize>) -> Option<Sho
 
 /// What a program announces in the first line of a block comes first, what is
 /// only a likeness between lines comes last.
-fn run(page: &mut Page, source: Source) {
+fn run(page: &mut Page, source: Source, command: &str) {
+    prefix::name_once(page);
     if source == Source::None {
-        json::shorten(page);
+        if !command::names_json(command) {
+            json::shorten(page);
+        }
         html::shorten(page);
     }
     diff::shorten(page);
@@ -106,6 +118,7 @@ fn run(page: &mut Page, source: Source) {
     failures::shorten(page);
     failures::gather_summary(page);
     messages::gather(page);
+    messages::gather_by_text(page);
     noise::count_steps(page);
     // The rest could be the text of a file.
     if source != Source::None {

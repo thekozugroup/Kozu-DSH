@@ -175,7 +175,7 @@ mod tests {
         text.push("done".to_owned());
         assert_eq!(
             try_pass(&text.join("\n"), Room::ALL, shorten).0,
-            "[13 rows; columns NAME; unless a row says otherwise: READY=1/1, STATUS=Running, RESTARTS=0, AGE=3d]\nweb-1 AGE=9d\nweb-2 AGE=12d\napi-1 READY=0/1 STATUS=CrashLoopBackOff RESTARTS=37 (2m ago)\napi-2\napi-3\napi-4\napi-5\napi-6\napi-7\napi-8\napi-9\napi-10\napi-11\ndone"
+            "[13 rows; columns NAME; unless a row says otherwise: READY=1/1, STATUS=Running, RESTARTS=0, AGE=3d]\nweb-1 AGE=9d\nweb-2 AGE=12d\napi-1 READY=0/1 STATUS=CrashLoopBackOff RESTARTS=\"37 (2m ago)\"\napi-2\napi-3\napi-4\napi-5\napi-6\napi-7\napi-8\napi-9\napi-10\napi-11\ndone"
         );
     }
 

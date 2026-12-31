@@ -2,10 +2,11 @@
 //! the lines between them that stand out.
 
 use crate::log::is_telling;
+use crate::noise::is_prose;
 use crate::page::{Page, Spelling, Step, clip_middle, not_shown};
 use crate::tokens;
 
-/// Characters of a line.
+/// Characters of a line of code or data.
 const LENGTH: usize = 400;
 
 /// Leaves about so many tokens of the lines that no pass has taken.
@@ -30,7 +31,7 @@ pub fn shorten(page: &mut Page, room: usize) {
             let from_end = index.min(count - 1 - index);
             let rank = if from_end < 40 {
                 0
-            } else if is_telling(line.text) {
+            } else if is_telling(line.text) || is_heading(line.text) {
                 1
             } else {
                 2
@@ -44,6 +45,7 @@ pub fn shorten(page: &mut Page, room: usize) {
     let mut costs = std::collections::HashMap::new();
     // Few lines may be longer. A token of text has a little more than three letters.
     let length = LENGTH.max(room * 3 / count);
+    let clip_middle = |text: &str, length: usize| if is_prose(text) { text.to_owned() } else { clip_middle(text, length) };
     page.each(|lines| {
         costs.extend(lines.iter().map(|line| (line.number, tokens::count(&clip_middle(line.text, length)) + 1)));
         Step::Skip(lines.len())
@@ -79,6 +81,11 @@ pub fn shorten(page: &mut Page, room: usize) {
     });
 }
 
+/// Whether a line is the title of a section: `## Setup`.
+fn is_heading(line: &str) -> bool {
+    line.starts_with('#') && line.trim_start_matches('#').starts_with(' ') && line.len() < 200
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,7 +94,11 @@ mod tests {
     #[test]
     fn shows_the_ends_and_what_stands_out() {
         let text: Vec<String> = (1..=5000)
-            .map(|n| if n == 2500 { "fatal: the disk is full".to_owned() } else { format!("{n} lines of prose that nobody has asked for") })
+            .map(|n| match n {
+                2500 => "fatal: the disk is full".to_owned(),
+                3000 => "## The next section".to_owned(),
+                _ => format!("{n} lines of prose that nobody has asked for"),
+            })
             .collect();
         let text = text.join("\n");
         let mut page = Page::new(&text, Room::ALL);
@@ -95,7 +106,7 @@ mod tests {
         let out = page.text();
         assert!(tokens::count(&out) < 4300, "{}", tokens::count(&out));
         assert!(out.starts_with("1 lines of prose") && out.ends_with("5000 lines of prose that nobody has asked for"), "{out}");
-        assert!(out.contains("-2499 not shown]\nfatal: the disk is full\n[lines 2501-"), "{out}");
+        assert!(out.contains("-2499 not shown]\nfatal: the disk is full\n[lines 2501-2999 not shown]\n## The next section\n[lines 3001-"), "{out}");
         assert_eq!(page.left_out, ["the lines that a note in brackets names"]);
     }
 }

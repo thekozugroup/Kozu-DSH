@@ -3,27 +3,32 @@
 
 use std::collections::HashMap;
 
-use crate::page::{Line, Page, Spelling, Step, clip, counted};
+use crate::noise::is_prose;
+use crate::page::{Line, Page, Room, Spelling, Step, clip, counted};
 use crate::paths;
+use crate::tokens;
 
 const MIN: usize = 5;
 /// Characters of a line where not all are shown.
-const LENGTH: usize = 200;
+const LENGTH: usize = 240;
+/// The most that a short spelling costs, whatever room there is for a long one.
+const MOST: usize = 12_000;
 
 /// One line of a result, without the name of its file.
-struct Match<'a> {
-    file: &'a str,
+pub struct Match<'a> {
+    pub file: &'a str,
     /// The number of the line, with its column if there is one.
-    place: &'a str,
+    pub place: &'a str,
     /// `:` before a match, `-` before a line around it, a space before more
     /// about the message above.
-    sign: char,
-    text: &'a str,
+    pub sign: char,
+    pub text: &'a str,
 }
 
 pub fn group(page: &mut Page) {
     let room = page.room;
-    page.each(|lines| {
+    // In a report, a file and a line are where a call comes from.
+    page.cut(|lines| {
         let Some(first) = lines.iter().take(4).find_map(|line| parse(line.text)) else {
             return Step::Skip(1);
         };
@@ -33,8 +38,15 @@ pub fn group(page: &mut Page) {
         if real < MIN {
             return Step::Skip(count);
         }
-        Step::Spell(count, room.fit(whole(&matches), |items| short(&matches, items)))
+        Step::Spell(count, spell(&matches, room))
     });
+}
+
+fn spell(matches: &[Option<Match>], room: Room) -> Spelling {
+    let whole = whole(matches);
+    let cost = tokens::count(&whole.text);
+    let limit = room.of(cost);
+    if cost <= limit { whole } else { short(matches, limit.min(MOST)) }
 }
 
 /// The result of DSH's own `grep`: each file, and `Line 12: text` for each match.
@@ -63,14 +75,14 @@ pub fn renumber(page: &mut Page) {
         if matches.is_empty() {
             return Step::Skip(1);
         }
-        let mut spelling = room.fit(whole(&matches), |items| short(&matches, items));
+        let mut spelling = spell(&matches, room);
         spelling.text = format!("{}\n{}", lines[0].text, spelling.text);
         Step::Spell(at, spelling)
     });
 }
 
 /// `src/a.ts:12:text`, `src/a.ts:12:5: text` or `src/a.ts(12,5): text`.
-fn parse(line: &str) -> Option<Match<'_>> {
+pub fn parse(line: &str) -> Option<Match<'_>> {
     let end = line.find([':', '(']).filter(|end| *end > 0)?;
     let file = &line[..end];
     // `10.0.0.1:443` is no file.
@@ -96,7 +108,7 @@ fn parse(line: &str) -> Option<Match<'_>> {
 
 /// The lines of one search from the first on. `None` stands for `--`, which
 /// parts the matches of a search that shows the lines around them.
-fn read<'a>(lines: &[Line<'a>], first: &'a str) -> Vec<Option<Match<'a>>> {
+pub fn read<'a>(lines: &[Line<'a>], first: &'a str) -> Vec<Option<Match<'a>>> {
     let around = |line: &'a str, file: &'a str| {
         let rest = line.strip_prefix(file)?.strip_prefix('-')?;
         let length = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -130,12 +142,9 @@ fn read<'a>(lines: &[Line<'a>], first: &'a str) -> Vec<Option<Match<'a>>> {
     matches
 }
 
-fn whole(matches: &[Option<Match>]) -> Spelling {
-    let root = paths::common(matches.iter().flatten().map(|found| found.file));
+/// Every line, below the name of its file.
+pub fn whole(matches: &[Option<Match>]) -> Spelling {
     let mut out = Vec::new();
-    if !root.is_empty() {
-        out.push(format!("[files in {root}]"));
-    }
     let mut file = "";
     for found in matches {
         match found {
@@ -147,7 +156,7 @@ fn whole(matches: &[Option<Match>]) -> Spelling {
                         out.pop();
                     }
                     file = own;
-                    out.push(own[root.len()..].to_owned());
+                    out.push((*own).to_owned());
                 }
                 out.push(if *sign == ' ' { (*text).to_owned() } else { format!("{place}{sign}{text}") });
             }
@@ -156,11 +165,11 @@ fn whole(matches: &[Option<Match>]) -> Spelling {
     Spelling::whole(&out)
 }
 
-/// Up to so many matching lines. The others are named by file and line, and
-/// where that is too much as well, counted by folder.
-fn short(matches: &[Option<Match>], items: usize) -> Spelling {
+/// The matching lines within so many tokens. First every file is named with
+/// its lines, then as many lines as possible are shown: some of every file, and
+/// those that define something before those that use it.
+fn short(matches: &[Option<Match>], limit: usize) -> Spelling {
     let found: Vec<&Match> = matches.iter().flatten().filter(|found| found.sign == ':').collect();
-    let root = paths::common(found.iter().map(|found| found.file));
     let mut places: HashMap<&str, usize> = HashMap::new();
     let mut files: Vec<(&str, Vec<&Match>)> = Vec::new();
     for one in &found {
@@ -170,36 +179,53 @@ fn short(matches: &[Option<Match>], items: usize) -> Spelling {
         }
         files[index].1.push(one);
     }
-    let place = if root.is_empty() { String::new() } else { format!(" in {root}") };
-    let mut out = vec![format!("[{} in {}{place}]", counted(found.len(), "line"), counted(files.len(), "file"))];
-    let each = (items / files.len()).max(3);
-    let (mut shown, mut named) = (0, 0);
-    let mut others: Vec<(&str, usize)> = Vec::new();
-    for (file, own) in &files {
-        let file = &file[root.len()..];
-        // A single line left out would cost as much as it spares.
-        let texts = if own.len() <= each + 1 { own.len() } else { each }.min(items - shown.min(items));
-        if texts > 0 {
-            shown += texts;
-            out.push(file.to_owned());
-            out.extend(telling(own, texts).iter().map(|one| format!("{}:{}", one.place, clip(one.text, LENGTH))));
-            if own.len() > texts {
-                out.push(format!("[{} lines here: {}]", own.len(), numbers(own)));
-            }
-        } else if named < items * 2 {
-            named += own.len();
-            out.push(format!("{file}: {}", numbers(own)));
-        } else {
-            others.push((paths::split(file).0, own.len()));
+    let names: Vec<usize> = files.iter().map(|(file, own)| tokens::count(file) + 2 + own.len()).collect();
+    // Where not even the names fit, the last files are counted by folder.
+    let all: usize = names.iter().sum();
+    let most = if all <= limit * 4 / 5 { all } else { limit * 3 / 5 };
+    let mut cost = 0;
+    let named = names.iter().take_while(|name| (cost + *name <= most).then(|| cost += *name).is_some()).count();
+    // Of each file its best line, then the next one of each.
+    let mut order: Vec<(usize, usize, usize)> = Vec::new();
+    for (file, (_, own)) in files.iter().enumerate().take(named) {
+        let mut ranked: Vec<usize> = (0..own.len()).collect();
+        ranked.sort_by_key(|index| !defines(own[*index].text));
+        order.extend(ranked.iter().enumerate().map(|(rank, index)| (rank / 2, file, *index)));
+    }
+    order.sort_unstable();
+    let clip = |text: &str| if is_prose(text) { clip(text, LENGTH * 3) } else { clip(text, LENGTH) };
+    let mut shown: Vec<Vec<usize>> = vec![Vec::new(); named];
+    let mut texts = 0;
+    for (_, file, index) in order {
+        let more = tokens::count(&clip(files[file].1[index].text)) + 2;
+        if cost + more <= limit.saturating_sub(24) {
+            cost += more;
+            texts += 1;
+            shown[file].push(index);
+        }
+    }
+    let mut out = vec![format!("[{} in {}]", counted(found.len(), "matching line"), counted(files.len(), "file"))];
+    for ((file, own), shown) in files.iter().zip(&mut shown) {
+        shown.sort_unstable();
+        let rest: Vec<&str> = own.iter().enumerate().filter(|(index, _)| !shown.contains(index)).map(|(_, found)| line_of(found)).collect();
+        if shown.is_empty() {
+            out.push(format!("{file} {} {}", if rest.len() == 1 { "line" } else { "lines" }, rest.join(" ")));
+            continue;
+        }
+        out.push((*file).to_owned());
+        out.extend(shown.iter().map(|index| format!("{}:{}", own[*index].place, clip(own[*index].text))));
+        if !rest.is_empty() {
+            out.push(format!("[and {} {}]", if rest.len() == 1 { "line" } else { "lines" }, rest.join(" ")));
         }
     }
     let mut spelling = Spelling::default();
-    if shown < found.len() {
-        spelling.leave_out(format!("the text of {} of {} matching lines", found.len() - shown, found.len()));
+    if texts < found.len() {
+        spelling.leave_out(format!("the text of {} of {} matching lines", found.len() - texts, found.len()));
     }
-    if !others.is_empty() {
-        out.push("[further matching lines by folder:]".to_owned());
-        let gathered = paths::gather(&others, items.min(60));
+    if named < files.len() {
+        out.push(format!("[matching lines in {} by folder:]", counted(files.len() - named, "more file")));
+        let others: Vec<(&str, usize)> = files[named..].iter().map(|(file, own)| (paths::split(file).0, own.len())).collect();
+        let gathered = paths::gather(&others, (limit / 80).clamp(8, 60));
         out.extend(
             gathered.iter().map(|(folder, lines, files)| format!("{}: {lines} in {}", if folder.is_empty() { "./" } else { folder }, counted(*files, "file"))),
         );
@@ -208,25 +234,16 @@ fn short(matches: &[Option<Match>], items: usize) -> Spelling {
     spelling
 }
 
-/// Lines that define something say more than lines that use it.
-fn telling<'a, 'b>(own: &'b [&'a Match<'a>], count: usize) -> Vec<&'b &'a Match<'a>> {
-    let defines = |found: &&&Match| {
-        found.text.split_whitespace().take(4).any(|word| {
-            matches!(
-                word,
-                "function" | "class" | "interface" | "type" | "def" | "fn" | "func" | "struct" | "enum" | "trait" | "impl" | "protocol" | "extension"
-            )
-        })
-    };
-    let mut picked: Vec<_> = own.iter().filter(defines).take(count).collect();
-    let rest = count - picked.len();
-    picked.extend(own.iter().filter(|found| !defines(found)).take(rest));
-    picked.sort_by_key(|found| found.place.split([':', ',']).next().and_then(|line| line.parse::<usize>().ok()));
-    picked
+/// Whether a line defines something. That says more than one that uses it.
+fn defines(text: &str) -> bool {
+    text.split_whitespace().take(4).any(|word| {
+        matches!(word, "function" | "class" | "interface" | "type" | "def" | "fn" | "func" | "struct" | "enum" | "trait" | "impl" | "protocol" | "extension")
+    })
 }
 
-fn numbers(own: &[&Match]) -> String {
-    own.iter().map(|found| found.place.split([':', ',']).next().unwrap_or(found.place)).collect::<Vec<_>>().join(" ")
+/// The number of a line without its column.
+fn line_of<'a>(found: &Match<'a>) -> &'a str {
+    found.place.split([':', ',']).next().unwrap_or(found.place)
 }
 
 #[cfg(test)]
@@ -283,12 +300,18 @@ mod tests {
     #[test]
     fn lines_without_room_are_named_or_counted() {
         let text: Vec<String> = (0..300).map(|n| format!("packages/part{}/src/file.ts:{}:const value{n} = use(value)", n / 10, n % 10 + 1)).collect();
-        let (short, left_out) = try_pass(&text.join("\n"), Room::new(1000, 4000), group);
-        assert!(short.starts_with("[300 lines in 30 files]\npackages/part0/src/file.ts\n1:const value0"), "{short}");
-        assert!(short.contains("\n[10 lines here: 1 2 3 4 5 6 7 8 9 10]\n"), "{short}");
-        assert!(short.contains("\npackages/part6/src/file.ts: 1 2 3 4 5 6 7 8 9 10\n"), "{short}");
-        assert!(short.contains("\n[further matching lines by folder:]\npackages/part10/: 10 in 1 file\n"), "{short}");
-        assert!(short.contains("\n(other folders): "), "{short}");
-        assert_eq!(left_out, ["the text of 282 of 300 matching lines"]);
+        // Every file is named before any gets more than its first lines.
+        let (short, left_out) = try_pass(&text.join("\n"), Room::new(1600, 4000), group);
+        assert!(short.starts_with("[300 matching lines in 30 files]\npackages/part0/src/file.ts\n1:const value0 = use(value)\n2:const value1"), "{short}");
+        assert!((0..30).all(|part| short.contains(&format!("\npackages/part{part}/src/file.ts"))), "{short}");
+        assert!(short.contains("\n[and lines 3 4 5 6 7 8 9 10]\n"), "{short}");
+        assert!(left_out[0].starts_with("the text of ") && left_out[0].ends_with(" of 300 matching lines"), "{left_out:?}");
+        let (short, _) = try_pass(&text.join("\n"), Room::new(300, 4000), group);
+        assert!(short.contains("\n[matching lines in ") && short.contains(" more files by folder:]\npackages/part"), "{short}");
+        // What defines something comes first.
+        let text: Vec<String> =
+            (1..=60).map(|n| format!("src/a.ts:{n}:{} total(order.items, {n})", if n == 50 { "export function" } else { "  return" })).collect();
+        let (short, _) = try_pass(&text.join("\n"), Room::new(300, 1200), group);
+        assert!(short.contains("\n50:export function total(order.items, 50)\n[and lines "), "{short}");
     }
 }

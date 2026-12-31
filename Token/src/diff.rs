@@ -1,7 +1,7 @@
 //! Diffs: every changed line stays. The four lines that name a file become
-//! one, and files that a tool wrote are only counted.
+//! one, and lock files are only counted.
 
-use crate::page::{Line, Page, Spelling, Step, counted};
+use crate::page::{self, Line, Page, Spelling, Step, counted};
 use crate::paths;
 
 /// Changed lines of a lock file that are still shown.
@@ -19,13 +19,13 @@ struct File<'a> {
 }
 
 pub fn shorten(page: &mut Page) {
-    let room = page.room;
+    let (room, complete) = (page.room, page.complete);
     page.each(|lines| {
         if !starts(lines) {
             return Step::Skip(1);
         }
         let (files, count) = read(lines);
-        Step::Spell(count, room.fit(whole(&files), |items| short(&files, items)))
+        Step::Spell(count, room.fit(whole(&files, complete), |items| short(&files, items)))
     });
 }
 
@@ -62,8 +62,10 @@ fn read<'a>(lines: &[Line<'a>]) -> (Vec<File<'a>>, usize) {
                 file.about.push("new".to_owned());
             } else if text.starts_with("deleted file mode") {
                 file.about.push("deleted".to_owned());
-            } else if let Some(name) = text.strip_prefix("rename from ").or_else(|| text.strip_prefix("copy from ")) {
-                file.about.push(format!("was {name}"));
+            } else if let Some(name) = text.strip_prefix("rename from ") {
+                file.about.push(format!("renamed from {name}"));
+            } else if let Some(name) = text.strip_prefix("copy from ") {
+                file.about.push(format!("copied from {name}"));
             } else if text.starts_with("old mode") || text.starts_with("new mode") || text.starts_with("Binary files") || text == "GIT binary patch" {
                 file.about.push(text.split(" files ").next().unwrap_or(text).to_owned());
             } else if !["index ", "rename to ", "copy to ", "similarity index ", "dissimilarity index "].iter().any(|start| text.starts_with(start)) {
@@ -130,7 +132,13 @@ fn is_written(name: &str) -> bool {
     matches!(name, "package-lock.json" | "npm-shrinkwrap.json" | "go.sum" | "bun.lock" | "Package.resolved" | "flake.lock")
         || name.ends_with(".lock")
         || name.ends_with("-lock.yaml")
-        || [".min.js", ".min.css", ".map", ".snap", ".svg"].iter().any(|end| name.ends_with(end))
+        || [".min.js", ".min.css", ".map"].iter().any(|end| name.ends_with(end))
+}
+
+/// Whether other files say more where there is no room for all: a picture, and
+/// what a test found before.
+fn is_result(name: &str) -> bool {
+    [".snap", ".svg", ".ambr", ".golden"].iter().any(|end| name.ends_with(end)) || name.contains("__snapshots__/")
 }
 
 impl File<'_> {
@@ -149,24 +157,42 @@ impl File<'_> {
     fn is_written(&self) -> bool {
         is_written(&self.name) && self.added + self.removed > WRITTEN
     }
-}
 
-fn whole(files: &[File]) -> Spelling {
-    let mut out = Vec::new();
-    let mut written = false;
-    for file in files {
-        if file.is_written() {
-            written = true;
-            out.push(format!("{}: {} of the full output; written by a tool", file.head(), file.sum()));
+    /// Whether the lines read the same before and after. The signs that end a
+    /// line are gone from the output, so this is all that is left of them.
+    fn is_same(&self) -> bool {
+        let side = |sign: char| self.lines.iter().filter_map(move |line| line.text.strip_prefix(sign));
+        self.added > 2 && self.added == self.removed && side('-').eq(side('+'))
+    }
+
+    /// Why the changes are not worth showing.
+    fn why(&self) -> &'static str {
+        if self.is_written() {
+            "; written by a tool"
+        } else if self.is_same() {
+            "; only the line ends changed"
         } else {
-            out.push(file.head());
-            out.extend(file.lines.iter().map(|line| line.text.to_owned()));
+            ""
         }
     }
-    let mut spelling = Spelling::whole(&out);
-    if written {
-        spelling.leave_out("changes to files that a tool wrote");
+}
+
+/// All changes. Only where something may be left out, those that say nothing
+/// are counted.
+fn whole(files: &[File], complete: bool) -> Spelling {
+    let mut out = Vec::new();
+    let mut spelling = Spelling::default();
+    for file in files {
+        let why = if complete { "" } else { file.why() };
+        if why.is_empty() {
+            out.push(file.head());
+            out.extend(file.lines.iter().map(|line| line.text.to_owned()));
+        } else {
+            out.push(format!("{}: {} of the full output{why}", file.head(), file.sum()));
+            spelling.leave_out(if file.is_written() { "changes to files that a tool wrote" } else { "lines of which only the end changed" });
+        }
     }
+    spelling.text = out.join("\n");
     spelling
 }
 
@@ -175,17 +201,26 @@ fn short(files: &[File], items: usize) -> Spelling {
     let (added, removed) = files.iter().fold((0, 0), |sum, file| (sum.0 + file.added, sum.1 + file.removed));
     let mut out = vec![format!("[{} changed, +{added} -{removed}]", counted(files.len(), "file"))];
     let mut spelling = Spelling::default();
-    let open = files.iter().filter(|file| !file.is_written() && !file.lines.is_empty()).count();
-    // A few lines of every file say more than all lines of the first. With
-    // many files it is the other way around.
-    let each = if open * EACH <= items { items / open.max(1) } else { (items / 3).max(EACH) };
+    let sizes: Vec<usize> = files.iter().map(|file| if file.why().is_empty() { near(&file.lines).len() } else { 0 }).collect();
+    // Small changes are shown complete, and the large ones share what is left.
+    let share = |files: &[usize], room: usize| {
+        let each = page::share(files.iter().map(|index| sizes[*index]).collect(), room);
+        // With many files, much of the first says more than a little of each.
+        if each < EACH { (room / 3).max(EACH) } else { each }
+    };
+    // Long snapshots come after everything else.
+    let (last, first): (Vec<usize>, Vec<usize>) =
+        (0..files.len()).filter(|index| sizes[*index] > 0).partition(|index| sizes[*index] > EACH && is_result(&files[*index].name));
+    let used: usize = first.iter().map(|index| sizes[*index]).sum();
+    let (each, each_last) = (share(&first, items), if used + EACH < items { share(&last, items - used) } else { 0 });
     let (mut shown, mut hidden) = (0, 0);
     let mut listed: Vec<(&str, Vec<String>)> = Vec::new();
-    for file in files {
-        if file.is_written() || (shown >= items && !file.lines.is_empty()) {
+    for (index, file) in files.iter().enumerate() {
+        let each = if last.contains(&index) { each_last } else { each };
+        if !file.lines.is_empty() && (shown >= items || sizes[index] == 0 || each == 0) {
             let (folder, name) = paths::split(&file.name);
             let about = if file.about.is_empty() { String::new() } else { format!(" ({})", file.about.join(", ")) };
-            let entry = format!("{name}{about} {}", file.sum());
+            let entry = format!("{name}{about} {}{}", file.sum(), file.why().replace("; ", ", "));
             match listed.last_mut() {
                 Some((last, names)) if *last == folder => names.push(entry),
                 _ => listed.push((folder, vec![entry])),
@@ -196,13 +231,33 @@ fn short(files: &[File], items: usize) -> Spelling {
         out.push(file.head());
         let own = near(&file.lines);
         // A cut has to spare more than it takes to say so.
-        let room = if own.len() <= each + 4 { own.len() } else { each };
-        out.extend(own[..room].iter().map(|line| line.text.to_owned()));
-        shown += room;
-        if own.len() > room {
-            let missing = own[room..].iter().filter(|line| line.text.starts_with(['+', '-'])).count();
-            hidden += missing;
-            out.push(format!("[{}, lines {}-{} of the full output]", counted(missing, "more changed line"), own[room].number, own[own.len() - 1].number));
+        let room = if own.len() <= each.saturating_add(4) { usize::MAX } else { each };
+        let note = |what: &str, own: &[Line]| {
+            let changed = own.iter().filter(|line| line.text.starts_with(['+', '-'])).count();
+            let note = format!("[{}, {} of the full output]", counted(changed, what), page::lines(own[0].number, own[own.len() - 1].number));
+            (changed, note)
+        };
+        let (mut at, mut taken) = (0, 0);
+        while at < own.len() && taken < room {
+            // What a line became says more than what it was.
+            let old = own[at..].iter().take_while(|line| line.text.starts_with('-')).count();
+            let most = (room / 3).max(8);
+            let part = if old > most.saturating_add(4) { most } else { old.max(1) }.min(room - taken);
+            out.extend(own[at..at + part].iter().map(|line| line.text.to_owned()));
+            taken += part;
+            at += part;
+            if old > part && taken < room {
+                let (changed, note) = note("more removed line", &own[at..at + old - part]);
+                hidden += changed;
+                out.push(note);
+                at += old - part;
+            }
+        }
+        shown += taken;
+        if at < own.len() {
+            let (changed, note) = note("more changed line", &own[at..]);
+            hidden += changed;
+            out.push(note);
         }
     }
     if !listed.is_empty() {
@@ -254,6 +309,55 @@ mod tests {
         let (text, left_out) = try_pass(&text, Room::ALL, shorten);
         assert_eq!(text, "diff package-lock.json: +40 -0, lines 5-45 of the full output; written by a tool");
         assert_eq!(left_out.len(), 1);
+    }
+
+    fn change(name: &str, lines: usize, old: impl Fn(usize) -> String, new: impl Fn(usize) -> String) -> String {
+        let body: Vec<String> = (0..lines).map(|n| format!("-{}", old(n))).chain((0..lines).map(|n| format!("+{}", new(n)))).collect();
+        format!("diff --git a/{name} b/{name}\nindex 1..2 100644\n--- a/{name}\n+++ b/{name}\n@@ -1,{lines} +1,{lines} @@\n{}", body.join("\n"))
+    }
+
+    #[test]
+    fn a_snapshot_shows_its_values() {
+        let snap = change("src/__snapshots__/cart.snap", 30, |n| format!("total {n}"), |n| if n == 7 { "NaN 1.50".to_owned() } else { format!("total  {n}") });
+        let (short, left_out) = try_pass(&snap, Room::ALL, shorten);
+        assert!(short.contains("\n+NaN 1.50\n") && left_out.is_empty(), "{short}");
+        // Without room for all, code comes first.
+        let code = change("src/cart.ts", 60, |n| format!("old({n})"), |n| format!("new({n})"));
+        let (short, _) = try_pass(&format!("{snap}\n{code}"), Room::new(700, 1600), shorten);
+        assert!(
+            short.contains(" more removed lines, lines ") && short.contains(" of the full output]\n+new(0)\n+new(1)\n") && !short.contains("NaN 1.50"),
+            "{short}"
+        );
+        assert!(short.ends_with("in the full output:]\nsrc/__snapshots__/: cart.snap +30 -30, lines 5-65"), "{short}");
+    }
+
+    #[test]
+    fn a_small_change_is_complete_beside_a_large_one() {
+        let snap = change("src/__snapshots__/cart.snap", 1, |_| "price: 1.50".to_owned(), |_| "price: NaN".to_owned());
+        let code = change("src/cart.ts", 300, |n| format!("old({n})"), |n| format!("new({n})"));
+        let (short, _) = try_pass(&format!("{code}\n{snap}"), Room::new(700, 5000), shorten);
+        assert!(short.contains("\ndiff src/cart.ts\n") && short.contains(" more removed lines, lines "), "{short}");
+        assert!(short.ends_with("\ndiff src/__snapshots__/cart.snap\n@@ -1,1 +1,1 @@\n-price: 1.50\n+price: NaN"), "{short}");
+    }
+
+    #[test]
+    fn lines_that_read_the_same_are_counted() {
+        let text = change("src/util.ts", 40, |n| format!("const v{n} = {n}"), |n| format!("const v{n} = {n}"));
+        let (short, left_out) = try_pass(&text, Room::ALL, shorten);
+        assert_eq!(short, "diff src/util.ts: +40 -40, lines 5-85 of the full output; only the line ends changed");
+        assert_eq!(left_out, ["lines of which only the end changed"]);
+        let complete = |page: &mut Page| {
+            page.complete = true;
+            shorten(page);
+        };
+        assert_eq!(try_pass(&text, Room::ALL, complete).0.lines().count(), 82);
+    }
+
+    #[test]
+    fn a_copy_is_not_a_new_name() {
+        let text = "diff --git a/src/keep.ts b/src/kept.ts\nsimilarity index 100%\nrename from src/keep.ts\nrename to src/kept.ts\ndiff --git a/src/keep.ts b/src/copy.ts\nsimilarity index 97%\ncopy from src/keep.ts\ncopy to src/copy.ts\nindex 1..2 100644\n--- a/src/keep.ts\n+++ b/src/copy.ts\n@@ -1,1 +1,2 @@\n a\n+b";
+        let (short, _) = try_pass(text, Room::ALL, shorten);
+        assert_eq!(short, "diff src/kept.ts (renamed from src/keep.ts)\ndiff src/copy.ts (copied from src/keep.ts)\n@@ -1,1 +1,2 @@\n a\n+b");
     }
 
     #[test]

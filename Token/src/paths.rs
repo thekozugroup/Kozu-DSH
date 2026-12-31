@@ -54,33 +54,14 @@ pub fn split(path: &str) -> (&str, &str) {
     path.split_at(end.rfind('/').map_or(0, |at| at + 1))
 }
 
-/// The folder all of them are in, or nothing where naming it once saves little.
-pub fn common<'a>(paths: impl Iterator<Item = &'a str>) -> &'a str {
-    let mut shared: Option<&str> = None;
-    for path in paths {
-        let (folder, _) = split(path);
-        shared = Some(match shared {
-            None => folder,
-            Some(known) => {
-                let same = known.bytes().zip(folder.bytes()).take_while(|(one, other)| one == other).count();
-                let end = known.as_bytes()[..same].iter().rposition(|byte| *byte == b'/').map_or(0, |at| at + 1);
-                &known[..end]
-            }
-        });
-    }
-    shared.filter(|folder| folder.len() >= 12).unwrap_or("")
-}
-
 /// Each folder with the names in it, up to so many names. The others are
 /// counted, by folder.
 fn spell(entries: &[Entry], ordered: bool, items: usize) -> Spelling {
-    let root = common(entries.iter().map(|entry| entry.path));
     let plain = entries.iter().all(|entry| entry.before.is_empty() && entry.after.is_empty());
     let mut folders: Vec<(&str, Vec<(&str, &Entry)>)> = Vec::new();
     let mut places: HashMap<&str, usize> = HashMap::new();
     for entry in entries {
-        // The list may name the root itself.
-        let (folder, name) = split(entry.path.get(root.len()..).filter(|rest| !rest.is_empty()).unwrap_or("./"));
+        let (folder, name) = split(entry.path);
         // A list sorted by time or size has to keep its order.
         let known = if ordered { folders.len().checked_sub(1).filter(|last| folders[*last].0 == folder) } else { places.get(folder).copied() };
         match known {
@@ -91,8 +72,7 @@ fn spell(entries: &[Entry], ordered: bool, items: usize) -> Spelling {
             }
         }
     }
-    let place = if root.is_empty() { String::new() } else { format!(" in {root}") };
-    let mut out = vec![format!("[{}{place}; each line is a folder and the names in it]", counted(entries.len(), "path"))];
+    let mut out = vec![format!("[{}; each line is a folder and the names in it]", counted(entries.len(), "path"))];
     let (mut shown, mut hidden) = (0, 0);
     let mut others: Vec<(&str, usize)> = Vec::new();
     let words = |name: &str, entry: &Entry| [entry.before, name, entry.after].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
@@ -243,11 +223,14 @@ mod tests {
     }
 
     #[test]
-    fn a_long_shared_folder_is_named_in_the_first_line() {
-        let text: Vec<String> = (0..8).map(|n| format!("/home/someone/project/src/file{n}.rs")).collect();
-        let out = try_pass(&text.join("\n"), Room::ALL, group).0;
-        assert!(out.starts_with("[8 paths in /home/someone/project/src/; each line"), "{out}");
-        assert!(out.ends_with("\n./: file0.rs file1.rs file2.rs file3.rs file4.rs file5.rs file6.rs file7.rs"), "{out}");
+    fn a_folder_is_never_cut_in_two() {
+        let text: Vec<String> = (0..16).map(|n| format!("/home/someone/project/src/part{}/file{n}.rs", n / 8)).collect();
+        assert_eq!(
+            try_pass(&text.join("\n"), Room::ALL, group).0,
+            "[16 paths; each line is a folder and the names in it]\n\
+             /home/someone/project/src/part0/: file0.rs file1.rs file2.rs file3.rs file4.rs file5.rs file6.rs file7.rs\n\
+             /home/someone/project/src/part1/: file8.rs file9.rs file10.rs file11.rs file12.rs file13.rs file14.rs file15.rs"
+        );
     }
 
     #[test]
@@ -255,12 +238,14 @@ mod tests {
         let text: Vec<String> = (1..8).map(|n| format!("  {} src/client/pages/page{n}.ts", n * 11)).collect();
         assert_eq!(
             try_pass(&format!("{}\n  308 total", text.join("\n")), Room::ALL, group).0,
-            "[7 paths in src/client/pages/; each line is a folder and the names in it]\n./: 11 page1.ts, 22 page2.ts, 33 page3.ts, 44 page4.ts, 55 page5.ts, 66 page6.ts, 77 page7.ts\n  308 total"
+            "[7 paths; each line is a folder and the names in it]\nsrc/client/pages/: 11 page1.ts, 22 page2.ts, 33 page3.ts, 44 page4.ts, 55 page5.ts, 66 page6.ts, 77 page7.ts\n  308 total"
         );
         let text: Vec<String> = (1..8).map(|n| format!(" src/client/pages/page{n}.ts     |   {n} +-")).collect();
         let out = try_pass(&format!("{}\n 7 files changed", text.join("\n")), Room::ALL, group).0;
         assert!(
-            out.ends_with("\n./: page1.ts 1 +-, page2.ts 2 +-, page3.ts 3 +-, page4.ts 4 +-, page5.ts 5 +-, page6.ts 6 +-, page7.ts 7 +-\n 7 files changed"),
+            out.ends_with(
+                "\nsrc/client/pages/: page1.ts 1 +-, page2.ts 2 +-, page3.ts 3 +-, page4.ts 4 +-, page5.ts 5 +-, page6.ts 6 +-, page7.ts 7 +-\n 7 files changed"
+            ),
             "{out}"
         );
     }

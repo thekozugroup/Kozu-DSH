@@ -2,6 +2,9 @@
 //! knows and leaves the others alone, so output of several commands in one
 //! result gets the right treatment line by line.
 
+use std::collections::HashMap;
+use std::ops::Range;
+
 use crate::tokens;
 
 #[derive(Clone, Copy, Debug)]
@@ -11,6 +14,8 @@ pub struct Line<'a> {
     pub number: usize,
     /// Where it starts in the whole output.
     pub start: usize,
+    /// Whether it is part of a report of what went wrong.
+    pub wrong: bool,
 }
 
 enum Part<'a> {
@@ -26,6 +31,18 @@ pub enum Step {
     Skip(usize),
     /// Put a shorter spelling in the place of this many lines.
     Spell(usize, Spelling),
+    /// This many lines report what went wrong.
+    Report(usize),
+    /// Of a report of this many lines only these stay, each part below a note
+    /// that says what is missing before it, and all above a note for the rest.
+    Keep(usize, Vec<Kept>, Spelling),
+}
+
+/// Lines of a report that stay, and what to say above them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    pub note: String,
+    pub lines: Range<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -53,8 +70,8 @@ impl Spelling {
     }
 }
 
-/// How much of a long output may stay. Every block gets the same share of it,
-/// so that a long one cannot push out the others.
+/// How much of a long output may stay. Every block of a kind gets the same
+/// share, so that a long one cannot push out the others.
 #[derive(Clone, Copy)]
 pub struct Room(Option<f64>);
 
@@ -81,24 +98,23 @@ impl Room {
     /// The whole spelling where there is room for it. Otherwise the longest of
     /// the shorter ones that fits, each made for a number of items to show.
     pub fn fit(self, whole: Spelling, short: impl Fn(usize) -> Spelling) -> Spelling {
-        let room = self.of(whole.tokens());
-        if whole.tokens() <= room {
-            return whole;
+        let best = self.items(whole.tokens(), |items| short(items).tokens()).map(short);
+        best.filter(|best| best.tokens() < whole.tokens()).unwrap_or(whole)
+    }
+
+    /// How many items to show of a block that costs `whole`, given what it
+    /// costs with so many of them. `None` where there is room for all.
+    pub fn items(self, whole: usize, cost: impl Fn(usize) -> usize) -> Option<usize> {
+        let room = self.of(whole);
+        if whole <= room {
+            return None;
         }
-        let mut best = None;
         let (mut from, mut to) = (0, ITEMS.len());
         while from < to {
             let middle = from.midpoint(to);
-            let spelling = short(ITEMS[middle]);
-            if spelling.tokens() <= room {
-                best = Some(spelling);
-                from = middle + 1;
-            } else {
-                to = middle;
-            }
+            if cost(ITEMS[middle]) <= room { from = middle + 1 } else { to = middle }
         }
-        let best = best.unwrap_or_else(|| short(ITEMS[0]));
-        if best.tokens() < whole.tokens() { best } else { whole }
+        Some(ITEMS[from.saturating_sub(1)])
     }
 }
 
@@ -106,10 +122,16 @@ pub struct Page<'a> {
     pub source: &'a str,
     parts: Vec<Part<'a>>,
     pub room: Room,
+    /// For reports of what went wrong. They come before everything else.
+    pub trouble: Room,
+    /// What those reports cost in full.
+    pub wrong: usize,
     /// Whether the order of the lines says something, such as which is newest.
     pub ordered: bool,
     /// Whether nothing at all may be left out.
     pub complete: bool,
+    /// Whether it comes from a server on this machine, such as the project's own.
+    pub local: bool,
     pub left_out: Vec<String>,
 }
 
@@ -117,11 +139,12 @@ impl<'a> Page<'a> {
     pub fn new(text: &'a str, room: Room) -> Self {
         let mut start = 0;
         let lines = text.split('\n').enumerate().map(|(index, text)| {
-            let line = Line { text, number: index + 1, start };
+            let line = Line { text, number: index + 1, start, wrong: false };
             start += text.len() + 1;
             line
         });
-        Self { source: text, parts: vec![Part::Open(lines.collect())], room, ordered: false, complete: false, left_out: Vec::new() }
+        let parts = vec![Part::Open(lines.collect())];
+        Self { source: text, parts, room, trouble: room, wrong: 0, ordered: false, complete: false, local: false, left_out: Vec::new() }
     }
 
     /// Runs `step` over all lines that have no final spelling yet. It sees the
@@ -135,25 +158,39 @@ impl<'a> Page<'a> {
             };
             let (mut from, mut at) = (0, 0);
             while at < lines.len() {
-                match step(&lines[at..]) {
-                    Step::Skip(count) => at += count.max(1),
-                    Step::Spell(count, spelling) => {
-                        let count = count.clamp(1, lines.len() - at);
-                        if is_shorter(&lines[at..at + count], &spelling) && !(self.complete && !spelling.left_out.is_empty()) {
-                            if at > from {
-                                self.parts.push(Part::Open(lines[from..at].to_vec()));
-                            }
-                            self.parts.push(Part::Done(spelling.text));
-                            for what in spelling.left_out {
-                                if !self.left_out.contains(&what) {
-                                    self.left_out.push(what);
-                                }
-                            }
-                            from = at + count;
-                        }
-                        at += count;
+                let (count, kept, spelling) = match step(&lines[at..]) {
+                    Step::Skip(count) => (count, None, None),
+                    Step::Report(count) => (count, Some(vec![Kept { note: String::new(), lines: 0..count }]), None),
+                    Step::Keep(count, kept, note) => (count, Some(kept), Some(note)),
+                    Step::Spell(count, spelling) => (count, None, Some(spelling)),
+                };
+                let end = at + count.clamp(1, lines.len() - at);
+                let block = &lines[at..end];
+                let report = kept.is_some();
+                let mut parts = Vec::new();
+                for Kept { note, lines } in kept.into_iter().flatten() {
+                    if !note.is_empty() {
+                        parts.push(Part::Done(note));
                     }
+                    let own = &block[lines.start.min(block.len())..lines.end.min(block.len())];
+                    parts.push(Part::Open(own.iter().map(|line| Line { wrong: true, ..*line }).collect()));
                 }
+                let used = match &spelling {
+                    Some(spelling) => is_shorter(block, &parts, spelling) && !(self.complete && !spelling.left_out.is_empty()),
+                    None => report,
+                };
+                if used {
+                    if at > from {
+                        self.parts.push(Part::Open(lines[from..at].to_vec()));
+                    }
+                    self.parts.extend(parts);
+                    if let Some(spelling) = spelling {
+                        self.parts.push(Part::Done(spelling.text));
+                        spelling.left_out.into_iter().for_each(|what| self.leave_out(what));
+                    }
+                    from = end;
+                }
+                at = end;
             }
             if from < lines.len() {
                 self.parts.push(Part::Open(lines[from..].to_vec()));
@@ -161,10 +198,50 @@ impl<'a> Page<'a> {
         }
     }
 
+    /// The same for a pass that leaves something out. Reports of what went
+    /// wrong are not for it.
+    pub fn cut(&mut self, mut step: impl FnMut(&[Line<'a>]) -> Step) {
+        self.each(|lines| if lines[0].wrong { Step::Skip(lines.len()) } else { step(lines) });
+    }
+
+    pub fn leave_out(&mut self, what: String) {
+        if !self.left_out.contains(&what) {
+            self.left_out.push(what);
+        }
+    }
+
+    /// All lines that have no final spelling.
+    pub fn open_lines(&self) -> Vec<Line<'a>> {
+        self.parts.iter().flat_map(|part| if let Part::Open(lines) = part { lines.as_slice() } else { &[] }).copied().collect()
+    }
+
+    /// Groups of lines instead of the lines there are, each below a note.
+    pub fn regroup(&mut self, groups: Vec<(String, Vec<Line<'a>>)>) {
+        self.parts = groups.into_iter().flat_map(|(note, lines)| [Part::Done(note), Part::Open(lines)]).collect();
+    }
+
+    /// Puts notes above the lines with these numbers.
+    pub fn note_above(&mut self, notes: &HashMap<usize, String>) {
+        for part in std::mem::take(&mut self.parts) {
+            let Part::Open(lines) = part else {
+                self.parts.push(part);
+                continue;
+            };
+            let mut from = 0;
+            for (at, line) in lines.iter().enumerate() {
+                if let Some(note) = notes.get(&line.number) {
+                    self.parts.push(Part::Open(lines[from..at].to_vec()));
+                    self.parts.push(Part::Done(note.clone()));
+                    from = at;
+                }
+            }
+            self.parts.push(Part::Open(lines[from..].to_vec()));
+        }
+    }
+
     /// What the lines cost that no pass has taken.
     pub fn open(&self) -> usize {
-        let cost = |line: &Line| tokens::count(line.text) + 1;
-        self.parts.iter().map(|part| if let Part::Open(lines) = part { lines.iter().map(cost).sum() } else { 0 }).sum()
+        self.open_lines().iter().filter(|line| !line.wrong).map(Line::cost).sum()
     }
 
     pub fn text(&self) -> String {
@@ -181,13 +258,37 @@ impl<'a> Page<'a> {
     }
 }
 
+impl Line<'_> {
+    pub fn cost(&self) -> usize {
+        tokens::count(self.text) + 1
+    }
+}
+
 /// Whether a spelling saves enough to be worth reading something unusual, and
 /// twice as much where something is missing from it.
-fn is_shorter(lines: &[Line], spelling: &Spelling) -> bool {
-    let before: usize = lines.iter().map(|line| tokens::count(line.text) + 1).sum();
-    let after = spelling.tokens() + 1;
+fn is_shorter(lines: &[Line], kept: &[Part], spelling: &Spelling) -> bool {
+    let before: usize = lines.iter().map(Line::cost).sum();
+    let kept = kept.iter().map(|part| match part {
+        Part::Open(lines) => lines.iter().map(Line::cost).sum(),
+        Part::Done(text) => tokens::count(text) + 1,
+    });
+    let after = kept.sum::<usize>() + spelling.tokens() + 1;
     let percent = if spelling.left_out.is_empty() { 5 } else { 10 };
     after + 8 < before && after * 100 < before * (100 - percent)
+}
+
+/// The most that one may take, so that all together fit into the room.
+pub fn share(mut costs: Vec<usize>, room: usize) -> usize {
+    costs.sort_unstable();
+    let mut left = room;
+    for (index, cost) in costs.iter().enumerate() {
+        let each = left / (costs.len() - index);
+        if *cost > each {
+            return each;
+        }
+        left -= cost;
+    }
+    usize::MAX
 }
 
 /// How many of the first lines fit, one after the other.
@@ -277,5 +378,11 @@ mod tests {
         assert_eq!(clip("ab\\\"cd", 3), "ab…(+4 characters)");
         assert_eq!(clip_middle("0123456789漢字", 8), "012345…(+6 characters)…");
         assert_eq!(clip_middle(&"0123456789".repeat(9), 40), "012345678901234567890123456789…(+50 characters)…0123456789");
+    }
+
+    #[test]
+    fn small_ones_get_all_they_need() {
+        assert_eq!(share(vec![5, 100, 200], 105), 50);
+        assert_eq!(share(vec![5, 100, 200], 305), usize::MAX);
     }
 }

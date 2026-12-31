@@ -95,12 +95,17 @@ fn spell(lines: &[Line], after: &[Line], report: bool, passed: usize) -> Spellin
     let mut hidden = 0;
     // Headings of a report, shown only when something below them is.
     let mut headings: Vec<&str> = Vec::new();
+    // The test that runs, for what it prints before it is over.
+    let mut runs: Option<&str> = None;
     let depth = |line: &str| line.len() - line.trim_start().len();
     for (index, line) in lines.iter().enumerate() {
         let text = line.text;
         match kind(text, report) {
-            Kind::Passed => hidden += 1,
-            Kind::Started if finished.contains(subject(text)) || finished.is_empty() => {}
+            Kind::Passed => {
+                hidden += 1;
+                runs = None;
+            }
+            Kind::Started if finished.contains(subject(text)) || finished.is_empty() => runs = Some(text),
             _ if text.trim().is_empty() => {}
             _ => {
                 headings.retain(|heading| depth(heading) < depth(text));
@@ -116,6 +121,9 @@ fn spell(lines: &[Line], after: &[Line], report: bool, passed: usize) -> Spellin
                     hidden = 0;
                 }
                 out.extend(headings.drain(..).map(str::to_owned));
+                // A result has the name of its test in it, a total needs none.
+                let result = text.trim_start().starts_with("--- ") || matches!(text, "FAIL" | "PASS") || is_total(text);
+                out.extend(runs.take().filter(|started| !result && !text.contains(subject(started))).map(str::to_owned));
                 out.push(text.to_owned());
             }
         }
@@ -151,6 +159,18 @@ mod tests {
         text.push("panic: boom".to_owned());
         text.push("FAIL\texample.org/x\t0.01s".to_owned());
         assert_eq!(count_text(&text.join("\n")), "[8 passed]\n=== RUN   TestCrash\npanic: boom\nFAIL\texample.org/x\t0.01s");
+    }
+
+    #[test]
+    fn a_message_keeps_the_test_it_belongs_to() {
+        let mut text = vec!["=== RUN   TestParse".to_owned()];
+        text.extend((0..9).map(|n| format!("=== RUN   TestParse/part{n}{}", if n % 4 == 2 { "\n    parse_test.go:41: got 0, want 1" } else { "" })));
+        text.push("--- FAIL: TestParse (0.00s)".to_owned());
+        text.extend((0..9).map(|n| format!("    --- {}: TestParse/part{n} (0.00s)", if n == 2 { "FAIL" } else { "PASS" })));
+        assert_eq!(
+            count_text(&text.join("\n")),
+            "=== RUN   TestParse/part2\n    parse_test.go:41: got 0, want 1\n=== RUN   TestParse/part6\n    parse_test.go:41: got 0, want 1\n--- FAIL: TestParse (0.00s)\n[2 passed]\n    --- FAIL: TestParse/part2 (0.00s)\n[6 passed]"
+        );
     }
 
     #[test]

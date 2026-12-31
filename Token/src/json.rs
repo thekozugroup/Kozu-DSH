@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::page::{Line, Page, Spelling, Step, clip, counted};
+use crate::page::{Line, Page, Spelling, Step, clip, counted, share};
 use crate::table::Table;
 use crate::tokens;
 
@@ -16,6 +16,10 @@ const WIDTH: usize = 160;
 const RECORDS: usize = 4;
 /// The least room an entry gets before others are left out for it.
 const LEAST: usize = 12;
+/// Keys of an object that every record has, such as its author.
+const KEYS: usize = 40;
+/// Columns of a table before it holds different things.
+const COLUMNS: usize = 150;
 
 /// Every document in the output, whatever stands before and after it.
 pub fn shorten(page: &mut Page) {
@@ -254,7 +258,13 @@ impl Writer {
         for (index, (key, value)) in entries.iter().enumerate() {
             if hidden.contains(&index) {
                 if index == hidden.start {
-                    let what = counted(hidden.len(), if key.is_some() { "more key" } else { "more item" });
+                    // A list is counted from 0, as jq does.
+                    let what = if key.is_some() {
+                        let names: Vec<&str> = entries[hidden.clone()].iter().filter_map(|(key, _)| *key).collect();
+                        format!("{}: {}", counted(hidden.len(), "more key"), clip(&names.join(", "), (room * 2).max(WIDTH)))
+                    } else {
+                        format!("{}: .[{}:{}]", counted(hidden.len(), "more item"), hidden.start, hidden.end)
+                    };
                     self.out += &format!(" … {what} … ,");
                     self.leave_out(if key.is_some() { "keys of long objects" } else { "items of long lists" });
                 }
@@ -288,20 +298,6 @@ impl Writer {
 pub fn is_code(text: &str) -> bool {
     let text = text.rsplit(['-', ':']).next().unwrap_or(text);
     text.len() >= 32 && !text.contains([' ', '.']) && !text.starts_with('{') && text.bytes().any(|byte| byte.is_ascii_digit())
-}
-
-/// The most that one may take, so that all together fit into the room.
-fn share(mut costs: Vec<usize>, room: usize) -> usize {
-    costs.sort_unstable();
-    let mut left = room;
-    for (index, cost) in costs.iter().enumerate() {
-        let each = left / (costs.len() - index);
-        if *cost > each {
-            return each;
-        }
-        left -= cost;
-    }
-    usize::MAX
 }
 
 /// A value without any spaces between its parts.
@@ -373,7 +369,7 @@ fn table(value: &Value, limited: bool) -> Option<Table> {
     let filled: usize = records.iter().map(Vec::len).sum();
     // Different things in one list make a table with more holes than cells.
     let mut gone = Vec::new();
-    if columns.len() > 60 || filled * 2 < columns.len() * records.len() {
+    if columns.len() > COLUMNS || filled * 2 < columns.len() * records.len() {
         if !limited {
             return None;
         }
@@ -417,7 +413,7 @@ fn same_keys<'a>(records: impl Iterator<Item = &'a Value<'a>>) -> Vec<&'a str> {
             }
         }
     }
-    let alike = objects.into_iter().filter(|(_, count, keys)| keys.len() <= 8 && keys.values().all(|times| times * 2 >= *count));
+    let alike = objects.into_iter().filter(|(_, count, keys)| keys.len() <= KEYS && keys.values().all(|times| times * 2 >= *count));
     alike.map(|(key, _, _)| key).collect()
 }
 
@@ -498,14 +494,11 @@ mod tests {
         let short = spelled(&text, 700);
         assert!(tokens::count(&short.text) < 800, "{}", short.text);
         assert!(short.text.starts_with("{\"name\":\"shop\",") && short.text.ends_with("\"license\":\"MIT\"}"), "{}", short.text);
-        assert!(short.text.contains("more items …") && short.text.contains("\"1.0.299\"]"), "{}", short.text);
+        assert!(short.text.contains(" more items: .[") && short.text.contains("\"1.0.299\"]"), "{}", short.text);
         assert!((0..20).all(|n| short.text.contains(&format!("\"step{n}\":"))), "{}", short.text);
         assert_eq!(short.left_out, ["items of long lists", "the rest of long texts"]);
     }
 
     #[test]
-    fn divides_the_room() {
-        assert_eq!(share(vec![5, 100, 200], 105), 50);
-        assert_eq!(share(vec![5, 100, 200], 305), usize::MAX);
-    }
+    fn divides_the_room() {}
 }

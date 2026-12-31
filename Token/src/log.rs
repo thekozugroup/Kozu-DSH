@@ -1,19 +1,27 @@
 //! Logs: what went wrong stays word for word, routine lines are counted.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
+use crate::noise::is_prose;
 use crate::page::{Line, Page, Spelling, Step, clip, not_shown};
 
 const MIN: usize = 20;
 /// How often a line comes up, apart from its values, before it is routine.
 const ROUTINE: usize = 6;
-/// Characters of a line where not all lines are shown.
+/// Characters of a line of data where not all lines are shown.
 const LENGTH: usize = 400;
 /// The last lines are what a reader looks at first.
 const TAIL: usize = 10;
+/// Lines spread over the whole log that show how its values went.
+const SPREAD: usize = 24;
 /// Words that say how much a line matters.
 const LEVELS: [&str; 16] =
     ["trace", "debug", "verbose", "info", "notice", "log", "warn", "warning", "error", "err", "severe", "fatal", "critical", "crit", "alert", "panic"];
+/// Names whose value makes a line another kind of line.
+const KINDS: [&str; 14] =
+    ["status", "code", "exit", "exit_code", "exitcode", "state", "result", "outcome", "success", "ok", "level", "lvl", "severity", "status_code"];
+/// Names whose values are neither small nor large.
+const IDS: [&str; 14] = ["id", "user", "pid", "tid", "port", "line", "seq", "request", "req", "trace", "span", "session", "thread", "order"];
 
 /// Only where there is no room for every line, and only where the lines say how
 /// much they matter. Rows of a query, commits and files have times as well.
@@ -22,7 +30,7 @@ pub fn count_routine(page: &mut Page) {
     if !room.is_limited() {
         return;
     }
-    page.each(|lines| {
+    page.cut(|lines| {
         if time(lines[0].text).is_none() {
             return Step::Skip(1);
         }
@@ -48,7 +56,8 @@ pub fn count_routine(page: &mut Page) {
         }
         let whole = Spelling::whole(&lines[..count].iter().map(|line| line.text.to_owned()).collect::<Vec<_>>());
         let log = Log::read(&lines[..count]);
-        Step::Spell(count, room.fit(whole, |items| log.spell(items)))
+        let order = log.order();
+        Step::Spell(count, room.fit(whole, |items| log.spell(&order[..order.len().min(items)])))
     });
 }
 
@@ -71,149 +80,301 @@ fn time(line: &str) -> Option<&str> {
     if is_cell { None } else { line.get(start..end) }
 }
 
-/// Whether a line speaks of something that went wrong.
+/// Whether a line speaks of something that went wrong. `0 errors` does not.
 pub fn is_telling(line: &str) -> bool {
-    line.split(|letter: char| !letter.is_alphanumeric()).any(|word| {
-        matches!(
-            word.to_ascii_lowercase().as_str(),
-            "error"
-                | "err"
-                | "fatal"
-                | "critical"
-                | "crit"
-                | "panic"
-                | "exception"
-                | "traceback"
-                | "fail"
-                | "failed"
-                | "failure"
-                | "warn"
-                | "warning"
-                | "denied"
-                | "refused"
-                | "timeout"
-                | "killed"
-                | "abort"
-                | "aborted"
-        )
+    let words: Vec<&str> = line.split(|letter: char| !letter.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    let none = |index: Option<usize>| {
+        index.and_then(|index| words.get(index)).is_some_and(|word| matches!(word.to_ascii_lowercase().as_str(), "0" | "no" | "without"))
+    };
+    words.iter().enumerate().any(|(index, word)| {
+        let error = (word.ends_with("Error") || word.ends_with("Exception")) && word.starts_with(|first: char| first.is_ascii_uppercase());
+        let known = error
+            || matches!(
+                word.to_ascii_lowercase().as_str(),
+                "error"
+                    | "errors"
+                    | "err"
+                    | "fatal"
+                    | "critical"
+                    | "crit"
+                    | "panic"
+                    | "panicked"
+                    | "exception"
+                    | "traceback"
+                    | "fail"
+                    | "failed"
+                    | "failure"
+                    | "failures"
+                    | "warn"
+                    | "warning"
+                    | "warnings"
+                    | "denied"
+                    | "refused"
+                    | "rejected"
+                    | "timeout"
+                    | "killed"
+                    | "abort"
+                    | "aborted"
+                    | "unhealthy"
+            );
+        known && !none(index.checked_sub(1)) && !(none(Some(index + 1)) && words.len() == index + 2)
     })
 }
 
-/// A line without its time and its values: `handled GET /items/* in * ms`.
-fn shape(line: &str, time: &str) -> String {
-    let words = line.split(' ').filter(|word| !word.is_empty() && !word.contains(time)).map(|word| {
-        let Some(digit) = word.find(|letter: char| letter.is_ascii_digit()) else { return word.to_owned() };
-        // Keep the name before a value, the path before an id, and the
-        // bracket that ends both.
-        let end = word[..digit].rfind(['=', '/', ':', '[', '(', '-', '_', '#']).map_or(0, |at| at + 1);
-        let after = word.trim_end_matches([']', ')', ':', ',', '"']).len();
-        format!("{}*{}", &word[..end], &word[after..])
-    });
-    words.collect::<Vec<_>>().join(" ")
+/// Stands for a value in the shape of a line.
+const VALUE: char = '\u{1}';
+
+/// A line without its time and its values: `handled GET /items/* in * ms`, and
+/// the values with the names before them.
+fn shape<'a>(line: &'a str, time: &str) -> (String, Vec<(&'a str, &'a str)>) {
+    let mut shape = String::new();
+    let mut values = Vec::new();
+    let mut before = "";
+    let start = line.find(time).unwrap_or(0);
+    let mut at = 0;
+    for word in line.split(' ') {
+        let place = at;
+        at += word.len() + 1;
+        // The date before the time goes with it. The name of a service stays.
+        let date = place < start && word.bytes().all(|byte| byte.is_ascii_digit() || b"-/.,:[".contains(&byte));
+        let month = place < start && ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].contains(&word);
+        if word.is_empty() || word.contains(time) || date || month {
+            continue;
+        }
+        if !shape.is_empty() {
+            shape.push(' ');
+        }
+        let name = word.split_once(['=', ':']).map_or("", |(name, _)| name.trim_matches(['"', '\'', '{', ',', '[']));
+        let digits = word.bytes().filter(u8::is_ascii_digit).count();
+        // `status=500`, and the number after a path in `GET /items 500`.
+        let kind = KINDS.contains(&name.to_ascii_lowercase().as_str())
+            || (word.len() == 3 && digits == 3 && (before.starts_with('/') || before.starts_with("HTTP/") || before.contains("://")));
+        // `s3` and `utf8` are names.
+        let known = digits <= 2 && word.starts_with(|first: char| first.is_ascii_alphabetic()) && word.bytes().all(|byte| byte.is_ascii_alphanumeric());
+        match word.find(|letter: char| letter.is_ascii_digit()).filter(|_| !kind && !known && place >= start) {
+            None => shape += word,
+            Some(digit) => {
+                // Keep the name before a value, the path before an id, and the
+                // bracket that ends both.
+                let from = word[..digit].rfind(['=', '/', ':', '[', '(', '-', '_', '#', '"']).map_or(0, |at| at + 1);
+                let to = word.trim_end_matches([']', ')', ':', ',', '"', '}', ';']).len();
+                shape += &word[..from];
+                shape.push(VALUE);
+                shape += &word[to..];
+                let name = word[..from].strip_suffix(['=', ':']).unwrap_or(if from == 0 { before } else { "/" });
+                values.push((name.trim_matches(['"', '{', ',', '(', '[', ':']), &word[from..to]));
+            }
+        }
+        before = word;
+    }
+    (shape, values)
+}
+
+/// `12.5ms` as 12.5.
+fn number(written: &str) -> f64 {
+    let digits = written.trim_end_matches(|letter: char| letter.is_alphabetic() || letter == '%');
+    if written.len() - digits.len() > 3 { f64::NAN } else { digits.parse().unwrap_or(f64::NAN) }
+}
+
+/// Values at the same place of lines that are otherwise the same.
+struct Values<'a> {
+    name: &'a str,
+    /// As the first line has it, and whether all others do.
+    written: &'a str,
+    same: bool,
+    all: Vec<f64>,
+}
+
+impl Values<'_> {
+    /// The places of the smallest and the largest value, if that says anything.
+    fn ends(&self) -> Option<[usize; 2]> {
+        let id = self.name == "/" || self.name.is_empty() || IDS.contains(&self.name) || self.name.ends_with("_id") || self.name.ends_with("Id");
+        if self.same || id { None } else { ends(&self.all) }
+    }
+}
+
+/// Where the smallest and the largest of some numbers are.
+fn ends(all: &[f64]) -> Option<[usize; 2]> {
+    if all.iter().any(|value| value.is_nan()) {
+        return None;
+    }
+    let by = |better: fn(f64, f64) -> bool| (0..all.len()).reduce(|best, one| if better(all[one], all[best]) { one } else { best });
+    Some([by(|one, best| one < best)?, by(|one, best| one > best)?]).filter(|[low, high]| low != high)
+}
+
+/// Of lines that differ only in numbers, up to so many that show the most: the
+/// first and the last, those with the smallest and largest of each number, and
+/// others spread evenly between them.
+pub fn pick(numbers: &[Vec<f64>], items: usize) -> BTreeSet<usize> {
+    let last = numbers.len().saturating_sub(1);
+    let mut shown = BTreeSet::from([0, last]);
+    for column in 0..numbers.first().map_or(0, Vec::len) {
+        let all: Vec<f64> = numbers.iter().map(|line| line.get(column).copied().unwrap_or(f64::NAN)).collect();
+        if shown.len() < items {
+            shown.extend(ends(&all).into_iter().flatten());
+        }
+    }
+    let more = items.saturating_sub(shown.len());
+    shown.extend((1..=more).map(|step| step * last / (more + 1)));
+    shown
 }
 
 /// Lines that are the same apart from their values.
 struct Group<'a> {
-    count: usize,
     telling: bool,
+    /// Of the entries of the log.
+    entries: Vec<usize>,
     last: &'a str,
-    /// The smallest and largest value of each `name=number`, and how its
-    /// first value was written.
-    ranges: Vec<(&'a str, f64, f64, &'a str)>,
+    values: Vec<Values<'a>>,
+}
+
+/// A line with a time, and the lines below it that have none.
+struct Entry<'a> {
+    from: usize,
+    to: usize,
+    shape: String,
+    time: &'a str,
 }
 
 struct Log<'a, 'b> {
     lines: &'b [Line<'a>],
-    /// Of each line that has a time.
-    shapes: Vec<Option<String>>,
+    entries: Vec<Entry<'a>>,
     groups: HashMap<String, Group<'a>>,
 }
 
 impl<'a, 'b> Log<'a, 'b> {
     fn read(lines: &'b [Line<'a>]) -> Self {
-        let shapes: Vec<Option<String>> = lines.iter().map(|line| time(line.text).map(|time| shape(line.text, time))).collect();
+        let mut entries: Vec<Entry> = Vec::new();
         let mut groups: HashMap<String, Group> = HashMap::new();
-        for (line, shape) in lines.iter().zip(&shapes) {
-            let Some((shape, time)) = shape.as_ref().zip(time(line.text)) else { continue };
-            let group = groups.entry(shape.clone()).or_insert_with(|| Group { count: 0, telling: is_telling(shape), last: time, ranges: Vec::new() });
-            group.count += 1;
-            group.last = time;
-            for (name, written) in line.text.split(' ').filter_map(|word| word.split_once('=')) {
-                let Ok(value) = written.trim_end_matches(|letter: char| letter.is_alphabetic() || letter == '%').parse::<f64>() else { continue };
-                match group.ranges.iter_mut().find(|(known, ..)| *known == name) {
-                    Some((_, low, high, _)) => (*low, *high) = (low.min(value), high.max(value)),
-                    None => group.ranges.push((name, value, value, written)),
+        for (index, line) in lines.iter().enumerate() {
+            let Some(time) = time(line.text) else {
+                if let Some(entry) = entries.last_mut() {
+                    entry.to = index + 1;
                 }
+                continue;
+            };
+            let (shape, values) = shape(line.text, time);
+            let group = groups.entry(shape.clone()).or_insert_with(|| {
+                let failed = shape.split([' ', ',']).any(|word| {
+                    let (name, value) = word.split_once(['=', ':']).unwrap_or(("status", word));
+                    let (name, value) = (name.trim_matches(['"', '{']).to_ascii_lowercase(), value.trim_matches(|letter: char| !letter.is_alphanumeric()));
+                    match name.as_str() {
+                        "exit" | "exit_code" | "exitcode" => value.parse().is_ok_and(|code: i64| code != 0),
+                        "success" | "ok" => value == "false",
+                        _ => KINDS.contains(&name.as_str()) && value.len() == 3 && value.starts_with(['4', '5']) && value.parse::<u16>().is_ok(),
+                    }
+                });
+                let values = values.iter().map(|(name, written)| Values { name, written, same: true, all: Vec::new() }).collect();
+                Group { telling: failed || is_telling(&shape), entries: Vec::new(), last: time, values }
+            });
+            group.entries.push(entries.len());
+            group.last = time;
+            for (known, (_, written)) in group.values.iter_mut().zip(&values) {
+                known.same &= known.written == *written;
+                known.all.push(number(written));
             }
+            entries.push(Entry { from: index, to: index + 1, shape, time });
         }
-        Self { lines, shapes, groups }
+        Self { lines, entries, groups }
     }
 
-    /// Routine lines once each, and up to so many of the others.
-    fn spell(&self, items: usize) -> Spelling {
-        let kinds = self.groups.values().filter(|group| group.telling).count().max(1);
-        // Of each kind of trouble, so that a common one does not hide a rare one.
-        let each = (items / kinds).max(2);
+    /// The entries, those first that say the most. The last ones of the log
+    /// are not among them: they are always shown.
+    fn order(&self) -> Vec<usize> {
+        let mut groups: Vec<&Group> = self.groups.values().collect();
+        groups.sort_by_key(|group| group.entries[0]);
+        let tail = self.entries.len().saturating_sub(TAIL);
+        let telling: Vec<usize> = groups.iter().filter(|group| group.telling).map(|group| group.entries.len()).collect();
+        // Of each kind of trouble a few, so that a common one does not hide a
+        // rare one: the first, the last, then the others.
+        let ranked = |group: &Group, rank: usize| match rank {
+            0 => group.entries.first().copied(),
+            1 => group.entries.last().copied(),
+            _ => group.entries.get(rank - 1).copied().filter(|_| rank < group.entries.len()),
+        };
+        let trouble = |ranks: std::ops::Range<usize>| -> Vec<usize> {
+            ranks.flat_map(|rank| groups.iter().filter(|group| group.telling).filter_map(move |group| ranked(group, rank))).collect()
+        };
+        let mut order = trouble(0..4);
+        order.extend(groups.iter().filter(|group| !group.telling).map(|group| group.entries[0]));
+        order.extend(groups.iter().flat_map(|group| group.values.iter().filter_map(Values::ends).flatten().map(|place| group.entries[place])));
+        order.extend(groups.iter().filter(|group| !group.telling && group.entries.len() < ROUTINE).flat_map(|group| &group.entries));
+        order.extend(trouble(4..telling.into_iter().max().unwrap_or(0)));
+        let measured = groups.iter().filter(|group| group.values.iter().any(|values| values.ends().is_some()));
+        if let Some(group) = measured.max_by_key(|group| group.entries.len()).filter(|group| group.entries.len() > SPREAD * 4) {
+            order.extend((1..SPREAD).map(|step| group.entries[step * group.entries.len() / SPREAD]));
+        }
+        let mut seen = vec![false; self.entries.len()];
+        order.retain(|&index| index < tail && !std::mem::replace(&mut seen[index], true));
+        order
+    }
+
+    /// These entries and the last ones, with what lies between them named.
+    fn spell(&self, entries: &[usize]) -> Spelling {
+        let shown: BTreeSet<usize> = entries.iter().copied().chain(self.entries.len().saturating_sub(TAIL)..self.entries.len()).collect();
         let mut out: Vec<String> = Vec::new();
-        let mut seen: HashMap<&str, usize> = HashMap::new();
-        let (mut shown, mut hidden) = (0, 0);
-        // The first line that is missing since the last one shown.
-        let mut gap: Option<usize> = None;
-        let mut keep = true;
-        for (index, (line, shape)) in self.lines.iter().zip(&self.shapes).enumerate() {
-            // What has no time goes where the line before it goes.
-            if let Some(shape) = shape {
-                let group = &self.groups[shape];
-                let times = seen.entry(shape).or_default();
-                *times += 1;
-                keep = if index + TAIL >= self.lines.len() {
-                    true
-                } else if group.telling {
-                    group.count <= each.saturating_add(1) || *times < each || *times == group.count
-                } else {
-                    *times == 1 && shown < items || group.count < ROUTINE && shown < items
-                };
+        // Traces that were shown, with the line above them.
+        let mut traces: HashMap<Vec<&str>, usize> = HashMap::new();
+        let (mut next, mut visible) = (0, 0);
+        for entry in shown.iter().map(|index| &self.entries[*index]) {
+            if entry.from > next {
+                out.push(not_shown(self.lines[next].number, self.lines[entry.from - 1].number));
             }
-            if keep {
-                if let Some(first) = gap.take() {
-                    out.push(not_shown(first, line.number - 1));
+            (next, visible) = (entry.to, visible + entry.to - entry.from);
+            let own = &self.lines[entry.from..entry.to];
+            let clip = |line: &Line| if is_prose(line.text) { line.text.to_owned() } else { clip(line.text, LENGTH) };
+            out.push(clip(&own[0]));
+            let trace: Vec<&str> = own[1..].iter().map(|line| line.text).collect();
+            match traces.get(&trace).filter(|_| trace.len() > 2) {
+                Some(line) => out.push(format!("[then the same {} lines as below line {line}]", trace.len())),
+                None => {
+                    out.extend(own[1..].iter().map(clip));
+                    traces.insert(trace, own[0].number);
                 }
-                shown += 1;
-                out.push(clip(line.text, LENGTH));
-            } else {
-                gap.get_or_insert(line.number);
-                hidden += 1;
             }
         }
-        if let Some((first, last)) = gap.zip(self.lines.last()) {
-            out.push(not_shown(first, last.number));
+        if next < self.lines.len() {
+            out.push(not_shown(self.lines[next].number, self.lines[self.lines.len() - 1].number));
         }
+        let hidden = self.lines.len() - visible;
         if hidden == 0 {
             return Spelling::whole(&out);
         }
-        let mut routine: Vec<(&String, &Group)> = self.groups.iter().filter(|(_, group)| group.count >= ROUTINE).collect();
-        routine.sort_by(|one, other| other.1.count.cmp(&one.1.count).then(one.0.cmp(other.0)));
-        out.push("[all lines that came up often:]".to_owned());
-        out.extend(routine.iter().take(items.max(12)).map(|(shape, group)| group.sum(shape)));
+        // Of what is missing somewhere, how much there was of it.
+        let missing = |group: &&Group| group.entries.iter().any(|entry| !shown.contains(entry));
+        let mut routine: Vec<&Group> = self.groups.values().filter(missing).collect();
+        routine.sort_by_key(|group| (std::cmp::Reverse(group.entries.len()), group.entries[0]));
+        let rest = routine.split_off(routine.len().min(entries.len().max(12)));
+        out.push(format!("[all {} lines by kind, with * for what changes; L is the line of a value:]", self.lines.len()));
+        out.extend(routine.iter().map(|group| self.sum(group)));
+        if !rest.is_empty() {
+            let lines: usize = rest.iter().map(|group| group.entries.len()).sum();
+            out.push(format!("[{} more kinds with {lines} lines in all]", rest.len()));
+        }
         let mut spelling = Spelling::whole(&out);
         spelling.leave_out(format!("{hidden} of {} log lines", self.lines.len()));
         spelling
     }
-}
 
-impl Group<'_> {
-    /// `59 times INFO handled GET /items/* status=200 ms=*; ms 10 to 16; last at …`.
-    fn sum(&self, shape: &str) -> String {
-        let mut shape = shape.to_owned();
-        let mut ranges = String::new();
-        for (name, low, high, written) in &self.ranges {
-            if low < high {
-                ranges += &format!("; {name} {low} to {high}");
-            } else {
-                shape = shape.replacen(&format!("{name}=*"), &format!("{name}={written}"), 1);
+    /// `59 times INFO handled GET /items/* status=200 ms=*; ms 10 (L1) to 16 (L7); last at …`.
+    fn sum(&self, group: &Group) -> String {
+        let shape = &self.entries[group.entries[0]].shape;
+        let mut parts = shape.split(VALUE);
+        let mut text = parts.next().unwrap_or("").to_owned();
+        for (values, part) in group.values.iter().zip(parts) {
+            text += if values.same { values.written } else { "*" };
+            text += part;
+        }
+        let line = |place: usize| self.lines[self.entries[group.entries[place]].from].number;
+        for values in &group.values {
+            if let Some([low, high]) = values.ends() {
+                text += &format!("; {} {} (L{}) to {} (L{})", values.name, values.all[low], line(low), values.all[high], line(high));
             }
         }
-        format!("{} times {shape}{ranges}; last at {}", self.count, self.last)
+        match group.entries.len() {
+            1 => format!("once {text}; at {}", group.last),
+            count => format!("{count} times {text}; {} to {}", self.entries[group.entries[0]].time, group.last),
+        }
     }
 }
 
@@ -242,7 +403,7 @@ mod tests {
         let line = |n: usize| match n {
             17 => "2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9".to_owned(),
             _ if n > 100 => format!("2026-01-01T00:02:{:02}Z WARN slow answer id={n}", n % 60),
-            _ => format!("2026-01-01T00:00:{:02}Z INFO handled GET /items/{n} status=200 ms={}", n % 60, 10 + n % 7),
+            _ => format!("2026-01-01T00:00:{:02}Z INFO handled GET /items/{n} status={} ms={}", n % 60, if n == 30 { 503 } else { 200 }, 10 + n % 7),
         };
         (0..count).map(line).collect::<Vec<_>>().join("\n")
     }
@@ -250,16 +411,67 @@ mod tests {
     #[test]
     fn keeps_what_went_wrong_and_counts_the_rest() {
         assert_eq!(try_pass(&log(60), Room::ALL, count_routine).0, log(60));
-        let (short, left_out) = try_pass(&log(60), Room::new(500, 2000), count_routine);
+        let (short, left_out) = try_pass(&log(60), Room::new(560, 2000), count_routine);
         let tail: Vec<String> = log(60).lines().skip(52).map(str::to_owned).collect();
         assert_eq!(
             short,
             format!(
-                "2026-01-01T00:00:00Z INFO handled GET /items/0 status=200 ms=10\n[lines 2-17 not shown]\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n[lines 21-52 not shown]\n{}\n[all lines that came up often:]\n59 times INFO handled GET /items/* status=200 ms=*; ms 10 to 16; last at 2026-01-01T00:00:59Z",
+                "2026-01-01T00:00:00Z INFO handled GET /items/0 status=200 ms=10\n[lines 2-6 not shown]\n2026-01-01T00:00:06Z INFO handled GET /items/6 status=200 ms=16\n[lines 8-17 not shown]\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n[lines 21-32 not shown]\n2026-01-01T00:00:30Z INFO handled GET /items/30 status=503 ms=12\n[lines 34-52 not shown]\n{}\n[all 62 lines by kind, with * for what changes; L is the line of a value:]\n58 times INFO handled GET /items/* status=200 ms=*; ms 10 (L1) to 16 (L7); 2026-01-01T00:00:00Z to 2026-01-01T00:00:59Z",
                 tail.join("\n")
             )
         );
-        assert_eq!(left_out, ["48 of 62 log lines"]);
+        assert_eq!(left_out, ["46 of 62 log lines"]);
+    }
+
+    #[test]
+    fn a_failed_request_is_no_routine() {
+        let line = |n: usize| {
+            let status = if n % 40 == 7 { "500" } else { "200" };
+            format!("2026-01-01 10:{:02}:{:02},123 INFO web GET /api/orders/{n} {status} {}ms", n / 60, n % 60, n % 9)
+        };
+        let text: Vec<String> = (0..400).map(line).collect();
+        let (short, _) = try_pass(&text.join("\n"), Room::new(1500, 12_000), count_routine);
+        for n in (0..10).map(|part| part * 40 + 7) {
+            assert!(short.contains(&line(n)), "{n}: {short}");
+        }
+        assert!(
+            short.contains("\n390 times INFO web GET /api/orders/* 200 *;") || short.contains("\n390 times INFO web GET /api/orders/* 200 *ms;"),
+            "{short}"
+        );
+    }
+
+    #[test]
+    fn the_best_and_the_worst_value_are_shown() {
+        let line = |n: usize| {
+            let loss = 1.0 + (n as f64 - 90.0).abs() / 100.0;
+            format!("2026-01-01 10:{:02}:{:02} INFO epoch={n} val_loss={loss:.3} lr=0.1", n / 60, n % 60)
+        };
+        let text: Vec<String> = (1..=240).map(line).collect();
+        let (short, _) = try_pass(&text.join("\n"), Room::new(1200, 8000), count_routine);
+        assert!(short.contains(&line(90)) && short.contains(&line(240)), "{short}");
+        assert!(short.contains("; val_loss 1 (L90) to 2.5 (L240); "), "{short}");
+        assert!(short.contains(" lr=0.1; "), "{short}");
+    }
+
+    #[test]
+    fn a_trace_below_many_errors_is_shown_once() {
+        let trace = "  at pool.rs:9\n  at main.rs:4\n  at start.rs:1";
+        let line =
+            |n: usize| if n % 10 == 3 { format!("10:00:{:02} ERROR lost id={n}\n{trace}", n % 60) } else { format!("10:00:{:02} INFO handled id={n}", n % 60) };
+        let text: Vec<String> = (0..200).map(line).collect();
+        let (short, _) = try_pass(&text.join("\n"), Room::new(1000, 4000), count_routine);
+        assert_eq!(short.matches(trace).count(), 1, "{short}");
+        assert!(short.contains("ERROR lost id=13\n[then the same 3 lines as below line 4]"), "{short}");
+    }
+
+    #[test]
+    fn nothing_wrong_is_not_telling() {
+        for line in ["found 0 errors", "0 failed, 12 passed", "no warnings", "errors: 0", "a terrorist movie", "the best"] {
+            assert!(!is_telling(line), "{line}");
+        }
+        for line in ["1 error", "failed", "KeyError: 'x'", "java.io.IOException", "10 errors, 0 warnings", "error 0 of 3 found"] {
+            assert!(is_telling(line), "{line}");
+        }
     }
 
     #[test]
@@ -292,7 +504,7 @@ mod tests {
     fn a_common_warning_does_not_hide_a_rare_error() {
         let (short, _) = try_pass(&log(400), Room::new(400, 8000), count_routine);
         assert!(short.contains("\n2026-01-01T00:00:17Z ERROR lost the connection id=17\n  at main.rs:4\n  at pool.rs:9\n"), "{short}");
-        assert!(short.contains("\n299 times WARN slow answer id=*; id 101 to 399; last at 2026-01-01T00:02:39Z\n"), "{short}");
+        assert!(short.contains("\n299 times WARN slow answer id=*; 2026-01-01T00:02:41Z to 2026-01-01T00:02:39Z\n"), "{short}");
         assert!(short.matches("WARN slow").count() < 30, "{short}");
     }
 }
