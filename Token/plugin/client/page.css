@@ -1,0 +1,368 @@
+/*
+ * Sizes, radii and type follow DSH's own pages: the page frame is the one of
+ * Plugins and Tasks, cards and rows are Settings. Only DSH's tokens are used
+ * for colour.
+ */
+
+.token-page {
+  height: 100%;
+  overflow: auto;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  scrollbar-width: none;
+}
+
+.token-content {
+  --token-inset: clamp(24px, 4vw, 48px);
+
+  box-sizing: border-box;
+  max-width: calc(960px + 2 * var(--token-inset));
+  margin: 0 auto;
+  padding: 0 var(--token-inset) 48px;
+}
+
+/* As high as on DSH's own pages, where buttons stand beside the title. */
+.token-heading {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  margin-bottom: 32px;
+  padding-top: 28px;
+}
+
+[data-platform='darwin'] .token-heading {
+  padding-top: calc(28px + var(--dsh-frame-top-clearance, 0px));
+}
+
+.token-heading h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 28px;
+}
+
+.token-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.token-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.token-group h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.token-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* Cards and rows, as in Settings */
+
+.token-card {
+  padding: 0 16px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+}
+
+/* The figure moves under its text where both do not fit. A switch always fits. */
+.token-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding: 16px 0;
+}
+
+.token-row + .token-row {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.token-row-text {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 160px;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.token-row-title {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.token-hint,
+.token-error {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* DSH's red alone is too faint for text of this size. */
+.token-error {
+  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 85%, var(--dsw-alias-label-primary));
+}
+
+.token-figure {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 24px;
+}
+
+/* Daily tokens: what was left out is the point, what was read is the background to it */
+
+/* Holds the spoken line, which would otherwise belong to DSH's frame and not scroll with the page. */
+.token-chart {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 6px;
+}
+
+.token-plot:focus {
+  outline: none;
+}
+
+.token-plot:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 4px;
+}
+
+.token-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.token-legend-period {
+  min-width: 80px;
+}
+
+.token-legend-unit {
+  margin-left: auto;
+}
+
+.token-legend b {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.token-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+
+.token-swatch[data-series='left'],
+.token-bar [data-series='left'] {
+  background: var(--dsw-alias-chart-messages);
+}
+
+.token-swatch[data-series='read'],
+.token-bar [data-series='read'] {
+  background: var(--dsw-static-neutral-bluish-600);
+}
+
+.token-spoken {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.token-plot {
+  position: relative;
+  height: 160px;
+  margin: 8px 44px 24px 0;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.token-line {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.token-line span,
+.token-date {
+  position: absolute;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.token-line span {
+  left: calc(100% + 8px);
+  transform: translateY(-50%);
+}
+
+.token-date {
+  top: calc(100% + 6px);
+}
+
+.token-columns {
+  position: absolute;
+  display: flex;
+  inset: 0;
+}
+
+/* The whole column answers the pointer, not only the bar in it. */
+.token-column {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.token-column[data-picked] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.token-column[data-picked]::before {
+  position: absolute;
+  right: 0;
+  bottom: -3px;
+  left: 0;
+  height: 2px;
+  background: var(--dsw-alias-label-primary);
+  content: '';
+}
+
+.token-bar {
+  display: flex;
+  width: min(40px, 70%);
+  flex-direction: column-reverse;
+  gap: 2px;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-xs) var(--dsw-radius-xs) 0 0;
+}
+
+.token-bar span {
+  min-height: 1px;
+  flex: 1 1 0;
+}
+
+/* The same by tool */
+
+.token-more {
+  align-self: flex-start;
+  margin-left: -12px;
+}
+
+.token-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.token-table th,
+.token-table td {
+  padding: 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  font-weight: 400;
+  text-align: right;
+}
+
+.token-table thead th {
+  padding-block: 4px;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+
+.token-table tr > :first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.token-table tr > :last-child {
+  padding-right: 0;
+}
+
+/* On DSH's Plugins page */
+
+.token-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.token-summary h4,
+.token-summary p {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.token-summary p {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.token-summary > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.token-summary button {
+  --dsh-button-outline-color: var(--dsw-alias-border-l2);
+}
+
+@media (max-width: 767px) {
+  .token-content {
+    --token-inset: 20px;
+  }
+
+  /* On a line of its own, so that the chart keeps its place whatever the figures of a day are. */
+  .token-legend-period {
+    flex-basis: 100%;
+  }
+}
+
+/* In the contrast themes of Windows. The colours of the columns and of their legend are the chart itself. */
+@media (forced-colors: active) {
+  .token-swatch,
+  .token-bar [data-series] {
+    forced-color-adjust: none;
+  }
+
+  .token-column[data-picked] {
+    outline: 1px solid Highlight;
+  }
+}

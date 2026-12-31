@@ -2,7 +2,7 @@
   "name": "@kozu/dsh-token",
   "version": "0.1.0",
   "private": true,
-  "description": "Shortens what the model reads from tools, and keeps its answers and code short.",
+  "description": "Uses fewer tokens: the model reads a shorter version of what tools return, and is asked to keep its answers and code short.",
   "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",

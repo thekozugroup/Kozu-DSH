@@ -62,15 +62,15 @@ export function shortenResults(ctx, { engine, isOn, read }) {
   const warn = (error) => { ctx.logger.warn(`token: ${error}; the result stays as it is`) }
 
   /** Something may be left out only where the agent can open the complete output, and not while it does. @param {any} exec */
-  const mayLeaveOut = ({ name, agent, host, parent, arguments: args }) => {
+  const mayLeaveOut = ({ agent, host, parent, arguments: args }) => {
     const store = ctx.get('spillStore')
     const files = ctx.get('fs')
     return store?.root !== undefined && host === undefined
       // `read` opens files on the computer where the session runs.
       && (ctx.get('execHostPolicy')?.currentHost(agent.session).kind ?? 'local') === 'local'
       && (files === undefined || files.processPathFromHostPath(store.root) !== undefined)
-      // A program that runs commands can open files with them.
-      && (parent === undefined ? ['read', 'grep', 'bash', 'pwsh'].some(tool => ctx.tools.get(tool, agent) !== undefined) : kindOf(name) === 'commands')
+      // A program that runs a command can open the file with another one.
+      && (parent !== undefined || ['read', 'grep', 'bash', 'pwsh'].some(name => ctx.tools.get(name, agent) !== undefined))
       && savedBy(args) === undefined
   }
 

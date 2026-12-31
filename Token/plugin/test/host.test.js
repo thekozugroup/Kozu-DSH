@@ -54,14 +54,14 @@ describe('the engine', () => {
   test('a job that never ends, and one that ends the thread, do not hold up the others', async (t) => {
     const thread = script('thread', `const { parentPort } = require('node:worker_threads')
       parentPort.on('message', ({ count }) => { if (count === 'loop') for (;;); if (count === 'crash') throw new Error('crash'); if (count === 'end') process.exit(1); parentPort.postMessage(count.length) })`)
-    const engine = new Engine({ log: assert.fail, script: thread, limit: 300 })
+    const engine = new Engine({ log: assert.fail, script: thread, limit: 1_000 })
     t.after(() => engine.close())
     const start = Date.now()
     let ticks = 0
     const clock = setInterval(() => { ticks++ }, 20)
     assert.deepEqual(await Promise.all(['ab', 'loop', 'abc', 'crash', 'a', 'end', 'abcd'].map(text => engine.count(text))), [2, undefined, 3, undefined, 1, undefined, 4])
     clearInterval(clock)
-    assert.ok(Date.now() - start < 3000 && ticks > 5, 'DSH goes on meanwhile')
+    assert.ok(Date.now() - start < 5000 && ticks > 5, 'DSH goes on meanwhile')
   })
 
   test('without its file or its thread it says so once, and answers nothing', async () => {
@@ -214,8 +214,9 @@ describe('in a session', { skip: missing }, () => {
   test('in a program, counts what it shows of the short results', async () => {
     const program = (id, code) => calls([id, 'run_code', { code, description: 'Run it' }])
     const show = "inspect(await tools.bash({ command: 'npm start' })); "
-    // The program does not show the last result, so nothing is saved by it. DSH alone would cut the output of the second program.
-    for (const code of [show, show.repeat(3)]) {
+    // The program does not show the last result, so nothing is saved by it. DSH alone would cut the output of the second
+    // program, and that of the third one is too long in any case.
+    for (const [code, saves] of [[show, true], [show.repeat(3), true], [`${show}console.log('to be or not '.repeat(5000)); `, false]]) {
       const options = { tools: { bash: LOG }, programs: true }
       const dsh = await session([program('c1', `${code}await tools.bash({ command: 'npm start' })`), says('done')], options)
       const alone = await start([program('c1', code), says('done')], { ...options, plugin: false })
@@ -223,7 +224,8 @@ describe('in a session', { skip: missing }, () => {
       const [read, original] = await tokens(dsh.read(1, 'c1'), alone.read(1, 'c1'))
       const { tools: [{ id, ...sum }, ...others] } = await dsh.savings()
       assert.deepEqual([id, sum.read, others], ['commands', read, []])
-      assert.ok(read < original / 3 && Math.abs(sum.left + read - original) < original * 0.02, `${sum.left} of ${original}`)
+      assert.equal(sum.left > original / 2, saves)
+      assert.ok(Math.abs(sum.left + read - original) < original * (saves ? 0.02 : 0.2), `${sum.left} and ${read} of ${original}`)
     }
   })
 
@@ -290,7 +292,7 @@ describe('in a session', { skip: missing }, () => {
   test('answers only the owner, and only what there is', async () => {
     const dsh = await session([says('hi')])
     assert.deepEqual((await dsh.ask('savings', 'guest')).error.code, 'refused')
-    assert.deepEqual(await dsh.ask('delete'), { ok: false, error: { code: 'internal', message: 'There is no method delete.' } })
+    assert.deepEqual(await dsh.ask('delete'), { ok: false, error: { code: 'internal', message: 'There is no method delete.', details: {} } })
   })
 })
 

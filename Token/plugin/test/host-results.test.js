@@ -432,6 +432,14 @@ describe('programs that call tools', { skip: missing }, () => {
     assert.equal(dsh.chat('c1'), read)
   })
 
+  test('what another plugin writes into the chat stays there', async () => {
+    const code = "inspect(await tools.bash({ command: 'npm start' }))"
+    const dsh = await start([calls(['c1', 'run_code', { code, description: 'Run it' }]), says('done')], { tools: { bash: LOG }, programs: true })
+    dsh.ctx.on('tools/ptc-dispatch-log', async () => [{ type: 'text', text: 'not for the chat' }])
+    await dsh.send('go')
+    assert.deepEqual(dsh.events().filter(({ type }) => type === 'tool/ptc-dispatch').map(({ data }) => plain(data.content)), ['not for the chat'])
+  })
+
   test('what a program takes out of a result itself stays, letter by letter', async () => {
     const text = JSON.stringify({ scripts: Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`step ${index}`, `node build.js ${index}`])) }, null, 2)
     const dsh = await run("console.log((await tools.bash({ command: 'node -p x' })).text)", { bash: text })
