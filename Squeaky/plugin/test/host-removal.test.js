@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import { test } from 'node:test'
 import { at, read, settle, write } from './setup.js'
@@ -24,7 +24,7 @@ function setup(fill) {
   engine.answers.remove = ({ path }) => {
     const trash = at('trash', basename(path))
     renameSync(path, trash)
-    return { trash, freed: 5, trashed: 100, at: 77, report: report(path) }
+    return { trash, inode: String(statSync(trash).ino), freed: 5, trashed: 100, at: 77, report: report(path) }
   }
   engine.answers.restore = ({ from, to }) => { renameSync(from, to); return null }
   const folder = at('data', 'squeaky')
@@ -150,6 +150,20 @@ test('the list says when the Trash was emptied', async () => {
   assert.deepEqual((await removal.shown()).map(({ place }) => place), ['gone'])
   await removal.dismiss(id)
   assert.deepEqual([await removal.shown(), codes(await removal.restore([id]))], [[], ['missing']])
+})
+
+test('another folder that has the name in the Trash by now is not brought back instead', async () => {
+  const { dsh, engine, removal } = setup()
+  const { done } = await removal.remove([item('a')])
+  // Made before the other one goes, which could get its number otherwise.
+  mkdirSync(at('trash', 'new'))
+  rmSync(at('trash', 'a'), { recursive: true })
+  renameSync(at('trash', 'new'), at('trash', 'a'))
+  assert.deepEqual((await removal.shown()).map(({ place }) => place), ['gone'])
+  mkdirSync(work('a'))
+  assert.deepEqual([codes(await removal.restore(done)), dsh.titles, existsSync(at('trash', 'a'))], [[], ['a', 'b'], true], 'the project was put back by hand')
+  await removal.restore((await removal.remove([item('b')])).done)
+  assert.deepEqual(engine.asked('restore').map(({ from, inode }) => [from, typeof inode]), [[at('trash', 'b'), 'string']], 'the engine compares it once more')
 })
 
 test('a Host that ended halfway is finished or undone at the next start', async () => {

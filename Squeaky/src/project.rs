@@ -66,7 +66,7 @@ pub enum Kind {
     Unfinished,
     NoCommits,
     NoServer,
-    /// Every remote is a folder on this computer.
+    /// Every remote is on this computer.
     LocalServer,
     /// Another repository in this one.
     Inside,

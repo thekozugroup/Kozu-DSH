@@ -12,7 +12,7 @@ import { execFile, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { chmod, copyFile, cp, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, cp, mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -82,9 +82,6 @@ class Program {
 }
 
 export class Lab {
-  /** Places in the Trash that the tests filled. */
-  trashed = new Set()
-
   /** @param {object} [settings] - of the plugin. */
   static async open(settings = {}) {
     const lab = new Lab()
@@ -169,7 +166,11 @@ export class Lab {
     await this.stop()
     await this.model?.stop()
     await this.git?.leave().catch(() => {})
-    for (const place of this.trashed) await rm(place, { recursive: true, force: true }).catch(() => {})
+    if (process.platform === 'darwin') for (const { trash, inode } of await this.kept('removed.json').catch(() => [])) {
+      // Another lab can have put something else there under the same name.
+      const there = trash === null ? undefined : await stat(trash, { bigint: true }).catch(() => undefined)
+      if (there !== undefined && String(there.ino) === inode) await rm(trash, { recursive: true, force: true }).catch(() => {})
+    }
     if (process.env.LAB_KEEP === '1') console.log(`kept ${this.folder}`)
     else await rm(this.folder, { recursive: true, force: true })
   }
@@ -180,7 +181,6 @@ export class Lab {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload }),
     })
     const { result } = await response.json()
-    if (process.platform === 'darwin' && (method === 'remove' || method === 'cleanup.use')) await this.#note()
     if (!result.ok) throw Object.assign(new Error(`${method}: ${result.error.code}: ${result.error.message}`), result.error)
     return result.value
   }
@@ -188,10 +188,6 @@ export class Lab {
   /** What Squeaky keeps in a file. */
   async kept(name) {
     return JSON.parse(await readFile(join(this.env.DSH_HOME, 'data', 'squeaky', name), 'utf8'))
-  }
-
-  async #note() {
-    for (const { trash } of await this.kept('removed.json').catch(() => [])) if (trash !== null) this.trashed.add(trash)
   }
 
   /** The view, once nothing is going on any more. */

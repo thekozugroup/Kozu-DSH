@@ -79,7 +79,7 @@ export const en = {
   unfinished: 'Git is in the middle of a merge, rebase or similar.',
   noCommits: 'Nothing is committed yet.',
   noServer: 'It is not connected to a server like GitHub.',
-  localServer: 'It is only pushed to a folder on {here}.',
+  localServer: 'It is only pushed to another place on {here}.',
   'inside.one': 'A project inside it is not backed up.',
   'inside.other': '{count} projects inside it are not backed up.',
   'checkouts.one': 'Another checkout needs this folder.',

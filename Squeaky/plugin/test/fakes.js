@@ -12,7 +12,7 @@ export class Engine {
     'scratch.list': [], 'scratch.close': ({ names }) => ({ count: names.length, bytes: names.length * 10 }), 'scratch.open': ({ names }) => names.map(name => `${this.base}/${name}`),
     strays: { count: 0, bytes: 0 }, leftovers: { count: 0, bytes: 0 }, restore: null,
     check: params => report(params.path, { quick: params.quick === true }),
-    remove: ({ path }) => ({ trash: `/trash/${path.split('/').at(-1)}`, freed: 5, trashed: 100, at: 77, report: report(path) }),
+    remove: ({ path }) => ({ trash: `/trash/${path.split('/').at(-1)}`, inode: '7', freed: 5, trashed: 100, at: 77, report: report(path) }),
     clear: { bytes: 9, gone: ['node_modules'], kept: [] }, discard: { bytes: 1, gone: ['tmp_x.py'], kept: [] },
   }
 

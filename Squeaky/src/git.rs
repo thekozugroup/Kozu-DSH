@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsStr;
+use std::net::IpAddr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -314,7 +315,7 @@ fn is_plain_ssh(command: &str) -> bool {
 pub struct Remote {
     /// The address, for Git alone: it can hold a password.
     pub address: String,
-    /// The server's name, or nothing when it is a folder on this computer.
+    /// The server's name, or nothing when it is on this computer.
     pub host: Option<String>,
     /// The project's name there, such as `alex/solar-tracker`.
     pub project: String,
@@ -323,8 +324,19 @@ pub struct Remote {
 impl Remote {
     fn at(address: &str) -> Self {
         let (host, project) = place(address);
-        Self { address: address.to_owned(), host, project }
+        Self { address: address.to_owned(), host: host.filter(|host| !is_here(host)), project }
     }
+}
+
+/// Whether the name of a server stands for this computer.
+fn is_here(server: &str) -> bool {
+    let server = server.trim_matches(['[', ']']).to_lowercase();
+    let own = rustix::system::uname().nodename().to_string_lossy().to_lowercase();
+    let short = own.split('.').next().unwrap_or_default();
+    server == "localhost"
+        || server.ends_with(".localhost")
+        || server.parse::<IpAddr>().is_ok_and(|address| address.is_loopback() || address.is_unspecified())
+        || !short.is_empty() && (server == own || server == short || server == format!("{short}.local"))
 }
 
 /// The server and the project in a Git address, without the name and password
@@ -442,6 +454,25 @@ mod tests {
         assert_eq!(at("../solar").0, "here");
         assert_eq!(at("./odd:name").0, "here");
         assert_eq!(at("file:///Volumes/Backup/solar.git").0, "here");
+    }
+
+    #[test]
+    fn a_server_on_this_computer_is_none() {
+        let own = rustix::system::uname().nodename().to_string_lossy().into_owned();
+        for address in [
+            "http://localhost:3000/alex/solar.git",
+            "ssh://git@127.0.0.1:2222/alex/solar.git",
+            "http://[::1]:3000/alex/solar.git",
+            "git@LOCALHOST:alex/solar.git",
+            &format!("ssh://{own}/srv/solar.git"),
+        ] {
+            assert_eq!(Remote::at(address).host, None, "{address}");
+        }
+        for address in
+            ["http://192.168.1.20:3000/alex/solar.git", "git@localhost.example.com:alex/solar.git", "work:solar"]
+        {
+            assert!(Remote::at(address).host.is_some(), "{address}");
+        }
     }
 
     #[test]

@@ -25,6 +25,7 @@ const REMEMBERED = 50
  * @property {number} at
  * @property {{ id: string, title: string, folders: string[], threads: string[], archived: string[] }[]} uses - what DSH had. `archived`: the threads that were archived for this.
  * @property {string | null} trash
+ * @property {string | null} inode - tells the folder from another one with its name.
  * @property {number} bytes
  * @property {{ host: string, project: string, branch: string } | null} server
  * @property {string | null} commit
@@ -34,8 +35,11 @@ const REMEMBERED = 50
 /**
  * Whether something is there. Nothing: macOS does not let us see, as in the Trash.
  * @param {string} path
+ * @param {string | null} [inode] - of the one that is meant. Another one can have its name by now.
  */
-const exists = path => stat(path).then(() => true, error => error.code === 'ENOENT' || error.code === 'ENOTDIR' ? false : undefined)
+const exists = (path, inode) => stat(path, { bigint: true }).then(
+  about => inode == null || String(about.ino) === inode,
+  error => error.code === 'ENOENT' || error.code === 'ENOTDIR' ? false : undefined)
 
 /** @param {number} program */
 const runs = (program) => {
@@ -77,8 +81,8 @@ export class Removal {
 
   /** The same for the page. @returns {Promise<import('../client/types.ts').Removed[]>} */
   async shown() {
-    return Promise.all((await this.removed()).map(async ({ id, title, path, at, bytes, server, commit, trash, byHand = false }) => {
-      const gone = trash !== null && await exists(trash) === false && await exists(path) === false
+    return Promise.all((await this.removed()).map(async ({ id, title, path, at, bytes, server, commit, trash, inode, byHand = false }) => {
+      const gone = trash !== null && await exists(trash, inode) === false && await exists(path) === false
       return { id, title, path, at, bytes, server, commit, byHand: byHand && !gone, place: gone ? 'gone' : trash === null ? 'hidden' : 'trash' }
     }))
   }
@@ -123,7 +127,7 @@ export class Removal {
     /** @type {Entry} */
     const entry = {
       id: randomUUID(), done: false, by: process.pid, title: folder.title, path: folder.path, at: Date.now(),
-      uses: folder.uses.map(use => ({ ...use, archived: [] })), trash: null, bytes: 0, server: null, commit: null,
+      uses: folder.uses.map(use => ({ ...use, archived: [] })), trash: null, inode: null, bytes: 0, server: null, commit: null,
     }
     await this.#write(entry)
     let moved = false
@@ -131,11 +135,11 @@ export class Removal {
     try {
       await this.#archive(entry, folder)
       await this.#write(entry)
-      const { trash, trashed, at, report, ...removed } = await this.core.request('remove', { ...await this.about(folder.path), seen })
+      const { trash, inode, trashed, at, report, ...removed } = await this.core.request('remove', { ...await this.about(folder.path), seen })
       moved = true
       freed = removed.freed
       const { server, commit } = report
-      Object.assign(entry, { done: true, trash, bytes: trashed, at, server: server && { host: server.host, project: server.project, branch: server.branch }, commit: commit?.id ?? null })
+      Object.assign(entry, { done: true, trash, inode, bytes: trashed, at, server: server && { host: server.host, project: server.project, branch: server.branch }, commit: commit?.id ?? null })
       await this.#write(entry)
     } catch (error) {
       if (!moved) await this.#undo(entry)
@@ -251,8 +255,8 @@ export class Removal {
     try {
       if (await exists(entry.path) === false) {
         if (entry.trash === null) throw squeakyError('refused', 'It is not known where in the Trash it is')
-        await this.core.request('restore', { from: entry.trash, to: entry.path })
-      } else if (entry.trash !== null && await exists(entry.trash) === true) {
+        await this.core.request('restore', { from: entry.trash, to: entry.path, inode: entry.inode })
+      } else if (entry.trash !== null && await exists(entry.trash, entry.inode) === true) {
         throw squeakyError('exists', 'There is something else in its place now')
       }
       // Else somebody put it back in Finder, and only DSH has to learn of it.

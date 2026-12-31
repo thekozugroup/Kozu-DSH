@@ -40,7 +40,9 @@ fn a_project_goes_to_the_trash_and_comes_back() {
     );
     assert_eq!(fs::read_dir(lab.root.join("work/gone")).unwrap().count(), 0);
 
-    lab.call("restore", json!({ "from": trash, "to": project })).unwrap();
+    let restore = |inode: &str| lab.call("restore", json!({ "from": trash, "to": project, "inode": inode }));
+    assert_eq!(restore("1").unwrap_err()["code"], "missing", "another folder has its name in the Trash by now");
+    restore(removed["inode"].as_str().unwrap()).unwrap();
     assert_eq!(fs::read_to_string(project.join(".env")).unwrap(), "KEY=1");
     assert_eq!(lab.call("restore", json!({ "from": trash, "to": project })).unwrap_err()["code"], "exists");
     fs::rename(&project, lab.root.join("moved")).unwrap();

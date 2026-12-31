@@ -17,6 +17,7 @@
     "bin",
     "lib",
     "locale",
+    "docs",
     "cordis.patch.yml",
     "icon.svg",
     "LICENSE"

@@ -2,6 +2,7 @@
 //! a project, or scripts that nobody needs any more. Each time everything is
 //! looked at once more, right before.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -16,6 +17,8 @@ use crate::{Failure, Result, busy, guard, trash};
 pub struct Removed {
     /// Where the folder is in the Trash, if that is known.
     pub trash: Option<String>,
+    /// Tells it from another folder that has this name in the Trash later.
+    pub inode: Option<String>,
     /// What the disk got back at once, from caches.
     pub freed: u64,
     /// What it gets back once the Trash is emptied.
@@ -47,8 +50,15 @@ pub fn remove(git: &Git, folder: &Path, seen: &str, options: &Options, aside: &P
     let again = check(git, folder, &Options { ask: Ask::Unless(report.answers.clone()), ..*options })?;
     ready(&again, seen)?;
     let place = trash::discard(folder)?;
+    let inode = place.as_deref().and_then(inode);
     let trash = place.map(|place| place.to_string_lossy().into_owned());
-    Ok(Removed { trash, freed, trashed: again.bytes, at: now(), report })
+    Ok(Removed { trash, inode, freed, trashed: again.bytes, at: now(), report })
+}
+
+/// A folder keeps this number when it is moved. As text, because JavaScript
+/// cannot keep all of it as a number.
+fn inode(folder: &Path) -> Option<String> {
+    std::fs::symlink_metadata(folder).ok().map(|about| about.ino().to_string())
 }
 
 fn ready(report: &Report, seen: &str) -> Result<()> {
@@ -132,12 +142,14 @@ pub fn discard(git: &Git, folder: &Path, named: &[String], options: &Options) ->
     Ok(cleared)
 }
 
-/// Bring a folder back from the Trash.
-pub fn restore(from: &Path, to: &Path) -> Result<()> {
+/// Bring a folder back from the Trash. Another one can be there under its name
+/// by now, which `known` rules out.
+pub fn restore(from: &Path, to: &Path, known: Option<&str>) -> Result<()> {
     if std::fs::symlink_metadata(to).is_ok() {
         return Err(Failure::new("exists", "There is something else in its place now"));
     }
-    if std::fs::symlink_metadata(from).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+    let gone = std::fs::symlink_metadata(from).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if gone || known.zip(inode(from)).is_some_and(|(known, there)| known != there) {
         return Err(Failure::new("missing", "It is not in the Trash any more"));
     }
     if let Some(parent) = to.parent() {

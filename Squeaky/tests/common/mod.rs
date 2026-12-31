@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -31,8 +31,9 @@ pub struct Lab {
     input: ChildStdin,
     answers: Receiver<Value>,
     last: Cell<u64>,
-    /// On a Mac that is the Trash of whoever runs the tests.
-    trashed: RefCell<Vec<PathBuf>>,
+    /// On a Mac that is the Trash of whoever runs the tests. Each with its number,
+    /// because something else can have the name there by the end of a test.
+    trashed: RefCell<Vec<(PathBuf, u64)>>,
 }
 
 impl Lab {
@@ -142,7 +143,9 @@ impl Lab {
         let id = self.send(method, params);
         let answer = self.answers.recv_timeout(Duration::from_secs(60)).unwrap();
         assert_eq!(answer["id"], id);
-        self.trashed.borrow_mut().extend(answer["value"]["trash"].as_str().map(PathBuf::from));
+        if let Some(place) = answer["value"]["trash"].as_str().map(PathBuf::from) {
+            self.trashed.borrow_mut().extend(number(&place).map(|number| (place, number)));
+        }
         if answer["ok"] == true { Ok(answer["value"].clone()) } else { Err(answer["error"].clone()) }
     }
 
@@ -180,10 +183,17 @@ impl Drop for Lab {
     fn drop(&mut self) {
         let _ = self.engine.kill();
         let _ = self.engine.wait();
-        for folder in self.trashed.get_mut() {
-            let _ = fs::remove_dir_all(folder);
+        for (folder, own) in self.trashed.get_mut() {
+            if number(folder) == Some(*own) {
+                let _ = fs::remove_dir_all(folder);
+            }
         }
     }
+}
+
+/// A folder keeps it wherever it is moved to.
+fn number(folder: &Path) -> Option<u64> {
+    fs::symlink_metadata(folder).ok().map(|about| about.ino())
 }
 
 fn idle_input() -> ChildStdin {

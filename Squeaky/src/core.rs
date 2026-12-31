@@ -76,6 +76,7 @@ struct Named {
 struct Restore {
     from: PathBuf,
     to: PathBuf,
+    inode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -181,9 +182,9 @@ impl Core {
                 })
             }
             "restore" => {
-                let Restore { from, to } = read(params)?;
+                let Restore { from, to, inode } = read(params)?;
                 let _turn = self.removing.take();
-                removal::restore(&from, &to).map(|()| Value::Null)
+                removal::restore(&from, &to, inode.as_deref()).map(|()| Value::Null)
             }
             "scratch.open" => {
                 let Threads { names } = read(params)?;

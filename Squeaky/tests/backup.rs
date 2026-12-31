@@ -384,6 +384,8 @@ fn a_project_without_a_server_is_only_here() {
     lab.git(&project, &["remote", "add", "origin", lab.on_server("solar").to_str().unwrap()]);
     lab.git(&project, &["fetch", "--quiet"]);
     only_here(&lab.check(&project), &[("localServer", 1)]);
+    lab.git(&project, &["remote", "set-url", "origin", "http://localhost:3000/alex/solar.git"]);
+    only_here(&lab.check(&project), &[("localServer", 1)]);
 }
 
 #[test]
@@ -847,10 +849,10 @@ fn a_history_of_another_tool_is_not_judged() {
 fn a_password_in_an_address_is_never_told() {
     let lab = Lab::new();
     let project = lab.project("solar");
-    lab.git(&project, &["remote", "set-url", "origin", "https://alex:hunter2@127.0.0.1:9/alex/solar.git"]);
+    lab.git(&project, &["remote", "set-url", "origin", "https://alex:hunter2@git.invalid/alex/solar.git"]);
     let report = lab.check(&project);
     unknown(&report, &["offline"]);
-    assert_eq!(report["server"]["host"], "127.0.0.1");
+    assert_eq!(report["server"]["host"], "git.invalid");
     assert!(!report.to_string().contains("hunter2"), "{report:#}");
 }
 

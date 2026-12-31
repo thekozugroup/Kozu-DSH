@@ -17,9 +17,12 @@ export async function openPage(lab, { scheme = 'light', width = 1280, height = 8
   try {
     const page = await browser.newPage({ colorScheme: scheme, viewport: { width, height }, deviceScaleFactor: scale, locale: 'en-US' })
     page.setDefaultTimeout(10_000)
-    /** What the page wrote to the console. @type {string[]} */
+    /** What the page wrote to the console, without DSH's own word that a slow computer keeps it waiting. @type {string[]} */
     const said = []
-    page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) said.push(message.text().slice(0, 300)) })
+    page.on('console', (message) => {
+      const text = message.text().slice(0, 300)
+      if (['error', 'warning'].includes(message.type()) && !text.startsWith('[connection] ')) said.push(text)
+    })
     page.on('pageerror', (error) => { said.push(String(error.stack).slice(0, 600)) })
     await page.goto(lab.address)
     // DSH greets everybody once, a moment after the rest of the page is there.

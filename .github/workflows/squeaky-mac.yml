@@ -76,6 +76,9 @@ jobs:
       - name: Pictures
         if: always()
         run: node .github/lab/pictures.mjs "$RUNNER_TEMP/pictures"
+      - name: Pictures for the guide
+        if: always() && matrix.os == 'macos-latest'
+        run: node .github/lab/guide.mjs "$RUNNER_TEMP/pictures/guide"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
