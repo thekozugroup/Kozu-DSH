@@ -110,8 +110,8 @@ const remove = async (title) => {
 
 test('a project goes to the Trash with its threads, and comes back', async () => {
   const before = await lab.sidebar()
-  const { done: [{ id }], bytes } = await remove('solar-tracker')
-  assert.ok(bytes > 200_000, 'with its caches')
+  const { done: [{ id }], bytes, freed } = await remove('solar-tracker')
+  assert.ok(freed > 200_000 && bytes > 0, `${freed} bytes of caches and ${bytes} others`)
   const gone = await lab.sidebar()
   assert.deepEqual([gone.projects.includes('solar-tracker'), gone.archived], [false, [made['solar-tracker'].id]])
   const [entry] = (await lab.view()).removed

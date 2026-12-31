@@ -19,8 +19,8 @@
 | --- | --- |
 | **Files** | Nothing is changed or new, also in projects inside it |
 | **Commits** | Every commit of every branch and tag is on a server such as GitHub, and nothing is stashed. Squeaky asks the server itself |
-| **Private files** | Always. Keys, passwords, `.env` files and files with personal data never belong in Git. Squeaky lists them, because they are only on this Mac |
-| **Ignored files** | Always. They are what `.gitignore` leaves out. Squeaky lists them too |
+| **Private files** | Always. Keys, passwords, `.env` files, address books, mailboxes and database dumps never belong in Git. Squeaky lists them, because they are only on this Mac |
+| **Ignored files** | Always. They are what `.gitignore` leaves out. Squeaky lists them too, except caches |
 
 What cannot be checked, for example while you are offline, does not count as backed up.
 
@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/thekozugroup/Kozu-DSH/plugins/insta
 
 [Before you install](../README.md#before-you-install) lists what your Mac needs.
 
-**Squeaky** is then in DSH's **Settings**. It removes nothing until you ask for it or turn on regular cleanup.
+**Squeaky** is then in DSH's **Settings**. It gives every thread a temporary folder, and deletes that folder with the thread. It removes nothing else until you ask for it or turn on regular cleanup.
 
 ## Set up
 
@@ -53,7 +53,7 @@ Squeaky then looks at every project. A check mark appears beside each thread who
 
 ### 2. Add private names of your own
 
-Squeaky knows the usual names of private files. If you have others that must never go into Git, choose **Edit…** beside **Your own names**. For example, `customers-*.csv` stands for every file with a name that starts and ends like this.
+Squeaky knows the usual names of private files. If you have others that must never go into Git, choose **Edit…** beside **Private names**. For example, `customers-*.csv` stands for every file with a name that starts and ends like this.
 
 ### 3. Choose what is cleaned up by itself
 
@@ -73,16 +73,24 @@ Open the **Cleanup** tab, and choose how often under **Clean up**. It is set to 
 
 ## Use
 
+### Projects
+
 - **See what is missing.** The line under a project's name says what is only on this Mac. The arrow beside it opens the last commit, the last push, and what the server has.
-- **Remove projects.** Select them under **Backed up** and choose **Move to Trash…**. Squeaky checks them once more before they go. Their threads are archived, and their caches are deleted right away.
-- **Bring one back.** Choose **Undo** in the message, or later **Put back** under **Recently removed**. Its threads come back too.
-- **Clear caches.** Open the **…** menu of a project and choose **Clear caches**.
-- **Keep projects free of temporary files.** Every thread has a temporary folder, and DeepSeek is told to use it. It is deleted ten minutes after you archive the thread. **Clear** on the **Cleanup** tab empties the folders of all threads that are not working.
-- **Clear away throwaway scripts.** Switch this on, and test scripts that a thread left in a project go to the Trash when you archive the thread. Only files that the thread made itself, that are not in Git, and whose names look like a test, such as `tmp_check.py`.
+- **Back a project up.** Open its **…** menu and choose **Back up in a new thread…**. The message to the agent is written for you. Read it, then send it.
+- **Tell Squeaky that a new file is private.** Open the details of the project and choose **Count as private…** beside **New files**.
+- **Remove projects.** Select them under **Backed up** and choose **Move to Trash…**, or press **Command-Delete**. Squeaky checks them once more before they go. Their threads are archived, and their caches are deleted right away.
+- **Bring one back.** Choose **Undo** in the message, or press **Command-Z** while you see it. Later, choose **Put back** under **Recently removed**. Its threads come back too.
+- **Bring one back after you emptied the Trash.** Under **Recently removed**, open its **…** menu, choose **Copy clone command**, and paste the command into **Terminal**. Then choose **Put back**, and its threads return.
+
+### Temporary files and caches
+
+- **Temporary folders.** Every thread has one, and the agent is asked to keep its scratch files there. The folder is deleted ten minutes after you archive the thread. **Clear** beside **Temporary files of threads** on the **Cleanup** tab empties those of all threads that are not working.
+- **Throwaway scripts.** Switch on **Clear away throwaway scripts**. When you archive a thread, files that it made in the system's temporary folder then go to the Trash. So do files that it made in a project, if they are not in Git and their names look like a test, such as `tmp_check.py`.
+- **Caches.** Choose **Clear…** beside **Caches of projects** on the **Cleanup** tab, and pick the projects. For a single one, open its **…** menu and choose **Clear caches**.
 
 ## Good to know
 
-- **Save private files first.** Before a project goes, Squeaky names what is only on this Mac, such as `.env` files and tags you never pushed. It goes to the Trash with the project.
+- **Save private files first.** Before a project goes, Squeaky names what is only on this Mac, such as `.env` files and tags you never pushed. It goes to the Trash with the project, and a clone does not bring it back.
 - **Deleted threads do not come back.** Only regular cleanup deletes threads. Removing a project archives them.
 - **The space is free once you empty the Trash.** Squeaky never does that.
 - **macOS can keep the Trash to itself.** Then only Finder may take a project out again. Squeaky opens Finder and shows you the folder. Drag it back to where it was, and its threads return by themselves.
@@ -104,7 +112,12 @@ Open the **Cleanup** tab, and choose how often under **Clean up**. It is set to 
 
 To update, choose **Update** beside **Squeaky** in [Discover](../README.md#updates). Settings and the list of removed projects are kept.
 
-To remove Squeaky, open **Plugins**, **Squeaky**, and choose **Uninstall** in the **…** menu. Projects that are in the Trash stay there. Take the ones you want back out of it first.
+To remove Squeaky:
+
+1. Under **Recently removed**, choose **Put back** for each project you still want. The others stay in the Trash.
+2. On the **Cleanup** tab, choose **Clear** beside **Temporary files of threads**.
+3. Open **Plugins**, **Squeaky**, and choose **Uninstall** in the **…** menu.
+4. What Squeaky wrote down stays in `~/.dsh/data/squeaky` and `~/.dsh/cache/squeaky`. You can delete both folders.
 
 ---
 
