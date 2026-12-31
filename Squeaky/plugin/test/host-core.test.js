@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { afterEach, beforeEach, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Core } from '../lib/core.js'
-import { at } from './setup.js'
+import { at, settle } from './setup.js'
 
 const command = fileURLToPath(new URL('./fake-core.js', import.meta.url))
 const language = process.env.LANG
@@ -71,17 +72,62 @@ test('a program that cannot start is a problem of Squeaky alone', async () => {
   await assert.rejects(core.request('echo'), { code: 'core_unavailable', message: /no folder/ })
 })
 
+test('one that cannot start is reported once, and somebody who needs it does not wait for the next attempt', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
+  make({ command: '/nowhere/dsh-squeaky' })
+  const failed = async () => { while (core.problem === null) await settle() }
+  await failed()
+  for (const wait of [1000, 2000, 4000, 8000]) {
+    t.mock.timers.tick(wait - 1)
+    assert.match(core.problem, /ENOENT/)
+    t.mock.timers.tick(1)
+    assert.equal(core.problem, null, `it is tried again after ${wait} ms`)
+    await failed()
+  }
+  assert.equal(said.length, 1)
+
+  core.options.command = command
+  core.wake()
+  assert.match(core.problem, /ENOENT/, 'it was tried a moment ago')
+  t.mock.timers.tick(5000)
+  core.wake()
+  assert.equal(core.problem, null)
+  assert.equal((await core.request('echo', { path: '/d' })).path, '/d')
+  core.wake()
+  assert.equal(journal().match(/start/g).length, 1, 'it runs already')
+})
+
 test('a line that is no answer disturbs nobody, and is not repeated in the log', async () => {
   make()
   assert.equal(await core.request('garbage'), 'after')
   assert.equal(said.length, 1)
   assert.doesNotMatch(said[0], /not json/)
+  await assert.rejects(core.request('odd'), { code: 'internal' }, 'nobody waits for ever for one that is meant for them')
+})
+
+test('nobody waits for ever, except for something that cannot be stopped halfway', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  make()
+  const ends = []
+  // The stand-in answers neither.
+  const wait = method => core.request(method).then(() => {}, ({ code }) => { ends.push([method, code]) })
+  void wait('check')
+  void wait('remove')
+  t.mock.timers.tick(600_000)
+  await settle()
+  assert.deepEqual(ends, [['check', 'core_unavailable']])
+})
+
+test('what ends everything in a terminal leaves the engine to DSH', async () => {
+  make()
+  const pid = await core.request('pid')
+  const group = execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' })
+  assert.equal(Number(group), pid, 'Ctrl-C reaches only the group of DSH')
 })
 
 test('a program that lost its permission to run gets it back', async () => {
   const copy = at('dsh-squeaky')
   copyFileSync(command, copy)
-  const { chmodSync } = await import('node:fs')
   chmodSync(copy, 0o644)
   make({ command: copy })
   assert.equal((await core.request('echo', { path: '/c' })).path, '/c')
@@ -91,7 +137,9 @@ test('a program that lost its permission to run gets it back', async () => {
 test('the engine ends with DSH, even one that does not want to', async () => {
   make()
   await core.request('echo')
+  assert.equal(core.stopped, false)
   await core.stop()
+  assert.equal(core.stopped, true)
   assert.match(journal(), /end\n$/)
   await assert.rejects(core.request('echo'), { code: 'core_unavailable' })
   process.env.LANG = 'stubborn'

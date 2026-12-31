@@ -3,20 +3,30 @@
 import { reason } from './failure.js'
 import { isRecord, list, Stored } from './store.js'
 
-/** Walking through folders is work for the disk, and the engine does no more than four at a time. */
+/** Walking through folders is work for the disk. The engine looks at one more at a time, which is for those that cannot wait. */
 const AT_ONCE = 3
-/** While somebody looks at the list, what it says is not older than this. */
-const RECENT_MS = 120_000
+/** How old a report may be: while somebody looks at the list, and while they only see the marks in the sidebar. */
+const RECENT_MS = { list: 120_000, marks: 900_000 }
 /** Sizes of caches are measured again after a day. */
 const MEASURED_MS = 86_400_000
 /** A server that did not answer is asked again, but not all the time. */
-const RETRY_MS = 30_000
+const RETRY_MS = 60_000
 
-/** @typedef {import('../client/types.ts').Report & { answers: unknown[], measuredAt: number }} Full - a report with what only this half needs. */
-/** @typedef {{ ask?: boolean, quick?: boolean }} How - `ask`: the server is asked in any case. `quick`: caches are not measured. */
+/** @typedef {Omit<import('../client/types.ts').Report, 'cacheCount' | 'cacheBytes'> & { answers: unknown[], measuredAt: number }} Full - as the engine has it, and when its caches were measured. */
+/** @typedef {{ ask?: boolean, quick?: boolean, soon?: boolean }} How - `ask`: the server is asked in any case. `quick`: caches are not measured. `soon`: before all others. */
 
-/** @param {Full} report */
-const silent = ({ reasons, askedAt }) => reasons.some(({ kind }) => kind === 'offline' || kind === 'refused') && Date.now() - (askedAt ?? 0) > RETRY_MS
+/** Of the format of a report. Those of another one are made again. */
+const VERSION = 1
+
+/** @param {unknown} value @returns {value is Full} */
+const isReport = value => isRecord(value) && typeof value.path === 'string'
+  && [value.reasons, value.hosts, value.private, value.onlyHere, value.caches, value.answers].every(Array.isArray)
+
+/** One that refused says so again until somebody signs in, and asking it may cost a touch on a security key. @param {Full} report */
+const silent = ({ reasons, askedAt }) => reasons.some(({ kind }) => kind === 'offline') && Date.now() - (askedAt ?? 0) > RETRY_MS
+
+/** The servers that answered just now. @param {Full} report */
+const heard = ({ asked, hosts, server }) => !asked ? [] : server === null || server.match === 'unknown' ? hosts : [...hosts, server.host]
 
 export class Checks {
   /** @type {Map<string, Full>} */
@@ -25,10 +35,12 @@ export class Checks {
   #problems = new Map()
   /** @type {Map<string, { how: Required<How>, done: Promise<void>, finish: () => void }>} */
   #waiting = new Map()
-  /** @type {Map<string, Promise<Full>>} */
+  /** @type {Map<string, Promise<void>>} */
   #running = new Map()
   /** For the progress: how many there were since nothing was going on. */
   #count = { done: 0, of: 0 }
+  /** Servers that did not answer since then, and those that did. */
+  #servers = { silent: new Set(), awake: new Set() }
   #closed = false
   /** @type {NodeJS.Timeout | undefined} */
   #saving
@@ -42,9 +54,11 @@ export class Checks {
   constructor({ core, folder, about }) {
     this.core = core
     this.about = about
-    this.stored = new Stored(`${folder}/reports.json`, value => list(value).filter(report => isRecord(report) && typeof report.path === 'string' && Array.isArray(report.answers)))
+    this.stored = new Stored(`${folder}/reports.json`, value => /** @type {{ version: number, reports: Full[] }} */ ({
+      version: VERSION, reports: value?.version === VERSION ? list(value.reports).filter(isReport) : [],
+    }))
     /** With what an earlier Host found, the list is there at once. */
-    this.ready = this.stored.get().then((reports) => {
+    this.ready = this.stored.get().then(({ reports }) => {
       for (const report of reports) if (!this.#reports.has(report.path)) this.#reports.set(report.path, report)
     })
   }
@@ -73,16 +87,16 @@ export class Checks {
    * @param {Iterable<string>} paths
    * @param {How} [how]
    */
-  async check(paths, { ask = false, quick = false } = {}) {
+  async check(paths, { ask = false, quick = false, soon = false } = {}) {
     if (this.#closed) return
     const all = [...paths].map((path) => {
       const waiting = this.#waiting.get(path)
       if (waiting !== undefined) {
-        waiting.how = { ask: ask || waiting.how.ask, quick: quick && waiting.how.quick }
+        waiting.how = { ask: ask || waiting.how.ask, quick: quick && waiting.how.quick, soon: soon || waiting.how.soon }
         return waiting.done
       }
       const { promise, resolve } = Promise.withResolvers()
-      this.#waiting.set(path, { how: { ask, quick }, done: promise, finish: () => { resolve(undefined) } })
+      this.#waiting.set(path, { how: { ask, quick, soon }, done: promise, finish: () => { resolve(undefined) } })
       this.#count.of++
       return promise
     })
@@ -91,36 +105,41 @@ export class Checks {
   }
 
   /**
-   * Somebody looks at the list: look again at whatever may have changed.
+   * Look again at whatever may have changed.
    * @param {Iterable<string>} paths
+   * @param {'list' | 'marks'} seen - what somebody sees of it.
    */
-  look(paths) {
+  look(paths, seen) {
     const now = Date.now()
     const old = { quick: /** @type {string[]} */ ([]), full: /** @type {string[]} */ ([]) }
     for (const path of paths) {
       const report = this.#reports.get(path)
       if (this.doing(path) !== null) continue
       if (report === undefined || now - report.measuredAt > MEASURED_MS) old.full.push(path)
-      else if (now - report.checkedAt > RECENT_MS || this.#problems.has(path) || silent(report)) old.quick.push(path)
+      else if (now - report.checkedAt > RECENT_MS[seen] || this.#problems.has(path)) old.quick.push(path)
     }
     if (old.quick.length > 0) this.check(old.quick, { quick: true }).catch(() => {})
     if (old.full.length > 0) this.check(old.full).catch(() => {})
   }
 
   #next() {
-    for (const [path, { how, finish }] of this.#waiting) {
-      if (this.#running.size >= AT_ONCE || this.#closed) return
-      if (this.#running.has(path)) continue
-      this.#waiting.delete(path)
-      const running = this.#look(path, how)
-      this.#running.set(path, running)
-      running.catch(() => {}).finally(() => {
-        this.#running.delete(path)
-        this.#count.done++
-        if (this.progress === null) this.#count = { done: 0, of: 0 }
-        finish()
-        this.#next()
-      })
+    for (const soon of [true, false]) {
+      for (const [path, { how, finish }] of this.#waiting) {
+        if (this.#running.size >= (soon ? AT_ONCE + 1 : AT_ONCE)) break
+        if (soon && !how.soon || this.#running.has(path)) continue
+        this.#waiting.delete(path)
+        const running = this.#look(path, how).finally(() => {
+          this.#running.delete(path)
+          this.#count.done++
+          if (this.progress === null) {
+            this.#count = { done: 0, of: 0 }
+            this.#servers = { silent: new Set(), awake: new Set() }
+          }
+          finish()
+          this.#next()
+        })
+        this.#running.set(path, running)
+      }
     }
   }
 
@@ -132,16 +151,35 @@ export class Checks {
     const earlier = this.#reports.get(path)
     try {
       const answers = earlier === undefined || silent(earlier) ? [] : earlier.answers
-      const params = { ...await this.about(path), quick, ...!ask && { answers } }
+      // Without this, a server that nobody can reach would hold up every project that it has.
+      const quiet = [...this.#servers.silent.difference(this.#servers.awake)]
       /** @type {Full} */
-      const report = await this.core.request('check', params)
+      const report = await this.core.request('check', { ...await this.about(path), quick, quiet, ...!ask && { answers } })
+      for (const { kind, names } of report.reasons) if (kind === 'offline') for (const host of names) this.#servers.silent.add(host)
+      // A server can be too slow for a single large project.
+      for (const host of heard(report)) this.#servers.awake.add(host)
       this.found(report)
       this.#problems.delete(path)
-      return report
     } catch (error) {
       if (!this.#closed) this.#problems.set(path, reason(error))
-      throw error
     }
+  }
+
+  /**
+   * What is in these folders, without asking any server. What cannot be looked at is left out.
+   * @param {Iterable<string>} paths
+   * @returns {Promise<Map<string, Full>>}
+   */
+  async measure(paths) {
+    const found = new Map()
+    const left = [...paths]
+    await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+      for (let path = left.shift(); path !== undefined; path = left.shift()) {
+        const report = await this.core.request('check', { ...await this.about(path), local: true }).catch(() => undefined)
+        if (report !== undefined) found.set(path, report)
+      }
+    }))
+    return found
   }
 
   /** Note a report. @param {Omit<Full, 'measuredAt'>} report */
@@ -185,16 +223,23 @@ export class Checks {
     if (this.#saving !== undefined || this.#closed) return
     this.#saving = setTimeout(() => {
       this.#saving = undefined
-      this.stored.change(() => [...this.#reports.values()]).catch(() => {})
+      void this.#write()
     }, 1000)
     this.#saving.unref()
   }
 
+  async #write() {
+    await this.stored.change(() => ({ version: VERSION, reports: [...this.#reports.values()] })).catch(() => {})
+  }
+
   async close() {
     this.#closed = true
+    // Nobody looks at these any more, and somebody may wait for them.
+    for (const { finish } of this.#waiting.values()) finish()
+    this.#waiting.clear()
     if (this.#saving !== undefined) {
       clearTimeout(this.#saving)
-      await this.stored.change(() => [...this.#reports.values()]).catch(() => {})
+      await this.#write()
     }
   }
 }

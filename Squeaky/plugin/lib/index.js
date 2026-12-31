@@ -12,9 +12,10 @@ import z from '@deepseek-ai/schemastery'
 import { Checks } from './checks.js'
 import { Cleanup } from './cleanup.js'
 import { Core } from './core.js'
-import { failed, messageOf, squeakyError } from './failure.js'
+import { failed, messageOf, reason, squeakyError } from './failure.js'
+import { Latest } from './latest.js'
 import { hash, holds, Projects } from './projects.js'
-import { Removal } from './removal.js'
+import { missingDisk, Removal } from './removal.js'
 import { scratchFolder, ThreadFolders } from './scratch.js'
 
 export const name = 'dsh-squeaky'
@@ -24,6 +25,12 @@ const CHANNEL = '/squeaky'
 const PROGRAM = process.platform === 'darwin' ? 'dsh-squeaky' : `dsh-squeaky-linux-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}`
 /** The last command of a turn may still be writing. */
 const SETTLED_MS = 1500
+/** DSH and its user have better things to do right after the start. */
+const START_MS = 10_000
+/** Somebody can install Git while DSH runs. */
+const GIT_MS = 30_000
+/** So many caches of a project are named. */
+const NAMED = 20
 
 const days = () => z.number().min(0).max(3650).default(30).volatile()
 /** Everything that removes something is off until somebody turns it on. */
@@ -59,10 +66,13 @@ export function apply(ctx, config) {
   ctx.inject(['agents', 'sessionController', 'sessions', 'workspaceRegistry'], (/** @type {any} */ scope) => {
     const base = scratchFolder()
     const core = new Core({
-      command: process.env.SQUEAKY_CORE_PROGRAM ?? fileURLToPath(new URL(`../bin/${PROGRAM}`, import.meta.url)),
+      // For tests. DSH takes no name that starts like this from the `.env` file of a project.
+      command: process.env.DSH_SQUEAKY_CORE ?? fileURLToPath(new URL(`../bin/${PROGRAM}`, import.meta.url)),
       places: { SQUEAKY_WORK_DIR: dshPath('cache', 'squeaky'), SQUEAKY_SCRATCH_DIR: base },
       log,
+      back: () => { quietly(() => look('marks')) },
     })
+    const git = new Latest(async () => (await core.request('about')).git, GIT_MS)
     const projects = new Projects(scope, folder)
     const about = async (/** @type {string} */ path) => ({
       path, own: settings().ownNames, projects: (await projects.known()).folders.map(folder => folder.path), dsh: dshHomePath(),
@@ -73,12 +83,12 @@ export function apply(ctx, config) {
     let threadFolders
     const cleanup = new Cleanup(scope, { core, projects, checks, removal, scratch: () => threadFolders, settings, folder, log })
 
-    const look = async () => {
+    const look = async (/** @type {'list' | 'marks'} */ seen) => {
       await removal.returned()
       if (!settings().scrubMode) return
       await checks.ready
       const { folders } = await projects.known()
-      checks.look(folders.map(({ path }) => path).filter(path => !removal.busy.has(path)))
+      checks.look(folders.map(({ path }) => path).filter(path => !removal.busy.has(path)), seen)
     }
     const quietly = (/** @type {() => Promise<unknown>} */ work) => { work().catch((error) => { log(messageOf(error)) }) }
 
@@ -89,27 +99,33 @@ export function apply(ctx, config) {
         threadFolders?.close()
         await checks.close()
         await core.stop()
+        await cleanup.close()
       }
     }, 'dsh-squeaky: engine')
 
-    // What a thread did may have changed whether its project is backed up.
-    /** @type {Map<string, NodeJS.Timeout>} */
-    const settling = new Map()
-    scope.effect(() => () => { for (const timer of settling.values()) clearTimeout(timer) }, 'dsh-squeaky: turns')
+    // What a thread does can change whether its project is backed up. Until that is looked at again, nobody knows.
+    /** Threads that work, also subagents. With a timer: until a moment ago. @type {Map<string, NodeJS.Timeout | undefined>} */
+    const working = new Map(scope.agents.list().flatMap((/** @type {any} */ { id, status }) => status === 'running' ? [[id, undefined]] : []))
+    scope.effect(() => () => { for (const timer of working.values()) clearTimeout(timer) }, 'dsh-squeaky: turns')
     scope.on('api-session/status', (/** @type {string} */ id, /** @type {boolean} */ running) => {
-      clearTimeout(settling.get(id))
-      settling.delete(id)
-      if (running || !settings().scrubMode) return
+      clearTimeout(working.get(id))
+      if (running) return void working.set(id, undefined)
       const timer = setTimeout(() => {
-        settling.delete(id)
         quietly(async () => {
-          const { folders } = await projects.known()
-          const worked = folders.find(folder => folder.threads.some(thread => thread.id === id))
-          if (worked !== undefined && !removal.busy.has(worked.path)) await checks.check([worked.path], { quick: true })
+          try {
+            if (!settings().scrubMode) return
+            const { folders, threads } = await projects.known()
+            const place = threads.get(id)?.folder
+            const paths = folders.map(({ path }) => path).filter(path => place != null && holds(path, place) && !removal.busy.has(path))
+            await checks.check(paths, { quick: true, soon: true })
+          } finally {
+            // It can be at work again by now.
+            if (working.get(id) === timer) working.delete(id)
+          }
         })
       }, SETTLED_MS)
       timer.unref()
-      settling.set(id, timer)
+      working.set(id, timer)
     })
 
     updated = (keys) => {
@@ -117,15 +133,22 @@ export function apply(ctx, config) {
         quietly(async () => {
           // A name that somebody added makes a file private, or no longer.
           if (keys.includes('ownNames')) await checks.check((await projects.known()).folders.map(({ path }) => path), { quick: true })
-          else await look()
+          else await look('list')
         })
       }
     }
 
+    /** @type {NodeJS.Timeout | undefined} */
+    let first
+    scope.effect(() => () => { clearTimeout(first) }, 'dsh-squeaky: first look')
     const begin = () => {
       quietly(() => removal.recover())
       cleanup.start()
-      quietly(look)
+      first = setTimeout(() => {
+        quietly(() => look('marks'))
+        quietly(async () => { await threadFolders?.sweep((await projects.known()).threads.values()) })
+      }, START_MS)
+      first.unref()
     }
     const ready = ctx.get('appReady')
     if (ready === undefined) begin()
@@ -136,51 +159,72 @@ export function apply(ctx, config) {
       const folders = new ThreadFolders(inner, {
         core, base, folder, log,
         on: () => settings().scratch,
-        leaving: async (_, made) => {
-          if (!settings().scripts) return
+        clears: () => settings().scripts,
+        archived: () => projects.archivedOnDisk(),
+        discard: async (made) => {
+          /** @type {string[]} */
+          const gone = []
           for (const { path } of (await projects.known()).folders) {
             const names = made.filter(file => holds(path, file)).map(file => relative(path, file))
-            if (names.length > 0) await core.request('discard', { ...await about(path), names })
+            if (names.length === 0) continue
+            try {
+              gone.push(...(await core.request('discard', { ...await about(path), names })).gone)
+            } catch (error) {
+              // A project that cannot be looked at should not keep the others from it.
+              if (reason(error).code === 'core_unavailable') throw error
+              log(`cannot clear what a thread left in a project: ${messageOf(error)}`)
+            }
           }
+          return gone
         },
       })
       threadFolders = folders
       // These run inside the queue of DSH's registry, so nothing here may wait for it.
       inner.on('workspace/session-archived', (/** @type {{ sessionId: string }} */ { sessionId }) => { folders.leave(sessionId) })
       inner.on('workspace/session-unarchiving', (/** @type {{ sessionId: string }} */ { sessionId }) => { folders.stay(sessionId) })
-      inner.on('workspace/session-deleted', (/** @type {{ sessionIds: string[] }} */ { sessionIds }) => { for (const id of sessionIds) folders.leave(id, 0) })
-      quietly(async () => { await folders.sweep((await projects.known()).threads.values()) })
+      inner.on('workspace/session-deleted', (/** @type {{ sessionIds: string[] }} */ { sessionIds }) => { for (const id of sessionIds) folders.leave(id, { wait: 0, deleted: true }) })
     })
 
-    /** @returns {Promise<Omit<import('../client/types.ts').View, 'revision'>>} */
-    const view = async () => {
+    /**
+     * What the page shows. Never waits long for the engine, which can be busy with a large folder.
+     * @param {boolean} open - the page is open. Else only the marks in the sidebar show something of this.
+     * @returns {Promise<Omit<import('../client/types.ts').View, 'revision'>>}
+     */
+    const view = async (open) => {
       await checks.ready
-      const { folders, elsewhere } = await projects.known()
+      const { folders, elsewhere, threads } = await projects.known()
       checks.keep(new Set(folders.map(({ path }) => path)))
-      const [removed, state, temporary, git] = await Promise.all([
+      const [removed, state, held, moved, hasGit, disks] = await Promise.all([
         removal.shown(), cleanup.state(),
-        threadFolders?.usage().catch(() => undefined),
-        core.request('about').then(({ git }) => git, () => true),
+        open ? threadFolders?.usage.get() : threadFolders?.usage.last,
+        threadFolders?.lately(),
+        git.get(),
+        Promise.all(folders.map(({ path }) => checks.report(path)?.state === 'missing' ? missingDisk(path) : null)),
       ])
+      const places = [...working.keys()].flatMap(id => threads.get(id)?.folder ?? [])
       return {
         mac: process.platform === 'darwin',
         home: homedir(),
-        git,
+        git: hasGit !== false,
         stopped: core.problem,
-        projects: folders.map(({ id, title, path, uses, threads, usedAt, archivedAt }) => {
-          const { answers: _, measuredAt: __, ...report } = checks.report(path) ?? {}
+        projects: folders.map(({ id, title, path, uses, threads, usedAt, archivedAt }, index) => {
+          const report = checks.report(path)
+          const problem = checks.problem(path)
           return {
             id, title, path, usedAt, archivedAt,
             uses: uses.map(({ id, title }) => ({ id, title })),
             threads: threads.filter(thread => thread.archivedAt === null).map(thread => thread.id),
-            report: 'path' in report ? /** @type {any} */ (report) : null,
+            report: report === undefined ? null : shown(report),
             doing: removal.busy.get(path) ?? checks.doing(path),
-            problem: checks.problem(path) ?? null,
+            working: places.some(place => holds(path, place)),
+            disk: disks[index] ?? null,
+            // `stopped` says this once for all of them.
+            problem: problem === undefined || problem.code === 'core_unavailable' ? null : problem,
           }
         }),
         elsewhere,
         checking: checks.progress,
-        temporary: temporary ?? { threads: 0, bytes: 0 },
+        temporary: { held: held ?? null, moved: moved ?? null },
         removed,
         cleanup: state,
       }
@@ -203,9 +247,12 @@ export function apply(ctx, config) {
 
     /** What the page may ask for. @type {Record<string, (params: any) => Promise<unknown>>} */
     const actions = {
-      view: async ({ seen, looking }) => {
-        if (looking === true) quietly(look)
-        const now = await view()
+      view: async ({ seen, looking, open }) => {
+        if (looking === true) {
+          core.wake()
+          quietly(() => look(open === true ? 'list' : 'marks'))
+        }
+        const now = await view(open === true)
         const revision = hash(JSON.stringify(now), 16)
         return revision === seen ? { revision } : { revision, ...now }
       },
@@ -220,7 +267,7 @@ export function apply(ctx, config) {
         const outcome = await removal.restore(texts(ids))
         const refused = outcome.failed.find(({ code }) => code === 'refused')
         if (refused !== undefined) await revealRemoved(refused.id).catch(() => {})
-        quietly(look)
+        quietly(() => look('list'))
         return outcome
       },
       dismiss: ({ id }) => removal.dismiss(text(id)),
@@ -228,6 +275,29 @@ export function apply(ctx, config) {
       discard: ({ id, names }) => removal.tidy(text(id), 'discard', texts(names)),
       reveal: async ({ id }) => reveal((await folderOf(text(id))).path),
       'reveal.removed': ({ id }) => revealRemoved(text(id)),
+      caches: async () => {
+        const { folders } = await projects.known()
+        const measured = await checks.measure(folders.map(({ path }) => path).filter(path => !removal.busy.has(path)))
+        const found = folders.map(({ id, title, path }) => ({ id, title, path, bytes: total(measured.get(path)?.caches ?? []) }))
+        return found.filter(({ bytes }) => bytes > 0).sort((a, b) => b.bytes - a.bytes)
+      },
+      'caches.clear': async ({ ids }) => {
+        const { folders } = await projects.known()
+        /** @type {import('../client/types.ts').Outcome} */
+        const outcome = { done: [], failed: [], bytes: 0, freed: 0, kept: [] }
+        for (const id of texts(ids)) {
+          const title = folders.find(folder => folder.id === id)?.title ?? ''
+          try {
+            const { bytes, kept } = await removal.tidy(id, 'clear')
+            outcome.done.push({ id, title })
+            outcome.freed += bytes
+            outcome.kept.push(...kept)
+          } catch (error) {
+            outcome.failed.push({ id, title, ...reason(error) })
+          }
+        }
+        return outcome
+      },
       'temporary.clear': async () => {
         const { threads } = await projects.known()
         return await threadFolders?.sweep(threads.values(), true) ?? { count: 0, bytes: 0 }
@@ -249,6 +319,16 @@ export function apply(ctx, config) {
     })
   })
 }
+
+/** @param {{ bytes: number }[]} items */
+const total = items => items.reduce((sum, { bytes }) => sum + bytes, 0)
+
+/**
+ * What the page needs of a report. Some projects have thousands of caches.
+ * @param {import('./checks.js').Full} report
+ * @returns {import('../client/types.ts').Report}
+ */
+const shown = ({ answers: _, measuredAt: __, caches, ...report }) => ({ ...report, caches: caches.slice(0, NAMED), cacheCount: caches.length, cacheBytes: total(caches) })
 
 /** @param {unknown} value @returns {string} */
 function text(value) {

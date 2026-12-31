@@ -8,7 +8,8 @@ import { after, afterEach } from 'node:test'
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-squeaky-test-')))
 after(() => { rmSync(root, { recursive: true }) })
 let homes = 0
-const fresh = () => { globalThis.squeakyTest = { home: join(root, `dsh-${++homes}`), locks: new Set(), revealed: [], engine: undefined } }
+/** `full`: there is no space left on the disk. */
+const fresh = () => { globalThis.squeakyTest = { home: join(root, `dsh-${++homes}`), full: false, revealed: [], engine: undefined } }
 fresh()
 afterEach(fresh)
 
@@ -25,15 +26,32 @@ const modules = {
   '@deepseek-ai/dsh-home-paths': `import { join } from 'node:path'
     export const dshHomePath = (...parts) => join(squeakyTest.home, ...parts)
     export const dshPath = (kind, name) => join(squeakyTest.home, kind, name)`,
-  '@deepseek-ai/dsh-atomic-write': `import { writeFile } from 'node:fs/promises'
-    export const writeFileAtomic = (path, text) => writeFile(path, text)
-    export async function withFileLock(path, work, { waitMs = 1000 } = {}) {
-      for (const end = Date.now() + waitMs; squeakyTest.locks.has(path);) {
-        if (Date.now() >= end) throw Object.assign(new Error('locked'), { code: 'FILE_LOCK_TIMEOUT' })
+  // With the same weak points: a full disk leaves an empty lock, and one of a process that runs is never taken over.
+  '@deepseek-ai/dsh-atomic-write': `import { readFile, rm, writeFile } from 'node:fs/promises'
+    const put = async (path, text, options) => {
+      await writeFile(path, squeakyTest.full ? '' : text, options)
+      if (squeakyTest.full) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+    }
+    export const writeFileAtomic = async (path, text) => {
+      if (squeakyTest.full) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+      await writeFile(path, text)
+    }
+    const runs = (pid) => { try { return process.kill(pid, 0) } catch (error) { return error.code === 'EPERM' } }
+    export async function withFileLock(path, work, { waitMs = 2000 } = {}) {
+      const lock = path + '.lock'
+      for (const end = performance.now() + waitMs; ;) {
+        try {
+          await put(lock, process.pid + '\\n', { flag: 'wx' })
+          break
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error
+          const holder = Number(await readFile(lock, 'utf8').catch(() => ''))
+          if (holder > 0 && !runs(holder)) { await rm(lock, { force: true }); continue }
+        }
+        if (performance.now() >= end) throw Object.assign(new Error('locked'), { code: 'FILE_LOCK_TIMEOUT' })
         await new Promise(resolve => { setImmediate(resolve) })
       }
-      squeakyTest.locks.add(path)
-      try { return await work() } finally { squeakyTest.locks.delete(path) }
+      try { return await work() } finally { await rm(lock, { force: true }) }
     }`,
   '@deepseek-ai/dsh-native-command': 'export const revealNativePath = async (path) => { squeakyTest.revealed.push(path) }',
   '@deepseek-ai/schemastery': `const field = () => {
@@ -47,9 +65,15 @@ const modules = {
 const engine = `export class Core {
   problem = null
   constructor(options) { this.options = options; squeakyTest.core = this }
+  stopped = false
+  woken = 0
   start() { this.started = true }
+  wake() { this.woken++ }
   async stop() { this.stopped = true }
-  request(method, params = {}) { return squeakyTest.engine.request(method, params) }
+  async request(method, params = {}) {
+    if (this.stopped) throw Object.assign(new Error('it has ended'), { code: 'core_unavailable' })
+    return squeakyTest.engine.request(method, params)
+  }
 }`
 registerHooks({
   resolve: (name, from, next) => {

@@ -8,26 +8,32 @@
  */
 import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
 import { messageOf, reason, squeakyError } from './failure.js'
 import { holds } from './projects.js'
-import { isRecord, list, Stored } from './store.js'
+import { bootedAt, isRecord, list, Stored } from './store.js'
 
 /** How many removed projects are remembered. */
 const REMEMBERED = 50
+/** The engine starts again by itself after a crash. */
+const BACK = { tries: 30, everyMs: 500 }
+/** An engine whose Host is gone still finishes a removal, and takes less for that. */
+const FAREWELL_MS = 3000
 
 /**
  * @typedef {object} Entry - a project that was removed, or is about to be.
- * @property {string} id
+ * @property {string} id - also the name under which the engine keeps what it did.
  * @property {boolean} done
  * @property {number} by - the Host that does it.
  * @property {string} title
  * @property {string} path
  * @property {number} at
- * @property {{ id: string, title: string, folders: string[], threads: string[], archived: string[] }[]} uses - what DSH had. `archived`: the threads that were archived for this.
+ * @property {{ id: string, title: string, folders: string[], threads: string[], archived: string[] }[]} uses - what DSH had. `archived`: the threads that are archived for this.
  * @property {string | null} trash
  * @property {string | null} inode - tells the folder from another one with its name.
  * @property {number} bytes
- * @property {{ host: string, project: string, branch: string } | null} server
+ * @property {import('../client/types.ts').Source | null} server
  * @property {string | null} commit
  * @property {boolean} [byHand] - somebody wants it back, and has to take it out of the Trash themselves.
  */
@@ -40,6 +46,15 @@ const REMEMBERED = 50
 const exists = (path, inode) => stat(path, { bigint: true }).then(
   about => inode == null || String(about.ino) === inode,
   error => error.code === 'ENOENT' || error.code === 'ENOTDIR' ? false : undefined)
+
+/** Whether a folder was taken away, and not the whole disk with it. @param {string} path */
+const isTaken = async path => await exists(path) === false && await exists(dirname(path)) === true
+
+/** The disk that a path is on, when it is not connected. @param {string} path @returns {Promise<string | null>} */
+export async function missingDisk(path) {
+  const [top, name] = /^\/(?:Volumes|media\/[^/]+|run\/media\/[^/]+)\/([^/]+)/.exec(path) ?? []
+  return top !== undefined && name !== undefined && await exists(top) === false ? name : null
+}
 
 /** @param {number} program */
 const runs = (program) => {
@@ -79,23 +94,39 @@ export class Removal {
     return (await this.stored.get()).filter(entry => entry.done)
   }
 
+  /** @param {Entry} entry @returns {Promise<Pick<import('../client/types.ts').Removed, 'place' | 'disk'>>} */
+  async #place({ trash, inode, path }) {
+    const disk = await missingDisk(path)
+    if (disk !== null) return { place: 'away', disk }
+    if (trash === null) return { place: 'hidden', disk }
+    return { place: await exists(trash, inode) === false && await exists(path) === false ? 'gone' : 'trash', disk }
+  }
+
   /** The same for the page. @returns {Promise<import('../client/types.ts').Removed[]>} */
   async shown() {
-    return Promise.all((await this.removed()).map(async ({ id, title, path, at, bytes, server, commit, trash, inode, byHand = false }) => {
-      const gone = trash !== null && await exists(trash, inode) === false && await exists(path) === false
-      return { id, title, path, at, bytes, server, commit, byHand: byHand && !gone, place: gone ? 'gone' : trash === null ? 'hidden' : 'trash' }
+    return Promise.all((await this.removed()).map(async (entry) => {
+      const { id, title, path, at, bytes, server, commit, byHand = false } = entry
+      const { place, disk } = await this.#place(entry)
+      return { id, title, path, at, bytes, server, commit, place, disk, byHand: byHand && place !== 'gone' }
     }))
+  }
+
+  /** The threads that come back with a project from the Trash. */
+  async threads() {
+    const all = await Promise.all((await this.stored.get()).map(async entry => (
+      entry.done && (await this.#place(entry)).place === 'gone' ? [] : entry.uses.flatMap(use => use.threads))))
+    return all.flat()
   }
 
   /**
    * Move projects to the Trash, one after the other.
-   * @param {{ id: string, seen: string }[]} items - `seen` stands for the list of files somebody agreed to lose.
+   * @param {{ id: string, seen: string }[]} items - `seen` stands for everything somebody agreed to lose.
    * @returns {Promise<import('../client/types.ts').Outcome>}
    */
   async remove(items) {
     /** @type {import('../client/types.ts').Outcome} */
-    const outcome = { done: [], failed: [], bytes: 0 }
-    const known = await this.projects.known()
+    const outcome = { done: [], failed: [], bytes: 0, freed: 0, kept: [] }
+    const known = await this.projects.known(true)
     const chosen = items.flatMap(({ id, seen }) => {
       const folder = known.folders.find(folder => folder.id === id)
       if (folder !== undefined && !this.busy.has(folder.path)) return [{ folder, seen }]
@@ -105,9 +136,11 @@ export class Removal {
     for (const { folder } of chosen) this.busy.set(folder.path, 'removing')
     for (const { folder, seen } of chosen) {
       try {
-        const { entry, freed } = await this.#removeOne(folder, seen)
-        outcome.done.push(entry.id)
-        outcome.bytes += freed + entry.bytes
+        const { entry, freed, kept } = await this.#removeOne(folder, seen)
+        outcome.done.push({ id: entry.id, title: entry.title })
+        outcome.bytes += entry.bytes
+        outcome.freed += freed
+        outcome.kept.push(...kept)
       } catch (error) {
         this.checks.note(folder.path, error)
         outcome.failed.push({ id: folder.id, title: folder.title, ...reason(error) })
@@ -123,40 +156,66 @@ export class Removal {
    * @param {string} seen
    */
   async #removeOne(folder, seen) {
-    await this.#free(folder)
+    if (await exists(folder.path) === false) throw squeakyError('missing', 'The folder does not exist any more')
+    await this.#idle(folder)
+    await this.#unscheduled(folder)
     /** @type {Entry} */
     const entry = {
       id: randomUUID(), done: false, by: process.pid, title: folder.title, path: folder.path, at: Date.now(),
-      uses: folder.uses.map(use => ({ ...use, archived: [] })), trash: null, inode: null, bytes: 0, server: null, commit: null,
+      uses: folder.uses.map(use => ({ ...use, archived: this.#losing(use, folder) })), trash: null, inode: null, bytes: 0, server: null, commit: null,
     }
     await this.#write(entry)
-    let moved = false
-    let freed = 0
+    let removed
     try {
-      await this.#archive(entry, folder)
-      await this.#write(entry)
-      const { trash, inode, trashed, at, report, ...removed } = await this.core.request('remove', { ...await this.about(folder.path), seen })
-      moved = true
-      freed = removed.freed
-      const { server, commit } = report
-      Object.assign(entry, { done: true, trash, inode, bytes: trashed, at, server: server && { host: server.host, project: server.project, branch: server.branch }, commit: commit?.id ?? null })
-      await this.#write(entry)
+      await this.#archive(entry)
+      removed = await this.core.request('remove', { ...await this.about(folder.path), seen, receipt: entry.id })
     } catch (error) {
-      if (!moved) await this.#undo(entry)
-      throw error
+      if (!await isTaken(folder.path)) {
+        await this.#undo(entry)
+        throw error
+      }
+      // The engine ended after it moved the folder, and before it could say so. The next start can ask it.
+      if (this.core.stopped) throw error
+      removed = await this.#outcome(entry.id).catch(() => null)
     }
-    await this.#forget(entry)
-    return { entry, freed }
+    await this.#finish(entry, removed)
+    return { entry, freed: removed?.freed ?? 0, kept: removed?.kept ?? [] }
   }
 
-  /** Fails when DSH still needs the folder. @param {import('./projects.js').Folder} folder */
-  async #free(folder) {
-    const threads = new Set([...folder.threads.map(thread => thread.id), ...folder.uses.flatMap(use => use.threads)])
-    for (const sessionId of threads) {
+  /** What the engine did, when its answer got lost. @param {string} id */
+  async #outcome(id) {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.core.request('outcome', { receipt: id })
+      } catch (error) {
+        if (tries === BACK.tries) throw error
+        await pause(BACK.everyMs, undefined, { ref: false })
+      }
+    }
+  }
+
+  /** The folder is in the Trash. @param {Entry} entry @param {any} removed - what the engine said about it, if that is known. */
+  async #finish(entry, removed) {
+    const { trash = null, inode = null, trashed = 0, at = entry.at, report } = removed ?? {}
+    const { host, project, branch, address } = report?.server ?? {}
+    Object.assign(entry, { done: true, trash, inode, bytes: trashed, at, server: host === undefined ? null : { host, project, branch, address }, commit: report?.commit?.id ?? null })
+    // It is in there either way, and the next start can still write this down.
+    await this.#write(entry).catch((error) => { this.log(`cannot remember a project that is in the Trash: ${messageOf(error)}`) })
+    await this.#forget(entry)
+  }
+
+  /** Fails while a thread works in the folder. @param {import('./projects.js').Folder} folder */
+  async #idle(folder) {
+    for (const sessionId of threadsOf(folder)) {
       const activity = await this.ctx.waterfall('workspace/session-activity', { sessionId }, () => Promise.resolve([]))
       if (activity.length > 0) throw squeakyError('working', 'A thread in this project is working')
     }
+  }
+
+  /** Fails when an automation task needs the folder. @param {import('./projects.js').Folder} folder */
+  async #unscheduled(folder) {
     const tasks = await this.ctx.get('schedule')?.catalog() ?? []
+    const threads = threadsOf(folder)
     const uses = new Set(folder.uses.map(use => use.id))
     const needs = tasks.some((/** @type {any} */ { status, target }) => {
       const { workspaceId, cwd } = target.create ?? {}
@@ -166,24 +225,24 @@ export class Removal {
   }
 
   /**
-   * Archive the threads that lose their folder. DSH refuses while one of them works.
-   * @param {Entry} entry
+   * The threads of a project that lose their folder.
+   * @param {import('./projects.js').Folder['uses'][number]} use
    * @param {import('./projects.js').Folder} folder
    */
-  async #archive(entry, folder) {
+  #losing({ folders, threads }, folder) {
+    const { archivedSessionIds } = this.ctx.workspaceRegistry
+    // A project with another folder stays, and so do its threads there.
+    const here = new Set(folder.threads.map(thread => thread.id))
+    return threads.filter(id => !archivedSessionIds.includes(id) && (folders.length === 1 || here.has(id)))
+  }
+
+  /** Archive the threads that lose their folder. DSH refuses while one of them works. @param {Entry} entry */
+  async #archive(entry) {
     const { workspaceRegistry: registry } = this.ctx
     try {
       for (const use of entry.uses) {
-        if (use.folders.length === 1) {
-          use.archived = [...await registry.archiveAllSessions(use.id) ?? []]
-          continue
-        }
-        // The project stays, with another folder. So do its threads there.
-        for (const { id, archivedAt } of folder.threads) {
-          if (archivedAt !== null || !use.threads.includes(id)) continue
-          await registry.archiveSession(id)
-          use.archived.push(id)
-        }
+        if (use.folders.length === 1) use.archived = [...await registry.archiveAllSessions(use.id) ?? []]
+        else for (const id of use.archived) await registry.archiveSession(id)
       }
     } catch (error) {
       if (error instanceof Error && /^WorkspaceActiveSessions?Error$/.test(error.name)) throw squeakyError('working', 'A thread in this project is working')
@@ -193,7 +252,9 @@ export class Removal {
 
   /** Nothing was removed: bring everything back that was changed for it. @param {Entry} entry */
   async #undo(entry) {
-    for (const id of entry.uses.flatMap(use => use.archived)) await this.#bring(() => this.ctx.workspaceRegistry.unarchiveSession(id))
+    const { workspaceRegistry: registry } = this.ctx
+    const archived = entry.uses.flatMap(use => use.archived).filter(id => registry.archivedSessionIds.includes(id))
+    for (const id of archived) await this.#bring(() => registry.unarchiveSession(id))
     await this.stored.change(entries => entries.filter(({ id }) => id !== entry.id)).catch(() => {})
   }
 
@@ -202,10 +263,18 @@ export class Removal {
     const { workspaceRegistry: registry } = this.ctx
     for (const use of entry.uses) {
       try {
-        if (use.folders.length === 1) await registry.delete(use.id)
-        else {
-          const project = registry.get(use.id)
-          if (project === undefined) continue
+        const project = registry.get(use.id)
+        if (project === undefined) continue
+        if (use.folders.length === 1) {
+          // Somebody can have started a thread meanwhile, and that one comes back with the others.
+          const added = project.sessionIds.filter((/** @type {string} */ id) => !use.threads.includes(id))
+          if (added.length > 0) {
+            use.threads = [...added, ...use.threads]
+            use.archived = [...use.archived, ...await registry.archiveAllSessions(use.id).catch(() => []) ?? []]
+            await this.#write(entry)
+          }
+          await registry.delete(use.id)
+        } else {
           const resources = registry.environments.require(project.defaultEnvironmentId).resources.filter((/** @type {any} */ resource) => resource.path !== entry.path)
           if (resources.length > 0) await registry.environments.setResources(project.defaultEnvironmentId, resources)
         }
@@ -230,14 +299,14 @@ export class Removal {
    */
   async restore(ids) {
     /** @type {import('../client/types.ts').Outcome} */
-    const outcome = { done: [], failed: [], bytes: 0 }
+    const outcome = { done: [], failed: [], bytes: 0, freed: 0, kept: [] }
     const entries = await this.removed()
     for (const id of ids) {
       const entry = entries.find(entry => entry.id === id)
       try {
         if (entry === undefined) throw squeakyError('missing', 'This project is not remembered any more')
         await this.#restoreOne(entry)
-        outcome.done.push(id)
+        outcome.done.push({ id, title: entry.title })
       } catch (error) {
         const why = reason(error)
         // Once it is back in its place, the rest can be done.
@@ -267,10 +336,11 @@ export class Removal {
     }
   }
 
-  /** Finish with what somebody took out of the Trash because Squeaky may not. */
+  /** Finish with what somebody put back in Finder. */
   async returned() {
-    for (const { id, path, byHand } of await this.removed()) {
-      if (byHand === true && await exists(path) === true) await this.restore([id])
+    for (const { id, path, inode, byHand } of await this.removed()) {
+      // It is the same folder, or somebody was told to do this.
+      if ((byHand === true || inode !== null) && await exists(path, byHand === true ? null : inode) === true) await this.restore([id])
     }
   }
 
@@ -308,15 +378,33 @@ export class Removal {
     await this.stored.change(entries => entries.filter(entry => entry.id !== id))
   }
 
+  /** Whether DSH still has a project of which the folder is gone. @param {Entry} entry */
+  async #lingers({ uses, path }) {
+    const { workspaceRegistry: registry } = this.ctx
+    const has = uses.some(({ id }) => {
+      const project = registry.get(id)
+      return project !== undefined && registry.environments.require(project.defaultEnvironmentId).resources.some((/** @type {any} */ resource) => resource.path === path)
+    })
+    return has && await isTaken(path)
+  }
+
   /** Finish or undo what the last Host could not. */
   async recover() {
-    for (const entry of await this.stored.get()) {
-      // Another DSH on this computer may be at it right now.
-      if (entry.done || this.busy.has(entry.path) || entry.by !== process.pid && runs(entry.by)) continue
-      if (await exists(entry.path) !== false) await this.#undo(entry)
-      else {
-        await this.#forget(entry)
-        await this.#write({ ...entry, done: true })
+    const entries = await this.stored.get()
+    // Another DSH may be at it right now, but nothing goes on from before this computer was started.
+    const left = entries.filter(({ done, at, by }) => !done && (at < bootedAt() || by === process.pid || !runs(by)))
+    if (left.length > 0) await pause(FAREWELL_MS)
+    for (const entry of entries) {
+      if (this.busy.has(entry.path)) continue
+      try {
+        if (entry.done) {
+          if (await this.#lingers(entry)) await this.#forget(entry)
+        } else if (!left.includes(entry)) continue
+        else if (await isTaken(entry.path)) await this.#finish(entry, await this.#outcome(entry.id))
+        // Without its disk nobody can tell.
+        else if (await missingDisk(entry.path) === null) await this.#undo(entry)
+      } catch (error) {
+        this.log(`cannot tell yet what became of a project: ${messageOf(error)}`)
       }
     }
   }
@@ -325,7 +413,7 @@ export class Removal {
    * @param {string} id
    * @param {'clear' | 'discard'} method - caches, or throwaway files.
    * @param {string[]} [names]
-   * @returns {Promise<{ bytes: number, gone: string[], kept: { path: string, code: string, message: string }[] }>}
+   * @returns {Promise<import('../client/types.ts').Cleared>}
    */
   async tidy(id, method, names) {
     const folder = await this.projects.folder(id)
@@ -333,12 +421,17 @@ export class Removal {
     if (this.busy.has(folder.path)) throw squeakyError('busy', 'Squeaky')
     this.busy.set(folder.path, 'clearing')
     try {
+      await this.#idle(folder)
       const cleared = await this.core.request(method, { ...await this.about(folder.path), ...names && { names } })
       this.checks.note(folder.path, undefined)
       return cleared
     } finally {
       this.busy.delete(folder.path)
-      this.checks.check([folder.path], { quick: method === 'discard' }).catch(() => {})
+      // Nobody asked for the others.
+      if (this.checks.report(folder.path) !== undefined) this.checks.check([folder.path], { quick: method === 'discard' }).catch(() => {})
     }
   }
 }
+
+/** @param {import('./projects.js').Folder} folder */
+const threadsOf = folder => new Set([...folder.threads.map(thread => thread.id), ...folder.uses.flatMap(use => use.threads)])

@@ -18,6 +18,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (method === 'slow') setTimeout(answer, 60, { id, ok: true, value: 'late' })
   else if (method === 'long') answer({ id, ok: true, value: 'x'.repeat(3_000_000) })
   else if (method === 'refuse') answer({ id, ok: false, error: { code: 'busy', message: 'Xcode' } })
+  else if (method === 'pid') answer({ id, ok: true, value: process.pid })
+  else if (method === 'odd') answer({ id, ok: 'maybe' })
   else if (method === 'garbage') { process.stdout.write('not json\n'); answer({ id, ok: true, value: 'after' }) }
   else if (method === 'crash') { process.stderr.write('it broke\n'); process.exit(3) }
 }).on('close', () => {

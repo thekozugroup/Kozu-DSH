@@ -10,8 +10,8 @@ import { basename, sep } from 'node:path'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { isRecord, Stored } from './store.js'
 
-/** What DSH does not announce shows after this time. */
-const FRESH_MS = 60_000
+/** What DSH does not announce, such as a new title, shows after this time. */
+const FRESH_MS = 900_000
 
 /**
  * @typedef {object} Thread
@@ -33,10 +33,11 @@ const FRESH_MS = 60_000
  * @property {{ id: string, title: string, folders: string[], threads: string[] }[]} uses - the projects it belongs to.
  * @property {Thread[]} threads - those that people see, archived or not.
  * @property {number} usedAt
- * @property {number | null} archivedAt - since when all of its threads are archived.
+ * @property {number | null} archivedAt - since when all of its threads are archived, also if they were deleted since.
  */
 
 /** @typedef {{ folders: Folder[], elsewhere: number, threads: Map<string, Thread> }} Known */
+/** @typedef {{ threads: Record<string, number>, folders: Record<string, number> }} Dates */
 
 /** @param {string} text @param {number} length */
 export const hash = (text, length) => createHash('sha256').update(text).digest('hex').slice(0, length)
@@ -44,66 +45,106 @@ export const hash = (text, length) => createHash('sha256').update(text).digest('
 /** @param {string} outer @param {string} inner */
 export const holds = (outer, inner) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep)
 
+/** Subagents and side conversations go where their thread goes. @param {Thread} thread */
+export const standsAlone = thread => thread.origin !== 'subagent' && thread.origin !== 'side'
 /** @param {Thread} thread */
-const visible = thread => !thread.blank && thread.origin !== 'subagent' && thread.origin !== 'side'
+const visible = thread => !thread.blank && standsAlone(thread)
 
 export class Projects {
-  /** @type {{ at: number, known: Promise<Known> } | undefined} */
-  #last
+  /** DSH's own list, by id. It takes a while to make, so it follows DSH's events. @type {{ at: number, items: Promise<Map<string, any>> } | undefined} */
+  #listed
+  /** What follows from it. @type {Promise<Known> | undefined} */
+  #known
   /** Threads that were archived since the dates were last written. @type {Map<string, number>} */
   #archivedNow = new Map()
 
   /**
-   * @param {any} ctx - with `workspaceRegistry` and `sessionController`.
+   * @param {any} ctx - with `workspaceRegistry`, `sessionController` and `sessions`.
    * @param {string} folder - where Squeaky keeps its files.
    */
   constructor(ctx, folder) {
     this.ctx = ctx
-    /** Since when each thread is archived. */
-    this.archived = new Stored(`${folder}/archived.json`, value => /** @type {Record<string, number>} */ (isRecord(value) ? value : {}))
-    const again = () => { this.#last = undefined }
+    /** Since when threads and whole projects are archived. */
+    this.archived = new Stored(`${folder}/archived.json`, value => /** @type {Dates} */ ({
+      threads: isRecord(value?.threads) ? value.threads : {}, folders: isRecord(value?.folders) ? value.folders : {},
+    }))
     // These run inside the queue of DSH's registry. To wait for it in here would stop it for good.
     ctx.on('workspace/session-archived', (/** @type {{ sessionId: string }} */ { sessionId }) => {
       this.#archivedNow.set(sessionId, Date.now())
-      again()
+      this.#known = undefined
       setTimeout(() => { this.known().catch(() => {}) }, 500).unref()
     })
-    ctx.on('workspace/session-deleted', again)
-    ctx.on('domain/changed', (/** @type {{ domain: string }} */ { domain }) => { if (domain === 'workspace') again() })
-    ctx.on('api-session/added', again)
-    ctx.on('api-session/activity', again)
-  }
+    ctx.on('domain/changed', (/** @type {{ domain: string }} */ { domain }) => { if (domain === 'workspace') this.#known = undefined })
+    // A thread can move to another folder while it works.
+    ctx.on('api-session/status', () => { this.#known = undefined })
 
-  /** @returns {Promise<Known>} */
-  known() {
-    const now = Date.now()
-    if (this.#last === undefined || now - this.#last.at > FRESH_MS) {
-      const last = { at: now, known: this.#read() }
-      this.#last = last
-      last.known.catch(() => { if (this.#last === last) this.#last = undefined })
+    /** @type {(change: (items: Map<string, any>) => void) => void} */
+    const follow = (change) => {
+      this.#listed?.items.then(change, () => {})
+      this.#known = undefined
     }
-    return this.#last.known
+    ctx.on('api-session/added', (/** @type {any} */ item) => { follow((items) => { items.set(item.sessionId, item) }) })
+    ctx.on('api-session/activity', (/** @type {string} */ id, /** @type {number} */ at) => {
+      follow((items) => {
+        const item = items.get(id)
+        if (item !== undefined) items.set(id, { ...item, blank: false, updatedAt: Math.max(item.updatedAt, at) })
+      })
+    })
+    // It is only not open any more. DSH keeps all but those that nobody has written in.
+    ctx.on('api-session/removed', (/** @type {string} */ id) => { follow((items) => { if (items.get(id)?.blank === true) items.delete(id) }) })
+    ctx.on('workspace/session-deleted', (/** @type {{ sessionIds: string[] }} */ { sessionIds }) => { follow((items) => { for (const id of sessionIds) items.delete(id) }) })
   }
 
-  /** @returns {Promise<Known>} */
-  async #read() {
-    const { workspaceRegistry: registry, sessionController } = this.ctx
-    const { items } = await sessionController.list({}, new AbortController().signal)
-    const dates = await this.#dates(registry.archivedSessionIds)
+  /**
+   * @param {boolean} [anew] - ask DSH for all of its threads again, because something is about to be removed.
+   * @returns {Promise<Known>}
+   */
+  known(anew = false) {
+    const now = Date.now()
+    if (anew || this.#listed === undefined || Math.abs(now - this.#listed.at) > FRESH_MS) {
+      const listed = { at: now, items: this.#list() }
+      this.#listed = listed
+      this.#known = undefined
+      listed.items.catch(() => { if (this.#listed === listed) this.#listed = undefined })
+    }
+    if (this.#known === undefined) {
+      const known = this.#read(this.#listed.items)
+      this.#known = known
+      known.catch(() => { if (this.#known === known) this.#known = undefined })
+    }
+    return this.#known
+  }
+
+  /** @returns {Promise<Map<string, any>>} */
+  async #list() {
+    const { items } = await this.ctx.sessionController.list({}, new AbortController().signal)
+    return new Map(items.map((/** @type {any} */ item) => [item.sessionId, item]))
+  }
+
+  /** @param {Promise<Map<string, any>>} listed @returns {Promise<Known>} */
+  async #read(listed) {
+    const { workspaceRegistry: registry, sessions } = this.ctx
+    const directories = this.ctx.get('workingDirectory')
+    const items = await listed
+    const stored = await this.archived.get()
     /** @type {Map<string, Thread>} */
-    const threads = new Map(items.map((/** @type {any} */ item) => {
+    const threads = new Map([...items.values()].map((item) => {
       const { title, workingDirectory } = item.projections?.values ?? {}
+      const listed = (typeof workingDirectory === 'string' ? workingDirectory : item.cwd) ?? null
+      const open = listed === null ? undefined : sessions.get(item.sessionId)
       return [item.sessionId, {
         id: item.sessionId,
         title: typeof title === 'string' ? title : '',
-        folder: (typeof workingDirectory === 'string' ? workingDirectory : item.cwd) ?? null,
+        folder: open === undefined ? listed : directories?.get(open) ?? listed,
         parent: item.parentSessionId,
         origin: item.origin,
         blank: item.blank,
         usedAt: item.updatedAt,
-        archivedAt: dates[item.sessionId] ?? null,
+        archivedAt: null,
       }]
     }))
+    const dates = this.#dates(registry.archivedSessionIds, stored, threads)
+    for (const thread of threads.values()) thread.archivedAt = dates[thread.id] ?? null
 
     const placeholders = await realpath(dshHomePath('data', 'client-ui-exec-host', 'workspaces')).catch(() => undefined)
     /** @type {Map<string, Folder>} */
@@ -133,11 +174,16 @@ export class Projects {
       folder.threads.push(thread)
       folder.usedAt = Math.max(folder.usedAt, thread.usedAt)
     }
+    /** @type {Dates['folders']} */
+    const since = {}
     for (const folder of folders.values()) {
-      const members = folder.uses.flatMap(use => use.threads.flatMap(id => threads.get(id) ?? [])).filter(visible)
-      const dates = [...folder.threads, ...members].map(thread => thread.archivedAt)
-      if (dates.length > 0 && dates.every(date => date !== null)) folder.archivedAt = Math.max(...dates)
+      const all = everyThread(folder, threads).map(thread => thread.archivedAt)
+      const date = stored.folders[folder.path]
+      if (all.length === 0) folder.archivedAt = date !== undefined && date >= folder.usedAt ? date : null
+      else if (all.every(date => date !== null)) folder.archivedAt = Math.max(...all)
+      if (folder.archivedAt !== null) since[folder.path] = folder.archivedAt
     }
+    await this.#keep(stored, { threads: dates, folders: since })
     return { folders: [...folders.values()], elsewhere, threads }
   }
 
@@ -145,7 +191,7 @@ export class Projects {
   renew(ids) {
     const { archivedSessionIds } = this.ctx.workspaceRegistry
     for (const id of ids) if (archivedSessionIds.includes(id)) this.#archivedNow.set(id, Date.now())
-    this.#last = undefined
+    this.#known = undefined
   }
 
   /** @param {string} id */
@@ -156,17 +202,29 @@ export class Projects {
   /**
    * Since when these threads are archived. One that was archived before Squeaky saw it counts from now on.
    * @param {readonly string[]} ids
+   * @param {Dates} stored
+   * @param {Map<string, Thread>} threads
    */
-  async #dates(ids) {
-    const now = Date.now()
-    const known = await this.archived.get()
-    if (this.#archivedNow.size === 0 && ids.length === Object.keys(known).length && ids.every(id => Object.hasOwn(known, id))) return known
+  #dates(ids, stored, threads) {
+    // A clock that says it is earlier than when somebody last wrote something is wrong.
+    const latest = [...threads.values()].reduce((latest, { usedAt }) => Math.max(latest, usedAt), 0)
+    const now = Math.max(Date.now(), latest)
     // A thread that somebody brought back and archived again starts anew, so the others are forgotten.
-    const dates = (/** @type {Record<string, number>} */ stored) => Object.fromEntries(ids.map(id => [id, this.#archivedNow.get(id) ?? stored[id] ?? now]))
-    const written = await this.archived.change(dates).catch(() => undefined)
-    if (written === undefined) return dates(known)
-    this.#archivedNow.clear()
-    return written
+    return Object.fromEntries(ids.map((id) => {
+      const lately = this.#archivedNow.get(id)
+      // Another DSH may have brought it back and archived it again, and that shows only in its last use.
+      return [id, lately !== undefined ? Math.max(lately, latest) : Math.max(stored.threads[id] ?? now, threads.get(id)?.usedAt ?? 0)]
+    }))
+  }
+
+  /** @param {Dates} stored @param {Dates} next */
+  async #keep(stored, next) {
+    if (JSON.stringify(stored) === JSON.stringify(next)) return
+    const written = [...this.#archivedNow]
+    await this.archived.change(() => next).then(() => {
+      // More can have been archived meanwhile.
+      for (const [id, at] of written) if (this.#archivedNow.get(id) === at) this.#archivedNow.delete(id)
+    }, () => {})
   }
 
   /**
@@ -177,7 +235,17 @@ export class Projects {
     const state = JSON.parse(await readFile(dshHomePath('storages', 'workspace.json'), 'utf8'))
     return new Set(state.global.archivedSessionIds)
   }
+
+  /** Whether a project is still archived, also for another DSH. @param {string} id */
+  async rests(id) {
+    const [{ folders, threads }, archived] = await Promise.all([this.known(true), this.archivedOnDisk()])
+    const folder = folders.find(folder => folder.id === id)
+    return folder !== undefined && folder.archivedAt !== null && everyThread(folder, threads).every(thread => archived.has(thread.id))
+  }
 }
+
+/** The threads that work in a folder, and those that belong to its projects. @param {Folder} folder @param {Map<string, Thread>} threads */
+const everyThread = (folder, threads) => [...folder.threads, ...folder.uses.flatMap(use => use.threads.flatMap(id => threads.get(id) ?? [])).filter(visible)]
 
 /** DSH shows this one under a name of its own. @param {string} title */
 const titleOf = title => title === 'default-workspace' ? 'Default workspace' : title

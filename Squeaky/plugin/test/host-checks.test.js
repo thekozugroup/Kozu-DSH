@@ -55,23 +55,76 @@ test('what a server said before is passed on, unless it has to be asked or did n
   assert.equal(await sent({ ask: true }), undefined)
   core.answers.check = report('/a', { state: 'unknown', reasons: [{ kind: 'offline', count: 0, names: [] }], askedAt: Date.now(), checkedAt: Date.now() })
   await sent()
+  t.mock.timers.tick(60_000)
   assert.equal((await sent()).length, 1, 'not again at once')
-  t.mock.timers.tick(31_000)
+  t.mock.timers.tick(1)
   assert.deepEqual(await sent(), [])
+  core.answers.check = report('/a', { state: 'unknown', reasons: [{ kind: 'refused', count: 0, names: ['github.com'] }], askedAt: 0 })
+  await sent()
+  assert.equal((await sent()).length, 1, 'to ask one that wants a sign-in again can cost a touch on a security key')
+})
+
+/** What the engine says when a server is silent, or `null`: it answers. */
+const about = (path, silent) => silent === null ? report(path) : report(path, {
+  state: 'unknown', reasons: [{ kind: 'offline', count: 1, names: [silent] }], hosts: [], asked: false, server: { ...report(path).server, host: silent, match: 'unknown' },
+})
+
+test('a server that did not answer is not asked for the next project, unless it answered for another one', async () => {
+  const { core, checks } = make()
+  const silent = { '/a': 'far.example', '/b': 'slow.example', '/c': null, '/d': null }
+  core.answers.check = ({ path }) => about(path, silent[path] ?? null)
+  const quiet = async (paths) => { core.calls = []; await checks.check(paths); return Object.fromEntries(core.asked('check').map(({ path, quiet }) => [path, quiet])) }
+  assert.deepEqual(await quiet(['/a', '/b', '/c', '/d', '/e']), { '/a': [], '/b': [], '/c': [], '/d': ['far.example', 'slow.example'], '/e': ['far.example', 'slow.example'] })
+  // One large project can be too much for a server that answers for all others.
+  core.answers.check = ({ path }) => path === '/b' ? about(path, 'github.com') : report(path)
+  assert.deepEqual(Object.values(await quiet(['/b', '/c', '/d', '/e'])), [[], [], [], []])
+  assert.deepEqual(await quiet(['/a']), { '/a': [] }, 'and the next time it is asked again')
+})
+
+test('a project that a thread just worked in does not wait for the others', async () => {
+  const { core, checks } = make()
+  const order = [], gates = []
+  core.answers.check = params => new Promise((resolve) => { order.push(params.path); gates.push(() => { resolve(report(params.path)) }) })
+  const all = checks.check(['/a', '/b', '/c', '/d', '/e', '/f'])
+  await settle()
+  const soon = [checks.check(['/e'], { quick: true, soon: true }), checks.check(['/g'], { quick: true, soon: true })]
+  await settle()
+  assert.deepEqual(order, ['/a', '/b', '/c', '/e'], 'there is one more place for these')
+  gates[0]()
+  await settle()
+  assert.deepEqual(order.slice(4), ['/g'])
+  while (checks.progress !== null) { for (const open of gates) open(); await settle() }
+  await Promise.all([all, ...soon])
+  assert.deepEqual([order.slice(5), core.asked('check')[3].quick], [['/d', '/f'], false], 'and the first wish was more thorough')
+})
+
+test('when Squeaky ends, nobody waits for a look that never comes', async () => {
+  const { core, checks } = make()
+  core.answers.check = () => new Promise(() => {})
+  await checks.stored.change(() => ({ version: 1, reports: [] }))
+  const all = ['/a', '/b', '/c', '/d'].map(path => checks.check([path]))
+  await settle()
+  await checks.close()
+  await all[3]
+  await checks.check(['/e'])
+  assert.deepEqual(core.asked('check').map(({ path }) => path), ['/a', '/b', '/c'])
 })
 
 test('somebody who looks gets news of what is old', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 * DAY })
   const { core, checks } = make()
-  const looked = async () => { core.calls = []; checks.look(['/a', '/b']); await settle(); return core.asked('check').map(({ path, quick }) => [path, quick]) }
+  const looked = async (seen = 'list') => { core.calls = []; checks.look(['/a', '/b'], seen); await settle(); return core.asked('check').map(({ path, quick }) => [path, quick]) }
   assert.deepEqual(await looked(), [['/a', false], ['/b', false]])
+  t.mock.timers.tick(120_000)
   assert.deepEqual(await looked(), [])
-  t.mock.timers.tick(121_000)
-  assert.deepEqual(await looked(), [['/a', true], ['/b', true]])
+  t.mock.timers.tick(1)
+  assert.deepEqual([await looked('marks'), await looked()], [[], [['/a', true], ['/b', true]]], 'the marks in the sidebar need less')
+  t.mock.timers.tick(900_001)
+  assert.deepEqual(await looked('marks'), [['/a', true], ['/b', true]])
   t.mock.timers.tick(DAY)
   assert.deepEqual(await looked(), [['/a', false], ['/b', false]], 'sizes are measured once a day')
   checks.note('/b', refusal('busy', 'Xcode'))
-  assert.deepEqual(await looked(), [['/b', true]])
+  assert.deepEqual(await looked('marks'), [['/b', true]])
 })
 
 test('a quick look keeps the sizes of caches', async () => {
@@ -95,15 +148,32 @@ test('a failure is noted beside the last report, until a look succeeds', async (
 })
 
 test('reports last longer than DSH, but not longer than their project', async () => {
-  write(at('data', 'squeaky', 'reports.json'), [report('/old'), { path: 5 }, 'odd'])
+  const FILE = at('data', 'squeaky', 'reports.json')
+  write(FILE, { version: 1, reports: [report('/old'), { path: 5 }, 'odd', { ...report('/half'), hosts: undefined }] })
   const { checks } = make()
   await checks.ready
-  assert.equal(checks.report('/old').state, 'backedUp')
+  assert.deepEqual([checks.report('/old').state, checks.report('/half')], ['backedUp', undefined])
   await checks.check(['/a'])
   checks.keep(new Set(['/a']))
   assert.equal(checks.report('/old'), undefined)
   await checks.close()
-  assert.deepEqual(read(at('data', 'squeaky', 'reports.json')).map(({ path }) => path), ['/a'])
+  const { version, reports } = read(FILE)
+  assert.deepEqual([version, reports.map(({ path }) => path)], [1, ['/a']])
   await checks.check(['/b'])
   assert.equal(checks.report('/b'), undefined, 'nothing starts any more')
+})
+
+test('reports of another Squeaky are made again', async () => {
+  write(at('data', 'squeaky', 'reports.json'), { version: 2, reports: [report('/old')] })
+  const { checks } = make()
+  await checks.ready
+  assert.equal(checks.report('/old'), undefined)
+})
+
+test('to measure asks no server, and leaves out what cannot be looked at', async () => {
+  const { core, checks } = make()
+  core.answers.check = ({ path }) => { if (path === '/b') throw refusal('unreadable'); return report(path) }
+  assert.deepEqual([...(await checks.measure(['/a', '/b', '/c', '/d'])).keys()].sort(), ['/a', '/c', '/d'])
+  assert.ok(core.asked('check').every(({ local }) => local === true))
+  assert.deepEqual([checks.report('/a'), checks.problem('/b')], [undefined, undefined], 'it says nothing about whether they are backed up')
 })

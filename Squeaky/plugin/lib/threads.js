@@ -21,19 +21,25 @@ export function family(root, threads) {
   return members
 }
 
+/** The threads that an automation task sends messages to, also once they are archived. @param {any} ctx @returns {Promise<string[]>} */
+export async function scheduled(ctx) {
+  const tasks = await ctx.get('schedule')?.catalog() ?? []
+  return tasks.flatMap((/** @type {any} */ { status, target }) => status === 'ended' ? [] : target.sessionId ?? [])
+}
+
 /**
  * @param {any} ctx - with DSH's `workspaceRegistry`, `sessions` and `agents`.
  * @param {import('./projects.js').Projects} projects
  * @param {string} id
+ * @param {Map<string, import('./projects.js').Thread>} threads - all that DSH has.
  * @returns {Promise<'gone' | 'kept' | 'later' | 'unsupported'>} `later`: DSH holds it until it is started again.
  */
-export async function deleteThread(ctx, projects, id) {
+export async function deleteThread(ctx, projects, id, threads) {
   const registry = ctx.workspaceRegistry
   // Somebody may have brought it back a moment ago, also in another DSH on this computer.
   if (!registry.archivedSessionIds.includes(id) || !(await projects.archivedOnDisk()).has(id)) return 'kept'
   const activity = await ctx.waterfall('workspace/session-activity', { sessionId: id }, () => Promise.resolve([]))
   if (activity.length > 0) return 'kept'
-  const { threads } = await projects.known()
   // DSH stops the work of such a thread first, and only then finds that it cannot delete it.
   if ([...family(id, threads.values())].some(member => ctx.sessions.get(member) !== undefined || ctx.agents.get(member) !== undefined)) return 'later'
   if (!registry.archivedSessionIds.includes(id)) return 'kept'

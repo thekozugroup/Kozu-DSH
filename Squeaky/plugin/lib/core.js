@@ -12,19 +12,24 @@ import { accessSync, chmodSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { squeakyError } from './failure.js'
 
-const RESTART_MS = [1000, 2000, 5000, 10_000]
+/** Each time it waits twice as long before it starts again. */
+const RESTART_MS = { first: 1000, longest: 600_000 }
+/** Somebody who comes to look does not wait for that, but it is not tried all the time either. */
+const WAKE_MS = 5000
 /** A core that ran this long did not fail at the start. */
 const SETTLED_MS = 30_000
 /** The core gives a removal 2.5 s to come to an end. */
 const STOP_MS = 3500
 /** Looking through a large folder and asking its server can take minutes. */
 const ANSWER_MS = 600_000
+/** Giving up on these would not stop them, so they get the time they take. */
+const PATIENT = new Set(['remove', 'outcome', 'restore', 'clear', 'discard', 'strays', 'scratch.close', 'leftovers'])
 /** What Git and the core need from the environment. DSH's own can hold other credentials. */
 const ENVIRONMENT = [
   'HOME', 'PATH', 'TZ', 'LANG', 'TMPDIR', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS',
   'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR',
   'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
-  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM', 'GIT_EXEC_PATH', 'GIT_PROXY_SSL_CAINFO', 'GIT_SSH_VARIANT', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH', 'GIT_SSL_NO_VERIFY',
+  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM', 'GIT_PROXY_SSL_CAINFO', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH', 'GIT_SSL_NO_VERIFY',
 ]
 
 /**
@@ -32,6 +37,7 @@ const ENVIRONMENT = [
  * @property {string} command
  * @property {Record<string, string>} places - the folders it works in, as variables of its environment.
  * @property {(message: string) => void} log
+ * @property {() => void} [back] - called when it works again after it stopped.
  */
 
 export class Core {
@@ -41,6 +47,9 @@ export class Core {
   #requests = new Map()
   #lastRequest = 0
   #failures = 0
+  #startedAt = 0
+  /** What was last written to DSH's log. @type {string | undefined} */
+  #logged
   /** @type {NodeJS.Timeout | undefined} */
   #restart
   #stopped = false
@@ -58,7 +67,7 @@ export class Core {
       const value = process.env[name]
       return value === undefined ? [] : [[name, value]]
     }))
-    const started = Date.now()
+    this.#startedAt = Date.now()
     let said = ''
     /** @type {import('node:child_process').ChildProcess | undefined} */
     let child
@@ -69,16 +78,22 @@ export class Core {
       this.problem = reason
       for (const { reject } of [...this.#requests.values()]) reject(this.#unavailable())
       if (this.#stopped) return
-      if (Date.now() - started > SETTLED_MS) this.#failures = 0
-      const wait = RESTART_MS[Math.min(this.#failures++, RESTART_MS.length - 1)] ?? 0
-      log(`the squeaky helper stopped: ${reason}. Next start in ${wait / 1000} s`)
-      this.#restart = setTimeout(() => { this.start() }, wait)
+      if (Date.now() - this.#startedAt > SETTLED_MS) {
+        this.#failures = 0
+        this.#logged = undefined
+      }
+      const wait = Math.min(RESTART_MS.first * 2 ** this.#failures++, RESTART_MS.longest)
+      // One that cannot start would fill the log.
+      if (this.#logged !== reason) log(`the squeaky helper stopped: ${reason}. It starts again by itself`)
+      this.#logged = reason
+      this.#restart = setTimeout(() => { this.#again() }, wait)
       this.#restart.unref()
     }
-    executable(command, log)
+    executable(command)
     // Most failures to start arrive as 'error', but some are thrown.
     try {
-      const running = spawn(command, [], { cwd: homedir(), env: { ...env, ...places }, stdio: ['pipe', 'pipe', 'pipe'] })
+      // Detached, because Ctrl-C in a terminal ends everything else at once, also a removal that is not finished.
+      const running = spawn(command, [], { cwd: homedir(), env: { ...env, ...places }, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
       this.#child = child = running
       this.problem = null
       running.on('error', (error) => { ended(error.message) })
@@ -108,6 +123,23 @@ export class Core {
     }
   }
 
+  #again() {
+    this.start()
+    this.request('about').then(() => this.options.back?.()).catch(() => {})
+  }
+
+  /** Somebody needs it now. */
+  wake() {
+    if (this.#child !== undefined || this.#stopped || Date.now() - this.#startedAt < WAKE_MS) return
+    clearTimeout(this.#restart)
+    this.#again()
+  }
+
+  /** It was ended, and does not start again. */
+  get stopped() {
+    return this.#stopped
+  }
+
   /** End the program. */
   async stop() {
     this.#stopped = true
@@ -132,10 +164,11 @@ export class Core {
     const id = ++this.#lastRequest
     const { promise, resolve, reject } = Promise.withResolvers()
     this.#requests.set(id, { resolve, reject })
-    const late = setTimeout(() => {
+    // A Mac that sleeps takes its time as well.
+    const late = PATIENT.has(method) ? undefined : setTimeout(() => {
       reject(squeakyError('core_unavailable', 'The squeaky helper did not answer in time'))
     }, ANSWER_MS)
-    late.unref()
+    late?.unref()
     input.write(`${JSON.stringify({ id, method, params })}\n`)
     return promise.finally(() => {
       clearTimeout(late)
@@ -145,14 +178,19 @@ export class Core {
 
   /** @param {string} line */
   #received(line) {
+    /** @type {any} */
+    let answer
     try {
-      const answer = JSON.parse(line)
-      const request = this.#requests.get(answer.id)
-      if (answer.ok === true) request?.resolve(answer.value)
-      else request?.reject(squeakyError(answer.error.code, answer.error.message))
-    } catch {
+      answer = JSON.parse(line)
+    } catch {}
+    const request = this.#requests.get(answer?.id)
+    if (answer?.ok === true) request?.resolve(answer.value)
+    else if (typeof answer?.error?.code === 'string') request?.reject(squeakyError(answer.error.code, String(answer.error.message)))
+    else {
       // Without the line itself, which can hold names of files.
-      this.options.log('the squeaky helper sent something that is not an answer')
+      const message = 'the squeaky helper sent something that is not an answer'
+      this.options.log(message)
+      request?.reject(squeakyError('internal', message))
     }
   }
 
@@ -161,19 +199,15 @@ export class Core {
   }
 }
 
-/**
- * Some ways to install a package drop the permission to run its programs.
- * @param {string} path
- * @param {(message: string) => void} log
- */
-function executable(path, log) {
+/** Some ways to install a package drop the permission to run its programs. @param {string} path */
+function executable(path) {
   try {
     accessSync(path, constants.X_OK)
   } catch {
     try {
       chmodSync(path, 0o755)
-    } catch (error) {
-      log(`cannot make ${path} executable: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      // Then it does not start, and that is reported.
     }
   }
 }

@@ -10,7 +10,7 @@ export class Engine {
   answers = {
     about: { version: '0.1.0', git: true },
     'scratch.list': [], 'scratch.close': ({ names }) => ({ count: names.length, bytes: names.length * 10 }), 'scratch.open': ({ names }) => names.map(name => `${this.base}/${name}`),
-    strays: { count: 0, bytes: 0 }, leftovers: { count: 0, bytes: 0 }, restore: null,
+    strays: { paths: [], bytes: 0 }, leftovers: { count: 0, bytes: 0 }, restore: null, outcome: null,
     check: params => report(params.path, { quick: params.quick === true }),
     remove: ({ path }) => ({ trash: `/trash/${path.split('/').at(-1)}`, inode: '7', freed: 5, trashed: 100, at: 77, report: report(path) }),
     clear: { bytes: 9, gone: ['node_modules'], kept: [] }, discard: { bytes: 1, gone: ['tmp_x.py'], kept: [] },
@@ -29,8 +29,8 @@ export class Engine {
 /** What the engine says about a project that is backed up. */
 export const report = (path, more) => ({
   path, state: 'backedUp', reasons: [], partOf: null, checkoutOf: null, branch: 'main', commit: { id: 'c1', at: 1, subject: 'Start' }, push: { id: 'c1', at: 1 },
-  server: { host: 'github.com', project: 'github.com/alex/a', branch: 'main', id: 'c1', match: 'same', ahead: 0, behind: 0 },
-  private: [], exposed: [], onlyHere: [], onlyHereCount: 0, tags: [], scratch: [], caches: [], bytes: 100, partial: false, changedAt: 1, syncedBy: null, disks: [],
+  server: { host: 'github.com', project: 'alex/a', address: 'https://github.com/alex/a.git', branch: 'main', id: 'c1', match: 'same', ahead: 0, behind: 0 }, hosts: ['github.com'],
+  private: [], exposed: [], onlyHere: [], onlyHereCount: 0, tags: [], traces: { count: 0, bytes: 0, names: [] }, snapshots: { count: 0, bytes: 0, names: [] }, scratch: [], caches: [], bytes: 100, partial: false, changedAt: 1, syncedBy: null, disks: [],
   stays: null, seen: `seen:${path}`, asked: true, askedAt: Date.now(), quick: false, checkedAt: Date.now(), answers: [{ url: 'u', at: Date.now() }], ...more,
 })
 
@@ -38,6 +38,8 @@ export class Dsh {
   /** What was changed in DSH, in order. */
   changes = []
   warnings = []
+  /** How often somebody asked for all threads. */
+  listed = 0
   /** Threads that work right now. */
   active = new Set()
   open = new Map()
@@ -65,12 +67,19 @@ export class Dsh {
         require: id => ({ resources: this.#places.get(id).map(path => ({ kind: 'dir', path })) }),
         setResources: async (id, resources) => { this.#places.set(id, resources.map(({ path }) => path)); this.#changed('folders', id, ...this.#places.get(id)) },
       },
-      create: async (path, title) => { const project = this.project(title, path); this.#changed('create', path, title); return project },
+      create: async (path, title) => {
+        const there = this.#projects.find(({ defaultEnvironmentId }) => this.#places.get(defaultEnvironmentId)[0] === path)
+        if (there !== undefined) return there
+        const project = this.project(title, path)
+        this.#changed('create', path, title)
+        return project
+      },
       delete: async (id) => { this.#projects = this.#projects.filter(project => project.id !== id); this.#changed('delete', id) },
       archiveSession: async (id) => { this.#refuseWork([id]); this.#setArchived([...this.#archived, id]); this.#changed('archive', id); this.emit('workspace/session-archived', { sessionId: id }) },
-      unarchiveSession: async (id) => { this.#setArchived(this.#archived.filter(other => other !== id)); this.#changed('unarchive', id) },
+      unarchiveSession: async (id) => { this.emit('workspace/session-unarchiving', { sessionId: id }); this.#setArchived(this.#archived.filter(other => other !== id)); this.#changed('unarchive', id) },
       archiveAllSessions: async (id) => {
-        const members = this.workspaceRegistry.get(id).sessionIds.filter(member => !this.#archived.includes(member))
+        const members = this.workspaceRegistry.get(id)?.sessionIds.filter(member => !this.#archived.includes(member))
+        if (members === undefined || members.length === 0) return members
         this.#refuseWork(members)
         this.#setArchived([...this.#archived, ...members])
         this.#changed('archiveAll', id)
@@ -82,12 +91,13 @@ export class Dsh {
         this.#threads = this.#threads.filter(thread => thread.sessionId !== id)
         this.#setArchived(this.#archived.filter(other => other !== id))
         this.#changed('deleteThread', id)
+        this.emit('workspace/session-deleted', { sessionIds: [id] })
         return [id]
       },
     }
-    this.sessionController = { list: async () => ({ items: structuredClone(this.#threads) }) }
+    this.sessionController = { list: async () => { this.listed++; return { items: structuredClone(this.#threads) } } }
     this.sessions = { get: id => this.open.get(id) }
-    this.agentService = { get: id => this.agents.get(id) }
+    this.agentService = { get: id => this.agents.get(id), list: () => [...this.agents.values()] }
     this.services = { agents: this.agentService, sessionController: this.sessionController, sessions: this.sessions, workspaceRegistry: this.workspaceRegistry, schedule: { catalog: async () => this.tasks }, ...services }
     this.ctx = this.#context()
   }
@@ -129,11 +139,12 @@ export class Dsh {
 
   /** A thread in a folder, listed in the project that has this folder. */
   thread(id, folder, { usedAt = 1000, archived = false, listed = true, ...more } = {}) {
-    this.#threads.push({ sessionId: id, cwd: folder, updatedAt: usedAt, blank: false, projections: { values: { title: id } }, ...more })
+    const item = { sessionId: id, cwd: folder, updatedAt: usedAt, blank: false, projections: { values: { title: id } }, ...more }
+    this.#threads.push(item)
     const project = this.#projects.find(({ defaultEnvironmentId }) => this.#places.get(defaultEnvironmentId).includes(folder))
     if (listed) project?.sessionIds.push(id)
     if (archived) this.#setArchived([...this.#archived, id])
-    this.emit('api-session/added')
+    this.emit('api-session/added', structuredClone(item))
   }
 
   get titles() { return this.#projects.map(({ title }) => title) }
